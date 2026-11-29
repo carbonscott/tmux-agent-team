@@ -5,7 +5,8 @@
                                   after the run has been stopped)
 
 The file holds only what lasts: the bare repository (central.git, the work), the records (the
-audit) and STATUS.txt, whose first line says what the run came to. Two files are added to the
+audit), STATUS.txt, whose first line says what the run came to, and the boss's notes (BOSS.md),
+when the work directory has them. Two files are added to the
 records: run.json, the run's facts that lived in state/ and config.json (when it started and
 ended, what was done, the agents and their profiles), so that report.py can show the archived
 run truthfully, and report.html, that page as it was when the run was put away. Workspaces, the board, the
@@ -129,6 +130,7 @@ def status_text(verify_ok, verify_out, stopped):
     lines += ["",
               "Contents:",
               "  STATUS.txt    this file",
+              "  BOSS.md       the boss's notes, when the boss kept them",
               "  central.git/  the bare repository; the result is its main branch: git clone central.git <dir>",
               "  records/      every tool call (actions.jsonl), gateway request (gateway.jsonl) and merge",
               "                (merges.jsonl) of the run, every message (gateway.jsonl, op msg), any",
@@ -172,12 +174,15 @@ def write(dest):
                 info.size, info.mtime, info.mode = len(data), int(stopped), 0o644
                 tar.addfile(info, io.BytesIO(data))
             tar.add(R + "/central.git", arcname=name + "/central.git")
+            if os.path.isfile(R + "/BOSS.md"):
+                tar.add(R + "/BOSS.md", arcname=name + "/BOSS.md")
             if os.path.isdir(R + "/records"):
                 tar.add(R + "/records", arcname=name + "/records",
                         filter=lambda ti: None if ti.name in added else ti)
         with tarfile.open(final) as tar:          # read it back before anything is deleted
             names = tar.getnames()
-        if not all(n in names for n in [name + "/central.git/HEAD"] + list(added)):
+        want = [name + "/central.git/HEAD"] + list(added) + ([name + "/BOSS.md"] if os.path.isfile(R + "/BOSS.md") else [])
+        if not all(n in names for n in want):
             raise OSError("the archive does not read back complete")
     except FileExistsError:
         sys.exit("archive: %s already exists; it is not overwritten" % final)

@@ -116,6 +116,20 @@ s=$(unpack "$(ls "$TOP"/team-archive-*.tar.gz | head -1)")
 check "as abandoned, with what had landed" '^abandoned run, stopped .+, 1 of 3 done, not verified$' head -1 "$s"
 refute "and nothing of it is left in the work directory" . sh -c "ls -d '$W/ws' '$W/state' '$W/central.git' '$W/records' 2>/dev/null"
 
+# ---- the boss's notes: BOSS.md in the work directory goes into the archive as it is
+mk_workdir; setup_wd; launch >/dev/null 2>&1; start_gateway
+land h1 a >/dev/null 2>&1
+printf '# Why this run\nDecided: held-out = x, y\n' > "$W/BOSS.md"
+mkdir -p "$TOP/boss"; out=$(cd "$W" && ./teardown.sh --archive "$TOP/boss" 2>&1); rc=$?
+[ $rc -eq 0 ] && ok "a run with BOSS.md is archived" || no "a run with BOSS.md is archived" "$out"
+f=$(ls "$TOP"/boss/*.tar.gz 2>/dev/null)
+check "the archive holds BOSS.md beside STATUS.txt, central.git and records" '^BOSS.md central.git records STATUS.txt$' \
+  sh -c "tar -tzf '$f' | cut -d/ -f2 | grep . | sort -uf | xargs echo"
+s=$(unpack "$f")
+cmp -s "$W/BOSS.md" "$(dirname "$s")/BOSS.md" && ok "BOSS.md is archived unchanged" || no "BOSS.md is archived unchanged"
+check "STATUS.txt lists BOSS.md among the contents" '^  BOSS.md ' cat "$s"
+[ -f "$W/BOSS.md" ] && ok "and BOSS.md stays in the work directory" || no "and BOSS.md stays in the work directory"
+
 # ---- a plain teardown keeps the files, as before
 mk_workdir; setup_wd; launch >/dev/null 2>&1; start_gateway
 ( cd "$W" && ./teardown.sh ) >/dev/null 2>&1
