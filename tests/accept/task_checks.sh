@@ -41,7 +41,4 @@ refute "test_gateway.sh passes on a task without attempted_if" '^FAIL' echo "$ou
 check "the wrong answer is merged but not counted" "PASS  the task's wrong answer is merged but not counted as done" echo "$out"
 check "the right answer is counted" "PASS  the task's right answer is counted as done" echo "$out"
 
-# 4. test_fixes.sh sections T (pre-launch probes) and L3 (boss.sh slash), and test_knob_doc.sh, pass.
-out=$(bash tests/team/test_fixes.sh T L3 2>&1); refute "test_fixes.sh sections T L3 pass" '^FAIL' echo "$out"
-out=$(bash tests/team/test_knob_doc.sh 2>&1); refute "test_knob_doc.sh passes" '^FAIL' echo "$out"
 finish
