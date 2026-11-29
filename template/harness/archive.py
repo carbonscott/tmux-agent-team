@@ -10,7 +10,8 @@ records: run.json, the run's facts that lived in state/ and config.json (when it
 ended, what was done, the agents and their profiles), so that report.py can show the archived
 run truthfully, and report.html, that page as it was when the run was put away. Workspaces, the board, the
 tools and the settings stay out: they are the stale-but-plausible parts a later reader could
-mistake for live state. Everything is under one folder named like the file.
+mistake for live state. Everything is under one folder named like the file. The boss's notes
+(BOSS.md) go in too, when the work directory has them.
 
 Progress goes to stderr; the full path of the file is the only thing printed on stdout. The
 archive is read back before this exits 0, and teardown.sh deletes nothing unless it does.
@@ -129,6 +130,7 @@ def status_text(verify_ok, verify_out, stopped):
     lines += ["",
               "Contents:",
               "  STATUS.txt    this file",
+              "  BOSS.md       the boss's notes, when the boss kept them",
               "  central.git/  the bare repository; the result is its main branch: git clone central.git <dir>",
               "  records/      every tool call (actions.jsonl), gateway request (gateway.jsonl) and merge",
               "                (merges.jsonl) of the run, every message (gateway.jsonl, op msg), any",
@@ -165,6 +167,11 @@ def write(dest):
         added[name + "/records/report.html"] = report.render(R + "/records", facts).encode()
     except Exception as e:      # the page is a convenience: without it the archive is still whole
         say("archive: the run's page was not written (%r); report.py --records can write it later" % (e,))
+    if os.path.isfile(R + "/BOSS.md"):
+        try:
+            added[name + "/BOSS.md"] = open(R + "/BOSS.md", "rb").read()
+        except OSError as e:    # the notes are a convenience too
+            say("archive: BOSS.md was not kept (%r)" % (e,))
     try:
         with open(final, "xb") as f, tarfile.open(fileobj=f, mode="w:gz") as tar:
             for arc, data in added.items():
