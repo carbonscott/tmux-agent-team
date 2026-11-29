@@ -1,5 +1,5 @@
 #!/bin/bash
-# Acceptance: the make-goal converter is gone; /goal and task.checks stay  (see STATEMENTS.md, statement `nogoal`)
+# Acceptance: the make-goal converter is gone; task.checks and boss.sh slash stay  (see STATEMENTS.md, statement `nogoal`)
 . "$(dirname "$0")/../lib.sh"
 cd "$REPO" || exit 1
 
@@ -16,18 +16,11 @@ refute "README.md no longer offers a make-goal contract as the team's task" -i "
 refute "design.md no longer lists a task written from a contract" -i 'task written from a (make-)?goal contract' cat references/design.md
 refute "claude-code.md has no Goal contracts row" '^\| Goal contracts' cat references/claude-code.md
 
-# 2. What stays: task.checks, boss.sh slash, and references/goal.md on running /goal.
+# 2. What stays: task.checks and boss.sh slash. references/goal.md is removed.
 check "SKILL.md still documents task.checks" '^\| `task.checks`' cat SKILL.md
 check "SKILL.md still documents boss.sh slash" 'boss\.sh slash' cat SKILL.md
-check "SKILL.md still points to references/goal.md" 'references/goal\.md' cat SKILL.md
-G=references/goal.md
-[ -s "$G" ] && ok "references/goal.md is kept" || no "references/goal.md is kept"
-refute "its title is no longer about a make-goal contract" -i 'make-goal contract' head -1 "$G"
-check "it explains the boss under /goal, proven by verify.py" 'verify\.py' cat "$G"
-check "it explains an agent under /goal with boss.sh slash" 'boss\.sh slash <id> "/goal' cat "$G"
-check "it keeps the two-loops warning" -i 'two loops' cat "$G"
-check "it keeps the live run" 'Goal achieved' cat "$G"
-refute "it no longer explains turning a contract into the task" -i 'turn the contract into|--apply|skipped item' cat "$G"
+[ -e references/goal.md ] && no "references/goal.md is removed" || ok "references/goal.md is removed"
+refute "SKILL.md no longer points to references/goal.md" 'references/goal\.md' cat SKILL.md
 
 # 3. task.checks still works end to end (moved here from the deleted tests/team/test_goal.sh).
 mk_workdir lead h1 h2
@@ -64,6 +57,6 @@ check "the wrong answer is merged but not counted" "PASS  the task's wrong answe
 check "the right answer is counted" "PASS  the task's right answer is counted as done" echo "$out"
 
 # 5. The test files that held from-goal sections still pass where they touch goal and slash.
-out=$(bash tests/team/test_fixes.sh T U V L3 2>&1); refute "test_fixes.sh sections T U V L3 pass" '^FAIL' echo "$out"
+out=$(bash tests/team/test_fixes.sh T L3 2>&1); refute "test_fixes.sh sections T L3 pass" '^FAIL' echo "$out"
 out=$(bash tests/team/test_knob_doc.sh 2>&1); refute "test_knob_doc.sh passes" '^FAIL' echo "$out"
 finish

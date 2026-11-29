@@ -16,7 +16,6 @@ Check flags and settings against your own version.
 | Pre-launch test | `selftest.sh [agent]` runs two short `claude -p` sessions with that agent's settings (Stop hook removed) and its profile's `--tools` and slash setting, from `profiles.py`, as `run-agent.sh` does | `harness/selftest.sh` |
 | Rejoining after a crash | `launch.sh --resume` starts every agent as a new session (`run-agent.sh <id> --resume`) with the rejoining brief from `render.py --resume`; `claude --continue` is not used | `launch.sh`, `harness/runstate.py`, `docs/*-rejoin.md` |
 | Records | Hook and gateway logs in `records/`, which the sandbox hides | `harness/offline_monitor.py` |
-| `/goal` | The boss may run under `/goal` with `verify.py` as its proof; an agent with the `skills` knob on is put under `/goal` with `boss.sh slash` | `references/goal.md` |
 
 ## Quirks
 
@@ -76,9 +75,6 @@ Check flags and settings against your own version.
   live session. `harness/selftest.sh` step 13 reads the history from inside a session
   (`c=.cla; wc -c < ~/${c}ude/history.jsonl`, spelled so that the monitor lets it through to the
   sandbox); it must print `0` or an error. Not yet run live with this list.
-- **`/goal`'s evaluator reads conversation text only.** It cannot run the check itself, so
-  `verify.py` prints a statement's own check command under its `PASS` or `FAIL` line: one
-  printed block then shows the command, its last output line and the verdict.
 - **`WebFetch` goes where `Agent` is.** Measured on 2.1.331 and 2.1.332: a `research` session
   (`--tools ...,WebSearch,WebFetch`) has the `WebFetch` tool and fetches pages itself. Where
   `Agent` is in the list too (`allied`, `open`), the session reports no `WebFetch`, and Claude

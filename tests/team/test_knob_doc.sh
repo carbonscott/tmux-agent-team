@@ -46,7 +46,7 @@ check "SKILL.md's config example passes profiles.py --check" '^$' sh -c "cd '$W'
 check "and labels its agents as SKILL.md says" 'h1=reader\(web\) h2=delegator\(web,subagents\) h3=custom\(skills\)' sh -c "cd '$W' && python3 harness/profiles.py --list"
 
 # nothing left from the fixed list of five
-for f in "$S" "$REPO/README.md" "$REPO/references/design.md" "$REPO/references/goal.md" "$REPO/references/claude-code.md"; do
+for f in "$S" "$REPO/README.md" "$REPO/references/design.md" "$REPO/references/claude-code.md"; do
   refute "$(basename "$f") has no text left from the fixed list of profiles" -i 'fixed list of five|custom profile in `config.json` was left out|every profile but `remote`|profile\s+is not `open`' cat "$f"
 done
 check "design.md links the audit record" 'decisions/knobs\.md' cat "$REPO/references/design.md"

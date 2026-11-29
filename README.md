@@ -46,7 +46,6 @@ Four agents finish it in about two minutes.
 | `template/` | The team, ready to copy: gateway and merge job, monitor hooks, briefs, scripts, and the example task under `template/task/` |
 | `references/design.md` | Why each part exists, what is enforced and what is only requested, how to adapt it |
 | `references/claude-code.md` | Which Claude Code feature implements each part, and its quirks |
-| `references/goal.md` | Running `/goal` with the team: the boss under `/goal`, and an agent under `/goal` |
 
 What each agent may use is a profile: four knobs (`web`, `subagents`, `skills`, `shell_net`)
 that `config.json` can set per agent, with the named profiles (`sealed`, the default, then
