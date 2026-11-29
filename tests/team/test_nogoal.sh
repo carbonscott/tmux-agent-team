@@ -15,28 +15,15 @@ check "and V and L3" 'PASS  L3 .*' echo "$out"
 refute "test_fixes.sh has no T3 and no section U" '"T3 |"U |want U' cat tests/team/test_fixes.sh
 refute "test_fixes.sh names no contract fixture" 'contract\.json|accept/fixtures' cat tests/team/test_fixes.sh
 
-# references/goal.md: what goes and what stays
-G=references/goal.md
-check "goal.md's title is about running /goal with the team" '^# Running `/goal` with the team$' head -1 "$G"
-refute "goal.md has no 'How the checks run' part" -i 'how the checks run' cat "$G"
-refute "goal.md has no 'What the boss still owns' section" -i 'what the boss still owns' cat "$G"
-refute "goal.md says nothing of the converter's probe handling" -i 'never writes `task/probe/`|replace-statements|earlier text' cat "$G"
-check "goal.md keeps the table of the two ways" '^\| The boss under `/goal` \|' cat "$G"
-check "and its second row" '^\| An agent under `/goal` \|' cat "$G"
-check "goal.md says the boss may be driven by a contract it wrote itself" -i 'make-goal contract it wrote itself' cat "$G"
-check "goal.md keeps 'What to watch for'" '^### [0-9]\. What to watch for' cat "$G"
-check "goal.md keeps 'What stays forbidden'" '^## What stays forbidden' cat "$G"
-check "goal.md keeps 'An agent under /goal'" '^## An agent under `/goal`' cat "$G"
-check "goal.md's sections are numbered 1 and 2" '^### 1\..*### 2\.' sh -c "grep '^### ' '$G' | tr '\n' ' '"
+# references/goal.md is removed
+[ -e references/goal.md ] && no "references/goal.md is removed" || ok "references/goal.md is removed"
 
 # SKILL.md and the other docs
 refute "SKILL.md's Commands table has no converter row" -i 'turns a make-goal contract' cat SKILL.md
-check "SKILL.md still puts an agent under /goal with boss.sh slash" 'boss\.sh slash <id> "/goal' cat SKILL.md
-check "SKILL.md's More entry for goal.md says how to run /goal" '^- `references/goal\.md`: how to run `/goal` with the team' cat SKILL.md
-check "README.md's row for goal.md names running /goal" '^\| `references/goal\.md` \| Running `/goal` with the team' cat README.md
-check "claude-code.md keeps a /goal row that points to goal.md" '^\| `/goal` \|.*`references/goal\.md` \|$' cat references/claude-code.md
-check "design.md keeps the boss under /goal as requested only" '^\| The boss under `/goal`.*Requested only' cat references/design.md
-refute "nothing says the converter was removed" -i 'no longer (converts|writes a task)|used to (convert|write)' cat SKILL.md README.md references/design.md references/goal.md references/claude-code.md
+refute "nothing points to references/goal.md" 'references/goal\.md' cat SKILL.md README.md references/design.md references/claude-code.md
+check "SKILL.md still documents boss.sh slash" 'boss\.sh slash <id>' cat SKILL.md
+check "SKILL.md asks the boss to keep notes in BOSS.md" 'BOSS\.md' cat SKILL.md
+refute "nothing says the converter was removed" -i 'no longer (converts|writes a task)|used to (convert|write)' cat SKILL.md README.md references/design.md references/claude-code.md
 
 # test_gateway.sh: the comment, and its logic unchanged
 check "test_gateway.sh's comment says what happens without task.attempted_if" 'Without it, every statement' cat template/harness/test_gateway.sh

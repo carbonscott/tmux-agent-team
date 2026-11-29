@@ -70,7 +70,7 @@ Settings in `config.json`:
 | `extra_private_paths` | More paths to hide from the agents |
 | `extra_readable_home_paths` | Paths under the home directory's dot-folders to leave readable, beyond the short built-in list (for example `.cargo/bin`). Everything else there is hidden. |
 
-To run yourself under `/goal` while the team works, and for an agent that runs `/goal` itself, read `references/goal.md` first.
+Keep your own notes in `BOSS.md` in the work directory: why the run exists, its sources and the decisions you make. A boss that takes over a run reads it first, then `harness/boss.sh status`.
 
 #### Time
 
@@ -111,7 +111,7 @@ presets, shortcuts for a knob set; each starts exactly the session it did before
 | `sealed` (the default) | none: shell and file tools, slash commands off | The repository and the check are all the task needs. This is the tested team. |
 | `research` | `web` | Agents must read documentation or look things up |
 | `allied` | `web`, `subagents` | An agent has large reading or search jobs to hand off |
-| `open` | `web`, `subagents`, `skills` | An agent should run its own `/goal` or `/loop`, or use skills |
+| `open` | `web`, `subagents`, `skills` | An agent should use skills or run `/loop` |
 | `remote` | all four | An agent must work on another machine (for example over SSH); unwalled runs only |
 
 A profile value in `config.json` (`profile`, each value of `agent_profiles`, each value of
@@ -148,9 +148,8 @@ machine, its private network or a file pauses the team. On Claude Code 2.1.331 a
 `web` alone has the `WebFetch` tool itself; where `Agent` is present too (`subagents` on) Claude Code
 drops it and fetches pages through a `web-fetch` subagent, whose fetches the monitor checks the
 same way. An agent cannot
-start `/goal` itself (Claude Code treats it as a command typed by a person); put an agent with
-`skills` on under `/goal` with `harness/boss.sh slash <id> "/goal <condition>"`, which `references/goal.md`
-explains. Not yet shown live. `references/design.md` says what is enforced.
+start a slash command itself (Claude Code treats it as a command typed by a person); for an agent
+with `skills` on, `harness/boss.sh slash <id> "/<command>"` types one into its window. Not yet shown live. `references/design.md` says what is enforced.
 
 #### Unwalled runs (`"sandbox": false`)
 
@@ -200,7 +199,7 @@ Run the wait command as a background job, so that you stay reachable and are wok
     harness/wait-run.sh 540     # exits when the run completes, stalls, pauses or times out, or after 540 s
     harness/boss.sh status      # state of the run at any time; its first line is [<session>] <work dir>
 
-The first line `wait-run.sh` prints is `DONE [<session>]`, `STALLED [<session>]`, `HALT [<session>]`, `TIME UP [<session>]` or `STILL RUNNING [<session>]`: the state word, then the team's session name from `config.json`. On `STILL RUNNING`, start it again. If you run under `/goal`, each turn is one round of this step (`references/goal.md`).
+The first line `wait-run.sh` prints is `DONE [<session>]`, `STALLED [<session>]`, `HALT [<session>]`, `TIME UP [<session>]` or `STILL RUNNING [<session>]`: the state word, then the team's session name from `config.json`. On `STILL RUNNING`, start it again.
 
 On **STALLED**, no merge was accepted for `stall_min` minutes and the run is over: go to step 7, Finish. If the limit was plainly too short for the task (a check that legitimately takes long, say), `harness/boss.sh unstall` reopens the run with a fresh stall clock; then `harness/boss.sh say all "The run is reopened. Carry on."`.
 
@@ -287,4 +286,3 @@ One boss can run several teams at once. Each team is its own copy of the templat
 
 - `references/design.md`: why each part exists, what is enforced and what is only requested, and how to adapt the design to a different environment.
 - `references/claude-code.md`: which Claude Code feature implements each part, and its quirks.
-- `references/goal.md`: how to run `/goal` with the team: the boss under `/goal` (its proof is the output of `harness/verify.py`), and an agent that runs `/goal` for its own part.

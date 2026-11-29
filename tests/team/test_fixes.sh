@@ -374,7 +374,6 @@ refute "L3 nothing was typed by a refusal" 'send-keys' cat "$STUB_DIR/calls.log"
 ( cd "$W" && harness/boss.sh say h1 "hello" ) >/dev/null
 check "L3 say still marks the boss's text" 'send-keys -t =[^ ]*:h1 -l \[boss\] hello' cat "$STUB_DIR/calls.log"
 check "L3 SKILL.md documents boss.sh slash" 'boss.sh slash' cat "$REPO/SKILL.md"
-check "L3 references/goal.md says how an open agent is put under /goal" 'boss.sh slash' cat "$REPO/references/goal.md"
 fi
 
 # ---- L1, L2, L4: what the live profiles run measured, written down
@@ -391,7 +390,7 @@ refute "L4 run-agent.sh no longer says only that no profile has MCP servers" 'No
 refute "L1 SKILL.md no longer says research may lack WebFetch" 'did not report `WebFetch`' cat "$REPO/SKILL.md"
 check  "L1 SKILL.md: allied and open fetch through a web-fetch subagent" 'web-fetch' cat "$REPO/SKILL.md"
 refute "L1 claude-code.md no longer says only allied and open can fetch pages" 'only `allied` and `open` can fetch pages' sh -c "tr '\n' ' ' < '$REPO/references/claude-code.md' | tr -s ' '"
-for f in SKILL.md references/design.md references/goal.md references/claude-code.md; do
+for f in SKILL.md references/design.md references/claude-code.md; do
   refute "L2 $f no longer calls the hook inside subagents unproven" -i 'inside (a )?subagents? (is|are) unproven|whether (the monitor sees the tool calls|.?PreToolUse.? fires)|^\| Tool calls made inside a subagent[^|]*\| Unproven' sh -c "tr '\n' ' ' < '$REPO/$f' | tr -s ' ' | sed 's/| |/|\n|/g'"
 done
 check "L2 design.md: shown live, the hook and the sandbox apply inside subagents" 'Tool calls made inside a subagent.*Shown live' cat "$REPO/references/design.md"
@@ -570,17 +569,6 @@ mk_task
 echo ok > "$W/task/probe/good/out/zzz.txt"; echo no > "$W/task/probe/bad/out/zzz.txt"
 setup_wd
 check "T1 a probe that answers no statement fails the right-answer check" "FAIL  the task's right answer is counted as done" sh -c "cd '$W' && harness/test_gateway.sh"
-fi
-
-# ---- V: references/goal.md says what the live boss-under-/goal run showed
-if want V; then
-G=$REPO/references/goal.md
-refute "V goal.md no longer says no boss has run under /goal" 'no boss has run under `/goal`' cat "$G"
-check "V it reports the live run" 'Goal achieved' cat "$G"
-check "V it advises an iteration floor of 1 for a boss contract" -i 'floor of (1|one)' cat "$G"
-check "V it says the loop can be stopped by a safety classifier, so it is not unattended" -i 'classifier' cat "$G"
-refute "V it no longer says the boss uses no subagents" 'the boss uses no subagents' sh -c "tr '\n' ' ' < '$G'"
-check "V it tells the boss to pass DIR to teardown.sh --archive" 'teardown\.sh --archive <' cat "$G"
 fi
 
 finish

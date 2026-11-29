@@ -66,7 +66,6 @@ work directory, where the agents' sandbox and the merge job's sandbox can both r
 | Only checked work reaches `main`; frozen paths; no direct pushes | Enforced by the merge job (tested) |
 | `main` is closed once the run is complete | Enforced by the gateway: after `state/DONE`, `team mr` and `team precheck` are refused, also for a request that was waiting for the merge lock when the run completed; `status`, `sql`, `msg` and `push` (to the agent's own branch) still answer. Chosen after the live proof run, where a merge was accepted three minutes after completion: a late merge could only land if every statement still passed, but it would move `main` under the boss's `verify.py` and hand-back. Tested with stubs. |
 | A statement's own check (`task.checks`) | Enforced by the merge job and `verify.py` exactly like `task.check`; shown only by stub-based tests |
-| The boss under `/goal`, or an agent's own `/goal` with the `skills` knob on | Requested only (`references/goal.md`). The harness does not see the goal loop; it sees the tool calls and merges it causes. |
 | Pause on a rule violation | Enforced by the hook (tested) |
 | Agents learn that the run is over | `team status` and `team wait` exit 3 while the team is paused and 4 once the run is over for the agent (complete, stalled, out of time, removed), with the reason on stderr as well as stdout; `team wait` waits in the gateway and returns at once when either happens, so `team wait 100 \| grep ...` cannot hide the end. That an agent acts on it is only requested by the briefs. Tested with stubs. |
 | Ending a stalled run (`stall_min`) | Enforced by the gateway: it writes `state/STALLED` from its 2-second watch loop and then refuses `sql`, `push` and `mr`; the Stop hook lets agents go. Pauses and down time before a resume are moved out of the stall clock (`state/stall_from`) the same way they are moved out of the deadline. A merge being checked when the limit passes gets its answer first. Tested with the stub tmux only; never seen in a real run. Agents are not shown the stall clock, so landing filler to reset it is not invited; nothing stops it either, beyond the check. A stall reopened with `boss.sh unstall` is kept as `records/stalled.<when reopened>.json`; `report.py`, `offline_monitor.py` and the archive's `STATUS.txt` list every stall, reopened ones included. |
@@ -91,17 +90,14 @@ work directory, where the agents' sandbox and the merge job's sandbox can both r
 Exercised since: every profile, in the profiles proof run (one probe session per profile, and
 one live team of the example task with a `sealed` lead and `research`, `allied` and `open`
 helpers, 7 of 7 done), including pages fetched through a `web-fetch` subagent (whose report
-the monitor then refused; fixed since, not yet re-shown). Not yet exercised in any run: an
-`open` agent under `/goal`, splitting a task, moving a helper between crews, the
+the monitor then refused; fixed since, not yet re-shown). Not yet exercised in any run:
+splitting a task, moving a helper between crews, the
 five-minute reminder, a slow check, a helper dying mid-task, a stalled run, teams larger than four,
 resuming a run after a real crash (`launch.sh --resume` has run only against stub tmux and
 claude), and archiving a real run (`teardown.sh --archive`). The run report (`report.py`) has been
 rendered from a real run's records (seven agents, 33 minutes) and from a real archive older than
 `run.json` (through its `STATUS.txt`); an archive with `run.json` has been written only in
 stub-based tests.
-
-A boss running under `/goal` and an agent running `/goal` inside the team have not been
-exercised either.
 
 ## An unwalled run (`"sandbox": false`)
 
