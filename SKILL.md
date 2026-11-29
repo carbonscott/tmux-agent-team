@@ -70,8 +70,6 @@ Settings in `config.json`:
 | `extra_private_paths` | More paths to hide from the agents |
 | `extra_readable_home_paths` | Paths under the home directory's dot-folders to leave readable, beyond the short built-in list (for example `.cargo/bin`). Everything else there is hidden. |
 
-Keep your own notes in `BOSS.md` in the work directory: why the run exists, its sources and the decisions you make. A boss that takes over a run reads it first, then `harness/boss.sh status`.
-
 #### Time
 
 `budget_min` is a **ceiling, not a floor**. A run ends as soon as every statement is done; the budget only ends a run that cannot finish, because agents are not allowed to stop before then. Setting it high costs nothing when the team succeeds and only costs idle time when it is stuck, so err high.
@@ -200,6 +198,8 @@ Run the wait command as a background job, so that you stay reachable and are wok
     harness/boss.sh status      # state of the run at any time; its first line is [<session>] <work dir>
 
 The first line `wait-run.sh` prints is `DONE [<session>]`, `STALLED [<session>]`, `HALT [<session>]`, `TIME UP [<session>]` or `STILL RUNNING [<session>]`: the state word, then the team's session name from `config.json`. On `STILL RUNNING`, start it again.
+
+Keep your own notes in `BOSS.md` in the work directory: why the run exists, its sources and the decisions you make. A boss that takes over a run reads it first, then `harness/boss.sh status`.
 
 On **STALLED**, no merge was accepted for `stall_min` minutes and the run is over: go to step 7, Finish. If the limit was plainly too short for the task (a check that legitimately takes long, say), `harness/boss.sh unstall` reopens the run with a fresh stall clock; then `harness/boss.sh say all "The run is reopened. Carry on."`.
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Acceptance: the make-goal converter is gone; /goal and task.checks stay  (see STATEMENTS.md, statement `nogoal`)
+# Acceptance: the make-goal converter is gone; task.checks and boss.sh slash stay  (see STATEMENTS.md, statement `nogoal`)
 . "$(dirname "$0")/../lib.sh"
 cd "$REPO" || exit 1
 
@@ -57,6 +57,6 @@ check "the wrong answer is merged but not counted" "PASS  the task's wrong answe
 check "the right answer is counted" "PASS  the task's right answer is counted as done" echo "$out"
 
 # 5. The test files that held from-goal sections still pass where they touch goal and slash.
-out=$(bash tests/team/test_fixes.sh T U V L3 2>&1); refute "test_fixes.sh sections T U V L3 pass" '^FAIL' echo "$out"
+out=$(bash tests/team/test_fixes.sh T L3 2>&1); refute "test_fixes.sh sections T L3 pass" '^FAIL' echo "$out"
 out=$(bash tests/team/test_knob_doc.sh 2>&1); refute "test_knob_doc.sh passes" '^FAIL' echo "$out"
 finish
