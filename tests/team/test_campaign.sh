@@ -66,7 +66,7 @@ out=$(launch 2>&1); rc=$?
 setcfg task.statements '["a", "b", "c", "d", "e"]'; setcfg agents '["lead", "h1", "h3"]'
 ago heartbeat 300; D1=$(num "$W/state/deadline")
 out=$(boss extend --note "add e")
-check "extend applies with no gateway running"        'EXTENDED: the work list has 5 statements' echo "$out"
+check "extend applies with no gateway running"        'EXTENDED: the work list has 5 statements \(added: e; removed: -\)' echo "$out"
 check "and says how to start a team on it"            'launch.sh --relaunch'        echo "$out"
 refute "the run is open again"                        .                             sh -c "ls '$W/state/DONE' 2>/dev/null"
 touch "$W/state/removed/h1"; : > "$STUB_DIR/calls.log"

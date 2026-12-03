@@ -804,6 +804,12 @@ def apply_extend(req, live=True):
         return 1, "REFUSED:\n  " + "\n  ".join(bad) + nothing
     with MERGE_LOCK:
         old_cfg, old = CFG, list(STATEMENTS)
+        if not live:        # no gateway held the list this run last served: the state folder does
+            try:
+                kept = json.load(open(STATE + "/statements.json"))
+                old = kept if isinstance(kept, list) else old
+            except (OSError, ValueError):
+                pass
         load_task(new_cfg)
         conf._cfg = new_cfg
         code, out = 70, "extend error"
@@ -849,6 +855,7 @@ def _extend_locked(old, overlay, note, live):
         write_state("landed.json", json.dumps(passing))
         write_state("seed_sha", new + "\n")     # what is frozen is now measured from here (verify.py)
         write_state("task.sha", task_hash() + "\n")
+        write_state("statements.json", json.dumps(STATEMENTS))
         now, idle, span = time.time(), 0.0, None
         done = all(s in passing for s in STATEMENTS)
         started = os.path.exists(STATE + "/started")
@@ -1110,6 +1117,7 @@ if __name__ == "__main__":
     _init.close()
     if not os.path.exists(STATE + "/task.sha") or not os.path.exists(STATE + "/started"):
         write_state("task.sha", task_hash() + "\n")
+        write_state("statements.json", json.dumps(STATEMENTS))
     elif pending_extend():
         sys.exit("config.json's task changed since this run last applied it: run harness/boss.sh extend first")
     print("gateway up for agents:", " ".join(AGENTS), flush=True)
