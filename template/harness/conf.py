@@ -3,6 +3,7 @@ board's tables and the brief each agent starts from. All of them have defaults, 
 config.json that names none of them runs exactly as the template always has.
 
   conf.py --show        every setting, its value, and where the value came from
+  conf.py --reference   every setting and its default, as Markdown (references/settings.md)
   conf.py --check       exit non-zero (each problem on stderr) if config.json holds a setting
                         that is unknown or badly formed, or the locations no longer match the pin
   conf.py --pin         setup.sh: resolve the locations and pin them in paths.pin.json
@@ -38,6 +39,9 @@ import re
 import shlex
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import profiles  # noqa: E402
+
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PIN = R + "/paths.pin.json"
 
@@ -71,6 +75,36 @@ TIMING = {   # name: (default, what it is)
     "beat_fresh_s": (10, "a heartbeat younger than this means a gateway may still be serving"),
     "extend_wait_s": (900, "seconds boss.sh extend waits for the running gateway to apply a new work list"),
 }
+REQUIRED = "(required)"
+RUN = {   # the top-level keys of config.json: name -> (default, what it is)
+    "session": ("team", "name of the team's tmux session"),
+    "agents": (REQUIRED, "the agents, lead first: [\"lead\", \"h1\", ...]"),
+    "budget_min": (REQUIRED, "minutes the run may take; then it ends with TIME UP"),
+    "stall_min": (0, "minutes without an accepted merge before the run stalls; 0 never stalls"),
+    "model": ("", "the Claude model of every agent; empty means Claude Code's default"),
+    "effort": ("medium", "the reasoning effort of every agent"),
+    **profiles.SETTINGS,   # profile, agent_profiles, profiles: profiles.py owns them
+    "sandbox": (True, "run every agent's shell in Claude Code's sandbox; false turns it off for the run"),
+    "sql_timeout_s": (5, "seconds one board query may run"),
+    "db_cap_bytes": (268435456, "the largest the board file may grow, in bytes"),
+    "extra_private_paths": ([], "more paths to hide from the agents"),
+    "extra_readable_home_paths": ([], "paths under the home directory's dot-folders to leave readable"),
+}
+TASK = {  # the keys of config.json "task": name -> (default, what it is)
+    "statements": (REQUIRED, "names of the statements: the work list"),
+    "check": (REQUIRED, "command that checks one statement ({name} is replaced); not needed when checks covers every statement"),
+    "checks": ({}, "per-statement check commands: {statement: command}, used as written"),
+    "attempted_if": ("", "path with {name}: once it exists the statement is checked on every merge"),
+    "allowed_paths": (REQUIRED, "regular expressions: the only paths a merge may change"),
+    "toolchain_paths": ([], "extra folders the check may read, beyond /usr and the tools folder"),
+    "check_timeout_s": (180, "seconds one statement's check may run"),
+    "final_check": ("", "one command that judges the whole result, pinned at setup"),
+    "final_paths": ([], "regular expressions: the files the final check relies on, frozen"),
+    "final_timeout_s": (600, "seconds the final check may run"),
+    "seed_repo": ("", "start main from this repository (a path or URL), history included"),
+    "seed_ref": ("HEAD", "the commit of seed_repo to start from"),
+}
+GROUPS = ("paths", "timing", "board", "briefs", "task")   # top-level objects, each listed below
 TABLES = ("announce", "assign", "notes", "subtasks", "landed")     # the lead's five tables
 GATEWAY_TABLES = ("messages", "message_reads")                     # the gateway's own; not configurable
 BRIEFS = {"lead": "docs/lead.md", "helper": "docs/helper.md",
@@ -170,9 +204,26 @@ def inside(p, root):
     return p == root or p.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def setting(name):
+    """A top-level setting of config.json, or its default (see RUN)."""
+    v = cfg().get(name)
+    return RUN[name][0] if v is None else v
+
+
 def problems():
     """What is wrong with the settings in config.json: one line each."""
     c, bad = cfg(), []
+    known = list(RUN) + list(GROUPS)
+    for k in c:
+        if k not in known:
+            bad.append("config.json has no setting %r (the settings: %s)" % (k, ", ".join(known)))
+    t = c.get("task")
+    if not isinstance(t, dict):
+        bad.append('"task" must be an object')
+    else:
+        for k in t:
+            if k not in TASK:
+                bad.append('"task" has no setting %r (the settings: %s)' % (k, ", ".join(TASK)))
     given = c.get("paths", {})
     if not isinstance(given, dict):
         bad.append('"paths" must be an object')
@@ -336,9 +387,24 @@ def sh():
     return "\n".join(out)
 
 
+def _val(v):
+    return v if isinstance(v, str) and v == REQUIRED else json.dumps(v)
+
+
 def show():
-    live = sources()
-    lines = ["locations%s:" % (" (pinned in paths.pin.json)" if pinned() else " (not pinned yet: setup.sh pins them)")]
+    c, live = cfg(), sources()
+    lines = ["run:"]
+    for k, (d, what) in RUN.items():
+        lines.append("  %-26s [%-7s] %s   (%s)" % (k, "config" if k in c else "default", _val(c[k] if k in c else d), what))
+    t = c.get("task") if isinstance(c.get("task"), dict) else {}
+    lines.append("task:")
+    for k, (d, what) in TASK.items():
+        lines.append("  %-26s [%-7s] %s   (%s)" % (k, "config" if k in t else "default", _val(t[k] if k in t else d), what))
+    try:
+        lines.append("profiles: " + " ".join("%s=%s" % (a, profiles.label_of(c, a)) for a in c.get("agents", [])))
+    except Exception as e:   # a broken profile is reported by setup.sh; show the rest regardless
+        lines.append("profiles: (cannot resolve: %s)" % e)
+    lines += ["locations%s:" % (" (pinned in paths.pin.json)" if pinned() else " (not pinned yet: setup.sh pins them)")]
     for name, var, _ in LOCATIONS:
         lines.append("  %-11s %s   [%s; %s]" % (name, live[name][0], live[name][1], var))
     lines.append("timing:")
@@ -352,10 +418,42 @@ def show():
     return "\n".join(lines)
 
 
+def _md(v):
+    return "required" if isinstance(v, str) and v == REQUIRED else "`%s`" % json.dumps(v)
+
+
+def reference():
+    """Every setting of config.json with its default, as Markdown: references/settings.md is this
+    output (tests/team/test_settings_doc.sh keeps the two the same)."""
+    out = ["# Every setting of config.json", "",
+           "Generated by `harness/py harness/conf.py --reference`; do not edit by hand. In a work directory,",
+           "`harness/boss.sh settings` shows each setting's current value and where it came from",
+           "(`[default]`, `[config]` or `[env]`). `setup.sh` refuses a key that is not listed here.", "",
+           "## Top-level keys", "", "| Key | Default | What it is |", "|---|---|---|"]
+    out += ["| `%s` | %s | %s |" % (k, _md(d), w) for k, (d, w) in RUN.items()]
+    out += ["", "## `task`", "", "| Key | Default | What it is |", "|---|---|---|"]
+    out += ["| `task.%s` | %s | %s |" % (k, _md(d), w) for k, (d, w) in TASK.items()]
+    out += ["", "## `paths`: where the run's files are", "",
+            "A relative path is taken from the work directory. The variable overrides config.json at setup;",
+            "setup.sh pins the result in paths.pin.json.", "",
+            "| Key | Variable | Default |", "|---|---|---|"]
+    out += ["| `paths.%s` | `%s` | %s |" % (n, v, "`%s`" % d if d else "`board.db` in the state folder") for n, v, d in LOCATIONS]
+    out += ["", "## `timing`", "", "| Key | Default | What it is |", "|---|---|---|"]
+    out += ["| `timing.%s` | `%g` | %s |" % (k, d, w) for k, (d, w) in TIMING.items()]
+    out += ["", "## `board.tables`: the names of the lead's tables", "", "| Key | Default |", "|---|---|"]
+    out += ["| `board.tables.%s` | `%s` |" % (t, t) for t in TABLES]
+    out += ["", "## `briefs`: the brief each agent starts from", "", "| Key | Default |", "|---|---|"]
+    out += ["| `briefs.%s` | `%s` |" % (k, v) for k, v in BRIEFS.items()]
+    out += ["", "Profiles (`profile`, `agent_profiles`, `profiles`) are made of knobs: see \"Profiles\" in SKILL.md.", ""]
+    return "\n".join(out)
+
+
 if __name__ == "__main__":
     arg = sys.argv[1:2]
     if arg == ["--show"]:
         print(show())
+    elif arg == ["--reference"]:
+        print(reference(), end="")
     elif arg in (["--check"], ["--pin"], ["--sh"]):
         bad = problems() + (pin() if arg == ["--pin"] else drift())
         if bad:

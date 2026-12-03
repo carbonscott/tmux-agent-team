@@ -49,7 +49,7 @@ A task is a list of **statements** (pieces that can be checked one at a time) an
 | The check's tools | `task/install.sh` | Installs what the check needs into `tools/`; put commands in `tools/bin/`. Agents have no network, so everything is installed here. Delete the script if nothing is needed. |
 | One right and one wrong answer | `task/probe/good/`, `task/probe/bad/` | Files to lay over a workspace: a correct answer to one statement, and a wrong one. The pre-launch test uses them to show the check can tell the difference. |
 
-Settings in `config.json`:
+Settings in `config.json` (every key with its default is in `references/settings.md`, generated from `harness/conf.py`; `setup.sh` refuses a key it does not list):
 
 | Setting | Meaning |
 |---|---|
@@ -75,7 +75,7 @@ Settings in `config.json`:
 
 #### Settings with defaults
 
-Nothing below has to be set: a `config.json` that names none of it runs as the template always has. `harness/boss.sh settings` prints every setting of a run, its value, and where the value came from. `setup.sh` refuses a setting it does not know.
+Nothing below has to be set: a `config.json` that names none of it runs as the template always has. `harness/boss.sh settings` prints every setting of a run (the top-level and `task` keys, each agent's profile, and the groups below), its value, and where the value came from. `setup.sh` refuses a setting it does not know. `references/settings.md` lists them all with their defaults.
 
 **Locations** (`"paths"`). A relative path is taken from the work directory.
 
@@ -353,7 +353,7 @@ One boss can run several teams at once. Each team is its own copy of the templat
 | `./launch.sh --relaunch` | Starts a new team on a run whose team was stopped: same board and `main`, fresh sessions for the agents now in `config.json` |
 | `harness/wait-run.sh [seconds]` | Blocks until the run completes, stalls, pauses, or times out. First line: the state word and the session, e.g. `DONE [<session>]` |
 | `harness/boss.sh extend [--overlay DIR] [--note "<why>"]` | Changes the work list of a run that has started, after `config.json` was edited; a running team is told and goes on |
-| `harness/boss.sh settings` | Every setting of the run (locations, timings, table names, briefs) and where each value came from |
+| `harness/boss.sh settings` | Every setting of the run (top-level and `task` keys, profiles, locations, timings, table names, briefs) and where each value came from |
 | `harness/boss.sh status / trust / say <id or all> "<text>" / slash <id> "/<command>" / messages / resume / unstall / remove <id> / end` | The boss's controls. `messages` prints every message the agents sent each other; `slash` types a slash command into the window of an agent with the `skills` knob on; `unstall` reopens a stalled run. Every line it prints by itself starts with `[<session>] ` (`say` prints `[<session>] typed into <id>: <text>`); `status` starts with `[<session>] <work dir>`. |
 | `harness/py harness/verify.py` | Checks every statement on a fresh checkout of `main` |
 | `harness/py harness/offline_monitor.py` | Summary of the run's records |

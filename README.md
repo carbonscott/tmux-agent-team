@@ -53,7 +53,8 @@ that `config.json` can set per agent, with the named profiles (`sealed`, the def
 whole team. `references/decisions/knobs.md` tests whether composing knobs weakens the hardening.
 
 Where a run keeps its files, its timings, the names of the board's tables and the briefs are
-settings in `config.json`, each with a default (`harness/boss.sh settings` lists them); the
+settings in `config.json`, each with a default (`harness/boss.sh settings` lists a run's values;
+`references/settings.md` lists every key and its default); the
 locations can also come from variables such as `TEAM_BOARD_DB`, and are pinned at setup. A run
 can go on past its first work list: `harness/boss.sh extend` gives a running team new
 statements, and `./launch.sh --relaunch` starts a new team on the same repository and board. A

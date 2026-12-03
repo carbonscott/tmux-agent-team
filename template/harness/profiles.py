@@ -53,6 +53,13 @@ class ProfileError(ValueError):
     pass
 
 
+SETTINGS = {   # the config.json keys this module owns: name -> (default, what it is); conf.RUN lists them
+    "profile": ("sealed", "what every agent may use: a preset, a name in profiles, or a knob object"),
+    "agent_profiles": ({}, "per-agent exceptions to profile: {agent: profile}"),
+    "profiles": ({}, "named custom profiles, each a knob object"),
+}
+
+
 def load_cfg(path=None):
     """config.json, with any key given twice in one object listed under DUPS."""
     dups = []
