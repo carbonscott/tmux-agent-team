@@ -249,7 +249,7 @@ class Board:
         c.execute("PRAGMA busy_timeout = 8000")
         c.execute("PRAGMA trusted_schema = ON")          # lets DEFAULT (me()) work
         page = c.execute("PRAGMA page_size").fetchone()[0]
-        c.execute("PRAGMA max_page_count = %d" % (CFG["db_cap_bytes"] // page))
+        c.execute("PRAGMA max_page_count = %d" % (conf.setting("db_cap_bytes") // page))
         c.create_function("me", 0, lambda: agent)
         c.set_authorizer(self.authorize)
         c.set_progress_handler(lambda: 1 if self.deadline and time.time() > self.deadline else 0, 20000)
@@ -340,7 +340,7 @@ class Board:
         if re.search(r"\bvacuum\b", q, re.I):
             return 1, "ERROR: not allowed: VACUUM"
         out, code = [], 0
-        self.deadline = time.time() + CFG["sql_timeout_s"]
+        self.deadline = time.time() + conf.setting("sql_timeout_s")
         try:
             self._own("BEGIN IMMEDIATE")
             for st in stmts:
@@ -359,7 +359,7 @@ class Board:
         except sqlite3.Error as e:
             code, msg = 1, str(e)
             if "interrupted" in msg:
-                msg = "statement cancelled after %d s" % CFG["sql_timeout_s"]
+                msg = "statement cancelled after %d s" % conf.setting("sql_timeout_s")
             elif "not authorized" in msg or "authorization denied" in msg:
                 msg = ("not allowed. Helpers may SELECT, INSERT and UPDATE; only the lead may create, alter, drop "
                        "or delete. Nobody may ATTACH, use PRAGMA to change settings, or write BEGIN/COMMIT: each "

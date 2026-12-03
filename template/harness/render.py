@@ -73,7 +73,7 @@ for key, value in {
     "{BUDGET}": str(cfg["budget_min"]),
     "{NSTATE}": str(len(task["statements"])),
     "{CHECK}": check,
-    "{SQLT}": "%g" % cfg.get("sql_timeout_s", 5),
+    "{SQLT}": "%g" % conf.setting("sql_timeout_s"),
     "{REMIND}": mins(conf.timing("remind_s")),
     "{LEAD_WAIT}": "%g" % conf.timing("lead_idle_wait_s"),
     "{HELPER_WAIT}": "%g" % conf.timing("helper_idle_wait_s"),
