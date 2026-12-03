@@ -91,6 +91,8 @@ check "the new team reads the first team's rows"      'orders of the first team'
 check "the new team finishes the run"                 'RUN COMPLETE'                land h3 e
 check "offline_monitor.py lists the new team"         'new teams started on this run \(launch.sh --relaunch\): 1' sh -c "cd '$W' && python3 harness/offline_monitor.py"
 check "report.py shows the relaunch"                  'a new team was started'      sh -c "cd '$W' && python3 harness/report.py -o '$TOP/r.html' >/dev/null && cat '$TOP/r.html'"
+echo '{"ts": '"$(date +%s)"', "agent": "h7", "tool": "Bash", "input": {"command": "true"}, "decision": "allow"}' >> "$W/records/actions.jsonl"
+check "report.py keeps an agent the relaunch left out" 'class="who">h7<'             sh -c "cd '$W' && python3 harness/report.py -o '$TOP/r.html' >/dev/null && cat '$TOP/r.html'"
 
 # --- what --relaunch refuses or clears
 check "--relaunch refuses while the session is up"    'already exists'              launch --relaunch

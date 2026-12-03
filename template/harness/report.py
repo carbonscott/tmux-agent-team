@@ -233,6 +233,12 @@ def use(rec, facts, state=None):
 def gather():
     g = dict(acts=load("actions.jsonl"), gw=load("gateway.jsonl"), merges=load("merges.jsonl"),
              resumes=load("resumes.jsonl"))
+    # An agent that left in a relaunch (launch.sh --relaunch with fewer agents) is no longer in
+    # config.json, but its work is in the records: show it too, after the current team.
+    for r in g["acts"] + g["gw"] + g["merges"]:
+        a = r.get("agent")
+        if a and a not in AGENTS and a != "boss":
+            AGENTS.append(a)
     g["started"], g["deadline"] = F.get("started"), F.get("deadline")
     g["done_at"], g["beat"] = F.get("done_at"), F.get("heartbeat")
     g["landed"] = [s for s in (F.get("landed") or []) if s in STATEMENTS]
