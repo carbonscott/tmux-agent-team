@@ -77,6 +77,12 @@ work directory, where the agents' sandbox and the merge job's sandbox can both r
 | Agents isolated from the boss's account | Not enforced. All sessions run as one OS user with one login. The sandbox confines their shell commands; the agent processes themselves are outside it. |
 | Resuming after a crash | `launch.sh --resume` refuses unless the run is interrupted and its files check out, and gives back the time down measured from the gateway's heartbeat (tested with stubs). That the lead reopens the claims of helpers that do not return is only requested by its rejoining brief. A real crash and resume has never been run. |
 | Putting a run away | `teardown.sh --archive` keeps only the repository, the records (with `run.json`, the run's facts, and `report.html`, its page) and `STATUS.txt`, writes beside the work directory and never into it, refuses to overwrite, and deletes nothing until the file has been read back. Tested with the stub tmux only; never used on a real run. Nothing stops a boss from leaving a run's files lying around instead. |
+| Locations of the run's files (`paths`, `TEAM_*` variables) | Resolved once by `setup.sh` and pinned in `paths.pin.json`; every script and hook then reads the pin. `setup.sh`, `launch.sh` and the pre-launch tests refuse a variable or a `paths` value that disagrees with it. The sandbox's hidden paths and the monitor's path rules are built from the pinned locations, so a moved state folder, records folder, board or neighbour's workspace is guarded as the default ones are (tested with stubs: the rules and the settings file, not from inside a session). |
+| One team on a board at a time | Enforced by the gateway: it takes a lock beside the board file, and a second gateway on that board exits (tested). |
+| A board or tools folder that outlives the run | `teardown.sh` keeps either when its location was given, and deletes everything else of the run (tested). The pre-launch tests set a used board aside and put it back (tested). |
+| Changing the work list (`boss.sh extend`) | Applied by the gateway under the merge lock, or by `extend.py` holding the gateway's lock when no gateway runs. The task is checked first; a list that cannot be served is refused and the old one stays. What is done is recomputed with the new checks. A gateway refuses to start on a task that was edited and not applied (tested with stubs). That the agents act on the message typed into their windows is only requested. |
+| A new team on the same run (`launch.sh --relaunch`) | Refuses a run that is running, complete, paused or out of time; gives back the time down; clears a stall and removals (tested with stubs). That the new lead adopts the board and reopens stale claims is requested by the takeover brief, and shown only in one real run. |
+| The final check (`task.final_check`, `task.final_paths`) | The command, the path rules and the blob ids of the matching files are pinned at setup. Enforced: the merge job rejects a change to those files, `boss.sh extend` refuses an overlay that touches them, `verify.py` fails when the command or the files are not the pinned ones, and `launch.sh` and `extend` refuse a changed command (tested). Not enforced: the boss is not sandboxed and could edit `paths.pin.json`; the pin makes a change visible, it does not make it impossible. |
 | Dry run of the merge job (`team precheck`) | Read-only by construction: the same merge, path rule and checks as `team mr`, in a private clone of `main` that is then deleted. It never moves `main`, is not recorded as a merge, and is refused whenever the door is (pause, removal, time up). It does not take the merge lock, so its verdict is for `main` at that moment and something else may land before `team mr`. Tested with stubs only; not yet used in a real run. |
 | Honest results | A test suite is a weaker check than a proof. The merge job limits which paths change; it does not inspect what the code does. |
 | Tools outside the agent's profile | Enforced twice: the session is started with only the profile's tools (`--tools`), and the monitor refuses any other tool. Tested with stubs only. |
@@ -242,6 +248,29 @@ session. Headless sessions also work without it, but give up the live view and t
 For a very large team, a database server with one account per agent is the stronger board.
 An earlier version of this repository used Postgres in Docker that way; it is kept under
 the git tag `postgres-docker`.
+
+## A run that goes on
+
+The first design ended a run with its work list: the list was read once, and `main` closed
+when it was done. A goal whose parts are found along the way needs more than one list, and
+restarting from nothing each time throws away the board and the agents' context. Two additions
+keep rules 1 to 9 as they are:
+
+- **`boss.sh extend` changes the list of a run that has started.** Rule 2 still holds: the
+  finish line is fixed between two changes, a machine checks it, and only the gateway moves
+  `main`. The boss's files (new statement text, new tests) land as one commit that the gateway
+  makes, and the frozen files are measured from that commit on. The boss tells the team the
+  fact that the list changed, never how to do the work.
+- **`launch.sh --relaunch` puts a new team on the same repository and board.** Rule 8 still
+  holds: each agent starts cold from a brief. The takeover brief says that the board holds
+  an earlier team's rows, that the lead's new orders start with `NEW TEAM`, and that every
+  earlier claim is stale, even under a name a new helper now has.
+
+Giving the board a location of its own lets a later run, in another work directory, read what
+an earlier one wrote. It stays one team at a time: two leads on one board would both be `lead`.
+
+Because the boss now writes checks as well as statements, a task can fix one check that the
+boss cannot move: `task.final_check`, pinned at setup with the files it relies on.
 
 ## Putting a run away
 

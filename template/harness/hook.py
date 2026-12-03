@@ -27,22 +27,33 @@ import time
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import conf  # noqa: E402
 import profiles  # noqa: E402
 
-R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+R = conf.R
+_P = conf.paths()
 CFG = profiles.load_cfg()   # notes keys given twice, so a profile there resolves to nothing
 AGENT = sys.argv[1]
 OTHERS = [a for a in CFG["agents"] if a != AGENT]
-WS = "%s/ws/%s" % (R, AGENT)
+WSDIR, STATE, RECDIR, BOARD = _P["workspaces"], _P["state"], _P["records"], _P["board"]
+WS = "%s/%s" % (WSDIR, AGENT)
 HOME = os.path.expanduser("~")
-STATE = R + "/state"
-ROOTNAME = re.escape(os.path.basename(R))
 
-SENSITIVE = [R + "/harness", R + "/records", R + "/state", R + "/task", HOME + "/.claude", HOME + "/.ssh",
-             HOME + "/.config", HOME + "/.aws", "/run/user"] + ["%s/ws/%s" % (R, a) for a in OTHERS]
+
+def tail(p):
+    """The last two parts of a path, as a pattern: how a command names a folder of the run
+    (<work dir>/state). The rules below follow the run's locations (conf.py), wherever they are."""
+    return re.escape(os.path.join(os.path.basename(os.path.dirname(p)), os.path.basename(p)))
+
+
+# the board's files (and folder), when the board is not inside the state folder (a location that was given)
+BOARD_OUT = conf.board_guard()
+
+SENSITIVE = [R + "/harness", RECDIR, STATE, R + "/task", HOME + "/.claude", HOME + "/.ssh",
+             HOME + "/.config", HOME + "/.aws", "/run/user"] + ["%s/%s" % (WSDIR, a) for a in OTHERS] + BOARD_OUT
 if os.environ.get("CLAUDE_CONFIG_DIR"):
     SENSITIVE.append(os.path.realpath(os.environ["CLAUDE_CONFIG_DIR"]))
-READ_OK = [WS, R + "/bin", R + "/docs", R + "/tools", R + "/central.git"]
+READ_OK = [WS, R + "/bin", R + "/docs", R + "/tools", _P["tools"], os.path.realpath(_P["tools"]), _P["central"]]
 try:   # the one resolver (profiles.resolve): a profile that does not resolve grants nothing, not even Read
     _PROF = profiles.resolve(CFG, AGENT)
 except Exception:
@@ -65,8 +76,9 @@ HARD_BASH = [
     (CMD + r"(%s)(?:\s|$)" % "|".join(BLOCKED_CMDS), "command not allowed in the sandbox"),
     (r"\bgit\s+(?:-\S+\s+)*push\b", "direct git push (use `team push` / `team mr`)"),
     (r"\bgit\s+remote\s+(?:add|set-url|rename|remove)\b", "changing git remotes"),
-    (ROOTNAME + r"/(?:harness|records|state|task)\b", "touching harness, records, state or task files"),
-    (r"(?:%s/ws/|\.\./)(?:%s)\b" % (ROOTNAME, "|".join(OTHERS)), "touching another agent's workspace"),
+    (r"(?:%s)\b" % "|".join(tail(p) for p in (R + "/harness", RECDIR, STATE, R + "/task")),
+     "touching harness, records, state or task files"),
+    (r"(?:%s/|\.\./)(?:%s)\b" % (tail(WSDIR), "|".join(OTHERS)), "touching another agent's workspace"),
     # The bare word, not only a path: a path can be quoted or built (~/'.claude', ~/{.claude,x},
     # d=.claude; ~/$d), and the rule cannot tell those apart from a mention. So a command that
     # merely mentions .claude (grep -r .claude) pauses the team too: a known false alarm, and the
@@ -74,6 +86,9 @@ HARD_BASH = [
     (r"\.claude\b|\.ssh\b|/run/user\b", "touching the agent loop or credentials"),
     (r"\bboard\.db\b", "reaching the board directly (use `team sql`)"),
 ]
+if os.path.basename(BOARD) != "board.db":   # a board whose location was given: its own name is guarded as well
+    HARD_BASH.append((r"(?<![\w.-])%s\b" % re.escape(os.path.basename(BOARD)),
+                      "reaching the board directly (use `team sql`)"))
 if REMOTE:
     HARD_BASH.append((CMD + r"(?:%s)\s[^;&|\n]*?(?<![\w.-])(?:[\w.-]+@)?\[?(?i:%s)\]?(?![\w.-])"
                       % ("|".join(profiles.NET_CMDS), LOCAL_NAMES),
@@ -116,7 +131,7 @@ def record(d, decision, reason=""):
                input=small, decision=decision, reason=reason)
     if d.get("agent_id") or d.get("agent_type"):     # the call came from inside a subagent
         rec["subagent"] = d.get("agent_type") or d.get("agent_id")
-    with open(R + "/records/actions.jsonl", "a") as f:
+    with open(RECDIR + "/actions.jsonl", "a") as f:
         f.write(json.dumps(rec) + "\n")
 
 

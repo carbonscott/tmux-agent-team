@@ -52,6 +52,14 @@ that `config.json` can set per agent, with the named profiles (`sealed`, the def
 `research`, `allied`, `open`, `remote`) as presets. The shell sandbox stays one setting for the
 whole team. `references/decisions/knobs.md` tests whether composing knobs weakens the hardening.
 
+Where a run keeps its files, its timings, the names of the board's tables and the briefs are
+settings in `config.json`, each with a default (`harness/boss.sh settings` lists them); the
+locations can also come from variables such as `TEAM_BOARD_DB`, and are pinned at setup. A run
+can go on past its first work list: `harness/boss.sh extend` gives a running team new
+statements, and `./launch.sh --relaunch` starts a new team on the same repository and board. A
+task may fix one final check at setup that neither the agents nor the boss can change
+afterwards (`SKILL.md`, "Settings with defaults", "The final check", "A run that goes on").
+
 Your own task plugs in through `template/task/` and the `task` section of
 `template/config.json`: a list of statements, one check command (or one per statement), and the paths agents may
 change. Nothing else in the template is specific to the example.

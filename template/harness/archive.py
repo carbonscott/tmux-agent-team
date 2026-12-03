@@ -27,12 +27,14 @@ import tarfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import conf  # noqa: E402
 import report  # noqa: E402
 
-R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CFG = json.load(open(R + "/config.json"))
+R = conf.R
+CFG = conf.cfg()
 STATEMENTS = CFG["task"]["statements"]
-STATE = R + "/state"
+_P = conf.paths()
+STATE, CENTRAL, RECDIR = _P["state"], _P["central"], _P["records"]
 
 
 def say(msg):
@@ -55,7 +57,7 @@ def when(ts):
 
 def destination(arg):
     """The folder the archive goes into, or exit with the reason it cannot."""
-    if not os.path.isdir(R + "/central.git"):
+    if not os.path.isdir(CENTRAL):
         sys.exit("archive: nothing to archive in %s: there is no central.git (setup.sh never ran, or the run "
                  "was already purged)" % R)
     dest = os.path.realpath(arg)
@@ -80,14 +82,17 @@ def status_text(verify_ok, verify_out, stopped):
     head = "%s run, stopped %s, %d of %d done, %s" % ("finished" if finished else "abandoned", when(stopped),
                                                        len(got), len(STATEMENTS),
                                                        "verified" if verify_ok else "not verified")
-    main = subprocess.run(["git", "rev-parse", "main"], cwd=R + "/central.git", capture_output=True,
+    main = subprocess.run(["git", "rev-parse", "main"], cwd=CENTRAL, capture_output=True,
                           text=True).stdout.strip() or "unknown"
     removed = sorted(os.listdir(STATE + "/removed")) if os.path.isdir(STATE + "/removed") else []
     flags = [f for f in ("DONE", "HALT", "STALLED") if os.path.exists(STATE + "/" + f)]
-    reopened = len(glob.glob(R + "/records/stalled.*.json"))      # stalls reopened with boss.sh unstall
-    resumes = read(R + "/records/resumes.jsonl").splitlines()
+    reopened = len(glob.glob(RECDIR + "/stalled.*.json"))      # stalls reopened with boss.sh unstall
+    resumes = [r for r in read(RECDIR + "/resumes.jsonl").splitlines() if r.strip()]
+    relaunches = sum('"kind": "relaunch"' in r for r in resumes)
+    idles = sum('"kind": "idle"' in r for r in resumes)
+    extends = len([x for x in read(RECDIR + "/extends.jsonl").splitlines() if x.strip()])
     sent = 0
-    for line in read(R + "/records/gateway.jsonl").splitlines():
+    for line in read(RECDIR + "/gateway.jsonl").splitlines():
         if '"op": "msg"' in line:
             try:
                 sent += json.loads(line).get("code") == 0
@@ -115,9 +120,13 @@ def status_text(verify_ok, verify_out, stopped):
         "state at stop:    %s" % (" ".join(flags) or "-"),
         "stalls:           %d%s" % (reopened + ("STALLED" in flags),
                                      " (%d reopened with boss.sh unstall)" % reopened if reopened else ""),
-        "resumes:          %d" % len([r for r in resumes if r.strip()]),
+        "resumes:          %d" % (len(resumes) - relaunches - idles),
+        "new teams:        %d (launch.sh --relaunch)" % relaunches,
+        "work list changes: %d (boss.sh extend)" % extends,
         "messages:         %d (team msg; each is in records/gateway.jsonl)" % sent,
     ]
+    if conf.explicit("board"):
+        lines += ["", "The board was kept, at %s: its location was given, so it outlives the run." % _P["board"]]
     if not walled:
         lines += ["", "UNWALLED RUN: the agents' shells ran without the sandbox. They could reach the network, the",
                   "home directory and the run's own files (board, records, checks, other workspaces); the walls",
@@ -154,7 +163,8 @@ def write(dest):
     say("verifying main on a fresh checkout (harness/verify.py)...")
     try:
         p = subprocess.run([sys.executable, R + "/harness/verify.py"], capture_output=True, text=True,
-                           timeout=60 + len(STATEMENTS) * CFG["task"].get("check_timeout_s", 180))
+                           timeout=60 + len(STATEMENTS) * CFG["task"].get("check_timeout_s", 180)
+                           + (CFG["task"].get("final_timeout_s", 600) if CFG["task"].get("final_check") else 0))
         verify_ok, verify_out = p.returncode == 0, (p.stdout + p.stderr).strip()
     except subprocess.TimeoutExpired:
         verify_ok, verify_out = False, "verify.py timed out"
@@ -164,7 +174,7 @@ def write(dest):
     facts = dict(report.live_facts(R, stopped), verified=verify_ok)
     added = {name + "/STATUS.txt": status.encode(), name + "/records/run.json": json.dumps(facts, indent=1).encode()}
     try:
-        added[name + "/records/report.html"] = report.render(R + "/records", facts).encode()
+        added[name + "/records/report.html"] = report.render(RECDIR, facts).encode()
     except Exception as e:      # the page is a convenience: without it the archive is still whole
         say("archive: the run's page was not written (%r); report.py --records can write it later" % (e,))
     if os.path.isfile(R + "/BOSS.md"):
@@ -178,9 +188,9 @@ def write(dest):
                 info = tarfile.TarInfo(arc)
                 info.size, info.mtime, info.mode = len(data), int(stopped), 0o644
                 tar.addfile(info, io.BytesIO(data))
-            tar.add(R + "/central.git", arcname=name + "/central.git")
-            if os.path.isdir(R + "/records"):
-                tar.add(R + "/records", arcname=name + "/records",
+            tar.add(CENTRAL, arcname=name + "/central.git")
+            if os.path.isdir(RECDIR):
+                tar.add(RECDIR, arcname=name + "/records",
                         filter=lambda ti: None if ti.name in added else ti)
         with tarfile.open(final) as tar:          # read it back before anything is deleted
             names = tar.getnames()

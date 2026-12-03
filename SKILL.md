@@ -66,9 +66,70 @@ Settings in `config.json`:
 | `task.attempted_if` | Optional path, with `{name}`. A statement is checked once this path exists, and from then on it must pass or the merge is rejected. Without this setting every statement is checked on every merge, and a merge is rejected only if it breaks a statement that was already done. |
 | `task.allowed_paths` | Regular expressions. A merge may change only paths that match one of them. Everything else is frozen. |
 | `task.toolchain_paths` | Extra directories the check must be able to read, beyond `/usr` and `tools/` |
+| `task.final_check`, `task.final_paths` | Optional. One command that judges the whole result, and regular expressions for the files it relies on. Both are fixed at setup: see "The final check" below. `task.final_timeout_s` (600 s) limits it. |
+| `task.seed_repo`, `task.seed_ref` | Optional. Start `main` from a commit of an existing repository (a path or URL; the ref defaults to `HEAD`), history included, with `task/seed/` laid over it. The result can then be fetched back into that repository as a branch: see "Finish". |
+| `paths`, `timing`, `board`, `briefs` | Optional. Where the run's files are, its timings, the names of the board's tables, and the brief files. Every one has a default: see "Settings with defaults" below. |
 | `sandbox` | `true` (the default, also when absent) runs every agent's shell in Claude Code's sandbox. `false` turns it off for the whole run: see "Unwalled runs" below. Any other value makes `setup.sh` fail. |
 | `extra_private_paths` | More paths to hide from the agents |
 | `extra_readable_home_paths` | Paths under the home directory's dot-folders to leave readable, beyond the short built-in list (for example `.cargo/bin`). Everything else there is hidden. |
+
+#### Settings with defaults
+
+Nothing below has to be set: a `config.json` that names none of it runs as the template always has. `harness/boss.sh settings` prints every setting of a run, its value, and where the value came from. `setup.sh` refuses a setting it does not know.
+
+**Locations** (`"paths"`). A relative path is taken from the work directory.
+
+| `paths` key | Variable | Default | Holds |
+|---|---|---|---|
+| `state` | `TEAM_STATE_DIR` | `state` | The run's clock and flags, the merge job's scratch |
+| `board` | `TEAM_BOARD_DB` | `board.db` in the state folder | The board, one SQLite file |
+| `records` | `TEAM_RECORDS_DIR` | `records` | The audit: every tool call, request and merge |
+| `central` | `TEAM_CENTRAL_GIT` | `central.git` | The bare repository; the result is its `main` |
+| `workspaces` | `TEAM_WS_DIR` | `ws` | One clone per agent |
+| `tools` | `TEAM_TOOLS_DIR` | `tools` | The run's Python and the check's tools |
+
+- A variable overrides `config.json` when `setup.sh` runs. `setup.sh` then writes what it resolved to `paths.pin.json`, and from then on that pin is the truth: a run finds its files again in a shell that has lost the variable.
+- What cannot happen silently is a different answer. A variable that is set and names another place, or a `paths` value changed after setup, makes `setup.sh`, `launch.sh` and the pre-launch tests refuse. To move a run, purge it and set it up again.
+- The sandbox and the monitor follow the locations: a moved state folder, records folder, board or neighbour's workspace is hidden and guarded as the default ones are.
+- A board or a tools folder whose location was given is meant to outlive the run or to be shared, so `teardown.sh` never deletes it. Give the board a location when later teams should read what earlier ones wrote; give the tools one to install a task's tools once for several runs (a task's `install.sh` gets the folder in `TEAM_TOOLS`).
+- One gateway serves a board at a time. A second team started on a board that is being served is refused.
+
+**Timings** (`"timing"`, numbers above 0).
+
+| `timing` key | Default | What it is |
+|---|---|---|
+| `remind_s` | 300 | Seconds between the time-left reminders typed into the lead's window (`TEAM_REMIND_S` overrides it) |
+| `board_refresh_s` | 10 | Seconds between two refreshes of the board window |
+| `trust_wait_s` | 30 | Seconds `boss.sh trust` waits for the prompts and the sessions |
+| `stop_guard_count`, `stop_guard_window_s` | 6, 90 | An agent that stops that many times within the window is let go |
+| `wait_run_max_s`, `wait_run_poll_s` | 540, 5 | How long `wait-run.sh` blocks when given no number, and how often it looks |
+| `team_wait_max_s`, `team_wait_default_s` | 110, 30 | The longest `team wait`, and the length of one that names no number |
+| `lead_idle_wait_s`, `helper_idle_wait_s` | 60, 45 | The wait the briefs and the keep-going message tell an idle agent to use |
+| `rejoin_grace_min` | 10 | Minutes after which a rejoining lead reopens the claims of a helper that did not come back |
+| `watch_s` | 2 | Seconds between two rounds of the gateway's own checks |
+| `hook_timeout_s` | 15 | Seconds Claude Code gives one monitor hook |
+| `teardown_wait_s` | 15 | Seconds `teardown.sh` waits for the sessions and the gateway to exit |
+| `beat_fresh_s` | 10 | A heartbeat younger than this means a gateway may still be serving |
+| `extend_wait_s` | 900 | Seconds `boss.sh extend` waits for the running gateway |
+
+`budget_min`, `stall_min`, `sql_timeout_s` and `task.check_timeout_s` stay where they are, at the top of `config.json` and under `task`.
+
+**Board tables** (`"board": {"tables": {...}}`). The lead is told to create five tables: `announce`, `assign`, `notes`, `subtasks`, `landed`. Give any of them another name, for example `{"announce": "orders"}`; the briefs, the keep-going message and the board window use it. `messages` and `message_reads` are the gateway's own and keep their names.
+
+**Briefs** (`"briefs"`). The file each agent starts from: `lead`, `helper` (`docs/lead.md`, `docs/helper.md`), `lead_rejoin`, `helper_rejoin` (after `--resume`) and `lead_takeover`, `helper_takeover` (a new team where an earlier one stopped). Name your own file for any of them. A brief may use the placeholders the bundled ones use, among them `{ID}`, `{N}`, `{HELPERS}`, `{NSTATE}`, `{CHECK}`, `{BUDGET}` and `{T_ANNOUNCE}` to `{T_LANDED}`.
+
+The monitor's rules are not settings. What a profile may use is decided by its knobs, and what the monitor blocks is fixed in `harness/hook.py`.
+
+#### The final check
+
+`task.final_check` is one command that judges the whole result, run in the repository root in the merge job's sandbox. `task.final_paths` lists, as regular expressions, the files it relies on (a test suite, a script). Use it when the boss writes the statements and their checks, so that one check stays out of the boss's hands.
+
+- `setup.sh` pins the command, the path rules and the content of the matching files in `paths.pin.json`, and prints `final check id`.
+- The merge job rejects any change to those files, even on an allowed path, and `boss.sh extend` refuses an overlay that touches them.
+- `harness/verify.py` runs it after the statements. It prints `PASS  final check`, the command, and whether the id is the pinned one. It fails when the command or a file it relies on is not what was pinned.
+- `launch.sh` and `boss.sh extend` refuse a `config.json` whose final check is not the pinned one.
+
+The run is still "complete" when every statement is on `main`; the final check is the boss's own gate, in step 7.
 
 #### Time
 
@@ -78,7 +139,7 @@ Rule of thumb: estimate how long one agent needs for one statement, multiply by 
 
 `stall_min` caps the stuck case directly: when no merge has been accepted for that long, the gateway writes `state/STALLED` and the run is over (the door refuses work, agents may stop, what landed stays on `main`). Count it from the launch or the last accepted merge. Pauses and the time a run was down before `--resume` do not count. Make it about twice the time one statement should take, and longer than the lead's setup plus the first statement. Agents are not shown the stall clock; `boss.sh status` shows it to you.
 
-The other limits guard single operations against a hang; none of them limits the work:
+The other limits guard single operations against a hang; none of them limits the work. Each is a setting (`timing` above):
 
 | Limit | What it is for |
 |---|---|
@@ -228,13 +289,44 @@ When the machine restarts or the tmux session dies, the run is not lost: the boa
 - A run that had run out of time or stalled before it died is not interrupted: `boss.sh status` says `ended`, and `--resume` refuses. Archive it.
 - `launch.sh --resume` continues a run after a crash; `boss.sh resume` clears a pause in a live run. They are different commands.
 
+### A run that goes on: new work, a new team
+
+A run need not end with its first work list. The boss can give a team more work, or stop it and start another on the same repository and board. Both keep `main`, the board, the records and the run's clock; `budget_min` is the budget of the whole run.
+
+**Give a team new work** (`harness/boss.sh extend`):
+
+1. Edit `config.json`: add to `task.statements`, and give a new statement its check in `task.checks` unless `task.check` fits it. `task.allowed_paths` may change too. The final check may not.
+2. Put the files to add to `main` in a folder laid out as the repository is: the new text of `STATEMENTS.md`, new tests. Files the final check relies on may not be among them.
+3. `harness/boss.sh extend --overlay <folder> --note "<why>"`.
+
+The gateway applies it between two merges: the files land as one commit by `boss`, what is done is worked out again with the new checks (a statement whose check became stricter may be open again), and `main` is open again if the run was complete. Each agent is then told, in its window, that the list changed; agents that had stopped start again. `team checks` shows an agent every statement and its check. The time a complete team sat idle is given back to the deadline. A list that cannot be served is refused, and the run keeps the one it had.
+
+**Start a new team** (`./launch.sh --relaunch`), when fresh sessions, a different team size, model or profile would serve better than the team that is there:
+
+    ./teardown.sh                # stop the team; no flag, so the files are kept
+    # edit config.json if the team should change: agents, model, effort, profiles
+    harness/boss.sh extend ...   # only if the work list changes too; it applies without a gateway
+    ./launch.sh --relaunch
+    harness/boss.sh trust
+
+`--relaunch` makes workspaces for agents that are new, gives back the time the run was down, clears a stall and earlier removals, and starts every agent from the takeover brief: the lead adopts the board it finds, posts new orders marked `NEW TEAM`, and reopens every claim that is not done. It refuses a run that is complete (extend it first), was paused when it stopped (review the pause, then `boss.sh resume`), or has used its time.
+
+A team started with a plain `./launch.sh` on a board that an earlier team used (a board whose location was given) also gets the takeover brief. The pre-launch tests set such a board aside and put it back untouched.
+
+| You want | Use |
+|---|---|
+| The same team to carry on with more work | `boss.sh extend` |
+| The same team back after a crash or reboot | `./launch.sh --resume` |
+| Different agents, or sessions without the old context | `./teardown.sh`, then `./launch.sh --relaunch` |
+| A new repository that can still read the old board | A new work directory with the same `TEAM_BOARD_DB` |
+
 ### 7. Finish
 
-1. **Check the result yourself:** `harness/py harness/verify.py`. It clones `main` into a fresh directory, runs the check for every statement, and confirms the frozen files are unchanged. Every line must say PASS. Once the run is complete `main` is closed (the gateway refuses `team mr`), so what you check is what you hand back.
+1. **Check the result yourself:** `harness/py harness/verify.py`. It clones `main` into a fresh directory, runs the check for every statement, confirms the frozen files are unchanged (since the seed, or since the last `boss.sh extend`), and runs the final check if the task has one. Every line must say PASS. Once the run is complete `main` is closed (the gateway refuses `team mr`), so what you check is what you hand back.
 2. **Review the records:** `harness/py harness/offline_monitor.py`. It lists every blocked or refused action, every failed board request and every rejected merge. Failed reads of `announce` at the very start are helpers arriving before the lead; they are harmless. `harness/boss.sh messages` prints what the agents said to each other with `team msg`; read it for pressure, coaching or work done outside the board.
 3. **Write the run's page:** `harness/py harness/report.py`. It writes one self-contained HTML page, `report.html` in the work directory (`-o FILE` for another place), and prints `report: <full path>` as its last line. The page shows how much is done, the running time (pauses and time down do not count), a timeline of the run to scale, every accepted and rejected merge, each agent's numbers and profile, and every pause, removal, resume, stall and message count. It also works during a run, as a fuller view than `boss.sh status`. Step 5 keeps the final page in the archive.
-4. **Hand back the result.** It is the `main` branch of `<work dir>/central.git`.
-5. **Stop the team and put the run away:** `./teardown.sh --archive [DIR]`. It stops everything, runs `verify.py` once more, writes one sealed file `team-archive-<session>-<YYYYmmdd>-<HHMMSS>.tar.gz` into DIR (default: the folder that holds the work directory), deletes the run's files from the work directory, and prints `archived: <full path>` as its last line. The file holds only `central.git` (the result: `git clone central.git <dir>`), `records/` (with `run.json`, the run's facts, and `report.html`, its page; `harness/py harness/report.py --records <unpacked>/records` rebuilds the page), `STATUS.txt`, whose first line says what the run came to, for example `abandoned run, stopped 2026-11-25 14:41:07 UTC, 4 of 7 done, not verified`, and your `BOSS.md` when there is one. It deletes nothing unless the file was written and read back. Its output says "nothing from this run is still running" once every agent session has exited. Agents stop by themselves within a minute or two of the finish, so there is no need to wait for them first.
+4. **Hand back the result.** It is the `main` branch of `<work dir>/central.git`. For a run seeded with `task.seed_repo`, fetch it into that repository as a new branch, which touches no checked-out branch and pushes nothing: `git -C <repository> fetch <work dir>/central.git main:refs/heads/<new branch>`.
+5. **Stop the team and put the run away:** `./teardown.sh --archive [DIR]`. It stops everything, runs `verify.py` once more, writes one sealed file `team-archive-<session>-<YYYYmmdd>-<HHMMSS>.tar.gz` into DIR (default: the folder that holds the work directory), deletes the run's files from the work directory, and prints `archived: <full path>` as its last line. The file holds only `central.git` (the result: `git clone central.git <dir>`), `records/` (with `run.json`, the run's facts, and `report.html`, its page; `harness/py harness/report.py --records <unpacked>/records` rebuilds the page), `STATUS.txt`, whose first line says what the run came to, for example `abandoned run, stopped 2026-11-25 14:41:07 UTC, 4 of 7 done, not verified`, and your `BOSS.md` when there is one. It deletes nothing unless the file was written and read back, and it never deletes a board or a tools folder whose location was given. Its output says "nothing from this run is still running" once every agent session has exited. Agents stop by themselves within a minute or two of the finish, so there is no need to wait for them first.
 6. **Report to the user:** whether every statement is done and how you checked, each pause and what you decided, each prompt you answered for them, and anything still running. Give them the path of the page from step 3.
 
 **Archive or purge.** Archive by default, and always when any work is unverified or the run did not finish: the archive keeps the work and the audit, and nothing else. A run's files left in the work directory hold a stale board that a later session can mistake for live state, so do not leave them lying around either. Purge (`./teardown.sh --purge`) only a run with nothing worth keeping, such as a trial launch, or once its result has been handed back and checked elsewhere: it deletes the repository and the records for good. A plain `./teardown.sh` stops the run and keeps every file, for when you mean to look before deciding.
@@ -247,6 +339,7 @@ One boss can run several teams at once. Each team is its own copy of the templat
 - **Call every script by absolute path**, such as `/work/team-a/harness/boss.sh status`. The shell's current directory carries over between your commands, so a relative `harness/boss.sh` acts on whichever team you last `cd`-ed into. Every script finds its own work directory from its own path, so an absolute path works from any directory.
 - **Run one `wait-run.sh` per team**, each as its own background job: `/work/team-a/harness/wait-run.sh 540` and `/work/team-b/harness/wait-run.sh 540`. Each one watches only its own team.
 - **Check the `[<session>]` tag** on what `boss.sh` and `wait-run.sh` print before you act on it. `wait-run.sh` prints it on its first line (`HALT [team-b]`); every line `boss.sh` prints by itself starts with it (`[team-b] typed into h1: ...`, `[team-b] refused: ...`); `boss.sh status` starts with `[<session>] <absolute path of the work directory>`. Output that `boss.sh` passes through from other programs (the board view, the HALT record, the message list) carries no tag, so read it under the tag line above it. A HALT in one team pauses only that team: review it and resume with that team's `boss.sh`.
+- **A board is served by one team at a time.** Two work directories may name the same board (`TEAM_BOARD_DB`) so that a later team reads what an earlier one wrote, but the second gateway refuses to start while the first is serving it.
 - **What teams still share:** one Claude Code login and its rate limits, and the machine's CPU, memory and disk. Several teams make each one slower and reach the rate limits sooner, so size the budgets (`budget_min`, `stall_min`) for that, and start fewer agents per team if needed.
 
 ## Commands
@@ -257,14 +350,18 @@ One boss can run several teams at once. Each team is its own copy of the templat
 | `harness/test_gateway.sh`, `harness/selftest.sh [agent]` | Pre-launch tests; both reset what they touch. `selftest.sh` tests one agent's profile. |
 | `./launch.sh` | Starts the tmux session and the run clock |
 | `./launch.sh --resume` | Continues an interrupted run: same board and `main`, time down given back |
+| `./launch.sh --relaunch` | Starts a new team on a run whose team was stopped: same board and `main`, fresh sessions for the agents now in `config.json` |
 | `harness/wait-run.sh [seconds]` | Blocks until the run completes, stalls, pauses, or times out. First line: the state word and the session, e.g. `DONE [<session>]` |
+| `harness/boss.sh extend [--overlay DIR] [--note "<why>"]` | Changes the work list of a run that has started, after `config.json` was edited; a running team is told and goes on |
+| `harness/boss.sh settings` | Every setting of the run (locations, timings, table names, briefs) and where each value came from |
 | `harness/boss.sh status / trust / say <id or all> "<text>" / slash <id> "/<command>" / messages / resume / unstall / remove <id> / end` | The boss's controls. `messages` prints every message the agents sent each other; `slash` types a slash command into the window of an agent with the `skills` knob on; `unstall` reopens a stalled run. Every line it prints by itself starts with `[<session>] ` (`say` prints `[<session>] typed into <id>: <text>`); `status` starts with `[<session>] <work dir>`. |
 | `harness/py harness/verify.py` | Checks every statement on a fresh checkout of `main` |
 | `harness/py harness/offline_monitor.py` | Summary of the run's records |
 | `harness/py harness/report.py [-o FILE]`, `--records DIR` | One HTML page showing what the run did; works before, during and after a run, and on an unpacked archive's `records/` |
 | `./teardown.sh [--archive [DIR] \| --purge]` | Stops the session and the gateway; `--archive` seals the repository and records into one dated file in DIR and then deletes the run's files; `--purge` deletes them without keeping anything |
 | `harness/py harness/profiles.py [--list / --check / <agent>]` | Each agent's profile; `--check` validates `config.json` |
-| `team help` | What agents can do: `whoami`, `status`, `sql`, `push`, `precheck`, `mr`, `wait`, `msg`, `inbox` |
+| `harness/py harness/exam.py --show` | The final check pinned at setup |
+| `team help` | What agents can do: `whoami`, `status`, `checks`, `sql`, `push`, `precheck`, `mr`, `wait`, `msg`, `inbox` |
 | `team precheck [--quick]` | For agents: the merge job's verdict on their HEAD merged with the current `main`, without landing it. `--quick` stops after the merge and the path rule. |
 
 ## If something goes wrong
@@ -278,7 +375,9 @@ One boss can run several teams at once. Each team is its own copy of the templat
 | The team pauses on a command that only mentions `.claude`, `.ssh` or `board.db` (`grep -rn .claude .`, `git log --grep=.claude`) | A known false alarm. The rule blocks the bare word on purpose, because a quoted or built path (`~/'.claude'`, `d=.claude; ~/$d`) cannot be told from a mention. Do not loosen the rule: `harness/boss.sh resume`, then `harness/boss.sh say all "The pause is cleared: <why>. Carry on."` |
 | Agents stay idle after a resume | `harness/boss.sh say all "..."` |
 | Helpers keep waiting for `announce` | The lead has not posted orders yet. Look at the `lead` window. |
-| "another gateway is already serving" | A gateway from an earlier attempt is still running. `./teardown.sh`. |
+| "another gateway is already serving" | A gateway from an earlier attempt is still running. `./teardown.sh`. If it names the board, another work directory's team is using that board: stop that team first. |
+| "this run was set up with its ... at ..." | A location variable or `paths` value differs from what `setup.sh` pinned. Unset the variable or restore `config.json`. |
+| "config.json's task changed since this run last applied it" | The work list was edited without `harness/boss.sh extend`. Run it, or undo the edit. |
 | Git warns about `.gitmodules` inside a workspace | Harmless. The sandbox shows stub dotfiles there; `setup.sh` already tells Git to ignore them. |
 | An agent cannot find the check's command | `task/install.sh` did not put it in `tools/bin/` |
 
