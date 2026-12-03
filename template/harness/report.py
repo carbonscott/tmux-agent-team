@@ -27,13 +27,15 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import conf  # noqa: E402
 import profiles  # noqa: E402
 import runclock  # noqa: E402
 
-R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+R = conf.R
 NOW = time.time()
 # the run being shown; use() sets them. AT is "now" for this run: an archived run stopped at its archive time
-REC, STATE, F, AGENTS, STATEMENTS, AT = R + "/records", None, {}, [], [], NOW
+REC, STATE, F, AGENTS, STATEMENTS, AT = conf.paths()["records"], None, {}, [], [], NOW
+BOARD = None      # the board of a live run (use())
 e = lambda s: html.escape(str(s), quote=True)
 USAGE = "usage: report.py [-o FILE] | report.py --records DIR [-o FILE]"
 
@@ -105,7 +107,8 @@ def live_facts(root, stopped=None):
     """The run's facts from a work directory's config.json and state/. With stopped (the time the
     run was stopped), also how and when it ended: what archive.py keeps as records/run.json."""
     cfg = json.load(open(root + "/config.json"))
-    st = root + "/state"
+    # this work directory's state folder is where conf.py says; another root's is the default
+    st = conf.paths()["state"] if os.path.realpath(root) == os.path.realpath(R) else root + "/state"
     try:
         landed = json.load(open(st + "/landed.json"))
     except (OSError, ValueError):
@@ -230,6 +233,12 @@ def use(rec, facts, state=None):
 def gather():
     g = dict(acts=load("actions.jsonl"), gw=load("gateway.jsonl"), merges=load("merges.jsonl"),
              resumes=load("resumes.jsonl"))
+    # An agent that left in a relaunch (launch.sh --relaunch with fewer agents) is no longer in
+    # config.json, but its work is in the records: show it too, after the current team.
+    for r in g["acts"] + g["gw"] + g["merges"]:
+        a = r.get("agent")
+        if a and a not in AGENTS and a != "boss":
+            AGENTS.append(a)
     g["started"], g["deadline"] = F.get("started"), F.get("deadline")
     g["done_at"], g["beat"] = F.get("done_at"), F.get("heartbeat")
     g["landed"] = [s for s in (F.get("landed") or []) if s in STATEMENTS]
@@ -271,7 +280,8 @@ def messages(gw):
     """Counts per (sender, recipient): from the board's messages table where there is one, else
     from the gateway log (op msg)."""
     pairs = collections.Counter()
-    db = STATE + "/board.db" if STATE else ""
+    db = (conf.paths()["board"] if os.path.realpath(STATE) == os.path.realpath(conf.paths()["state"])
+          else STATE + "/board.db") if STATE else ""
     if db and os.path.exists(db):
         try:
             c = sqlite3.connect("file:%s?mode=ro" % db, uri=True, timeout=2)
@@ -524,6 +534,10 @@ def page(g):
         given = "none while paused: given back when the pause was cleared" if r.get("paused") else (
             span(r["given_back_s"]) if isinstance(r.get("given_back_s"), (int, float)) else "")
         notes = []
+        if r.get("kind") == "relaunch":
+            notes.append("a new team was started (launch.sh --relaunch): " + " ".join(map(str, r.get("agents") or [])))
+        elif r.get("kind") == "idle":
+            notes.append("the team was complete and idle until the boss extended the work list")
         if r.get("beat_from") and r.get("beat_from") != "heartbeat":
             notes.append("last sign of life: " + str(r["beat_from"]))
         if isinstance(r.get("landed"), list):
@@ -704,10 +718,11 @@ def main(argv):
             out, rec = (v, rec) if a == "-o" else (out, v)
         else:
             sys.exit(USAGE)
-    if rec is None and not os.path.isdir(R + "/state") and os.path.isfile(R + "/records/run.json"):
-        rec = R + "/records"            # the run's files are gone but its facts were kept
+    _p = conf.paths()
+    if rec is None and not os.path.isdir(_p["state"]) and os.path.isfile(_p["records"] + "/run.json"):
+        rec = _p["records"]            # the run's files are gone but its facts were kept
     if rec is None:
-        text, default = render(R + "/records", live_facts(R), R + "/state"), R + "/report.html"
+        text, default = render(_p["records"], live_facts(R), _p["state"]), R + "/report.html"
     else:
         rec = os.path.abspath(rec)
         if not os.path.isdir(rec):

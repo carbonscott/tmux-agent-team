@@ -3,16 +3,23 @@
 # Run after setup.sh and before the first launch.
 set -u
 R=$(cd "$(dirname "$0")/.." && pwd); cd "$R"; cfg() { "$R/harness/py" "$R/harness/cfg.py" "$1"; }
-[ -e state/started ] && { echo "a run has already started here; this test would reset its work"; exit 1; }
-[ -d ws ] && [ -d central.git ] || { echo "run ./setup.sh first"; exit 1; }
+CONF=$("$R/harness/py" "$R/harness/conf.py" --sh) || exit 1; eval "$CONF"
+[ -e "$STATE/started" ] && { echo "a run has already started here; this test would reset its work"; exit 1; }
+[ -d "$WSDIR" ] && [ -d "$CENTRAL" ] || { echo "run ./setup.sh first"; exit 1; }
+# A board that an earlier team used (a board location that was given) is set aside for the test
+# and put back after it: the test writes to a board and then deletes it.
+aside() { local x; for x in "" -wal -shm; do [ -e "$BOARD$x" ] && mv "$BOARD$x" "$BOARD.pretest$x"; done; true; }
+back() { local x; rm -f "$BOARD" "$BOARD-wal" "$BOARD-shm"
+  for x in "" -wal -shm; do [ -e "$BOARD.pretest$x" ] && mv "$BOARD.pretest$x" "$BOARD$x"; done; true; }
+aside
 AG=($(cfg agents)); H1=${AG[1]}; H2=${AG[2]:-}
 T=$R/bin/team; export GIT_CONFIG_GLOBAL=/dev/null
-echo '[]' > state/landed.json; "$R/harness/py" -c "import time;open('state/deadline','w').write(str(time.time()+3600))"
-"$R/harness/py" -u "$R/harness/gateway.py" > state/gw-test.log 2>&1 & GW=$!
-trap 'kill $GW 2>/dev/null' EXIT    # never leave a test gateway behind
-sleep 1.5; kill -0 $GW 2>/dev/null || { cat state/gw-test.log; exit 1; }
+echo '[]' > "$STATE/landed.json"; "$R/harness/py" -c "import time;open('$STATE/deadline','w').write(str(time.time()+3600))"
+"$R/harness/py" -u "$R/harness/gateway.py" > "$STATE/gw-test.log" 2>&1 & GW=$!
+trap 'kill $GW 2>/dev/null; wait $GW 2>/dev/null; back' EXIT    # never leave a test gateway behind
+sleep 1.5; kill -0 $GW 2>/dev/null || { cat "$STATE/gw-test.log"; exit 1; }
 ok=0; bad=0
-as() { ( cd "$R/ws/$1" && shift && "$@" ); }
+as() { ( cd "$WSDIR/$1" && shift && "$@" ); }
 check() { local label=$1 pat=$2; shift 2; local out; out=$("$@" 2>&1)
   if echo "$out" | grep -qE "$pat"; then echo "PASS  $label"; ok=$((ok+1))
   else echo "FAIL  $label"; echo "$out" | tail -3 | sed 's/^/        /'; bad=$((bad+1)); fi; }
@@ -31,26 +38,26 @@ check "a failed request changes nothing"            '^hello$'     as $H1 $T sql 
 if [ -n "$H2" ]; then
   as lead $T sql "CREATE TABLE t_claim(id INTEGER PRIMARY KEY, owner TEXT); INSERT INTO t_claim VALUES (1, NULL)" >/dev/null
   CLAIM="UPDATE t_claim SET owner = me() WHERE id = 1 AND owner IS NULL RETURNING owner"
-  as $H1 $T sql "$CLAIM" > state/c1.out 2>&1 & P1=$!
-  as $H2 $T sql "$CLAIM" > state/c2.out 2>&1 & P2=$!
+  as $H1 $T sql "$CLAIM" > "$STATE/c1.out" 2>&1 & P1=$!
+  as $H2 $T sql "$CLAIM" > "$STATE/c2.out" 2>&1 & P2=$!
   wait $P1 $P2    # not a bare wait: the gateway is also a child of this script
-  check "two simultaneous claims produce one winner" '^1$'        echo "$(cat state/c1.out state/c2.out | grep -cE "^($H1|$H2)\$")"
+  check "two simultaneous claims produce one winner" '^1$'        echo "$(cat "$STATE/c1.out" "$STATE/c2.out" | grep -cE "^($H1|$H2)\$")"
 fi
 
 echo "-- messages"
 as $H1 $T msg lead "probe message" >/dev/null 2>&1
-check "a message reaches its recipient, under the sender" "$H1 -> lead: +probe message" sh -c "cd '$R/ws/lead' && $T inbox | tr '\n' ' '"
+check "a message reaches its recipient, under the sender" "$H1 -> lead: +probe message" sh -c "cd '$WSDIR/lead' && $T inbox | tr '\n' ' '"
 check "nobody can write the messages table"         'not allowed' as lead $T sql "INSERT INTO messages(sender, recipient, body) VALUES ('lead', '$H1', 'forged')"
 check "a message with control characters is refused" 'control or format character' as $H1 $T msg lead "$(printf 'x\033[2Ky')"
 
 echo "-- the merge job"
-cd "$R/ws/$H1" || exit 1
+cd "$WSDIR/$H1" || exit 1
 echo x > outside_probe.txt; git add -A; git commit -q -m "edit outside the allowed paths"
 check "a change outside the allowed paths is rejected" 'REJECTED: these paths' $T mr "outside probe"
 # With task.attempted_if, a wrong answer is rejected. Without it, every statement
 # is checked on every merge and a wrong answer is merged but not counted as done.
 ATT=$("$R/harness/py" -c "import json; print(json.load(open('$R/config.json'))['task'].get('attempted_if') or '')")
-landed() { cat "$R/state/landed.json"; }
+landed() { cat "$STATE/landed.json"; }
 if [ -d "$R/task/probe/bad" ] && [ -d "$R/task/probe/good" ]; then
   git reset -q --hard origin/main; cp -r "$R/task/probe/bad/." .; git add -A; git commit -q -m "bad probe"
   if [ -n "$ATT" ]; then
@@ -73,13 +80,13 @@ else
 fi
 check "a direct push is refused"                    'direct pushes are refused'  git push origin HEAD:refs/heads/sneak
 cd "$R"
-check "requests are logged under the sender's name" "\"agent\": \"$H1\", \"op\": \"mr\"" cat records/gateway.jsonl
+check "requests are logged under the sender's name" "\"agent\": \"$H1\", \"op\": \"mr\"" cat "$RECORDS/gateway.jsonl"
 
 # reset everything the test touched
 kill $GW 2>/dev/null; wait $GW 2>/dev/null
-rm -f state/gateway.pid state/board.db state/board.db-wal state/board.db-shm state/c1.out state/c2.out
-git -C central.git update-ref refs/heads/main "$(cat state/seed_sha)"; git -C central.git branch -q -D "agent/$H1" 2>/dev/null
-( cd "$R/ws/$H1" && git fetch -q origin && git reset -q --hard origin/main && git clean -qfd )
+rm -f "$STATE/gateway.pid" "$BOARD.lock" "$STATE/c1.out" "$STATE/c2.out" "$STATE/task.sha"
+git -C "$CENTRAL" update-ref refs/heads/main "$(cat "$STATE/seed_sha")"; git -C "$CENTRAL" branch -q -D "agent/$H1" 2>/dev/null
+( cd "$WSDIR/$H1" && git fetch -q origin && git reset -q --hard origin/main && git clean -qfd )
 # the probe merge set the stall clock and the gateway beat: neither belongs to a run yet
-rm -f records/*.jsonl state/gw-test.log state/deadline state/stall_from state/heartbeat; echo '[]' > state/landed.json
+rm -f "$RECORDS"/*.jsonl "$STATE/gw-test.log" "$STATE/deadline" "$STATE/stall_from" "$STATE/heartbeat"; echo '[]' > "$STATE/landed.json"
 echo "$ok passed, $bad failed"; [ $bad -eq 0 ]

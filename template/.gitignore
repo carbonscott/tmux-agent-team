@@ -7,3 +7,5 @@
 /harness/settings/
 __pycache__/
 /report.html
+/paths.pin.json
+/tools

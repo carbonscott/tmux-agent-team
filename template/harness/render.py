@@ -1,23 +1,29 @@
-"""Print an agent's brief with the team and task filled in. usage: render.py <agent> [--resume]
+"""Print an agent's brief with the team and task filled in. usage: render.py <agent> [--resume | --takeover]
 
 With --resume it prints the brief for an agent that rejoins an interrupted run: the opening
 paragraph of docs/<role>-rejoin.md replaces the brief's first paragraph, and each of its
-sections replaces the brief's section with the same heading. The rest is the usual brief."""
+sections replaces the brief's section with the same heading. The rest is the usual brief.
+With --takeover it does the same with docs/<role>-takeover.md, for a new team that starts where
+an earlier one stopped (launch.sh --relaunch, or a board that already holds an earlier team's
+tables). The briefs are files named in config.json "briefs"; the board's table names and the
+timings in them come from config.json too (harness/conf.py)."""
 import json
 import os
 import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import conf  # noqa: E402
 import profiles  # noqa: E402
 
-R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-cfg = json.load(open(R + "/config.json"))
+R = conf.R
+cfg = conf.cfg()
+STATE = conf.paths()["state"]
 agent = sys.argv[1]
 role = "lead" if agent == "lead" else "helper"
 helpers = [a for a in cfg["agents"] if a != "lead"]
 task = cfg["task"]
-text = open("%s/docs/%s.md" % (R, role)).read()
+text = open(conf.brief(role)).read()
 
 
 def split(t):
@@ -26,13 +32,14 @@ def split(t):
     return parts[0], [(p.split("\n", 1)[0], p) for p in parts[1:]]
 
 
-if "--resume" in sys.argv[2:]:
+variant = "rejoin" if "--resume" in sys.argv[2:] else "takeover" if "--takeover" in sys.argv[2:] else None
+if variant:
     head, secs = split(text)
-    new_head, new_secs = split(open("%s/docs/%s-rejoin.md" % (R, role)).read())
+    new_head, new_secs = split(open(conf.brief("%s_%s" % (role, variant))).read())
     head = new_head.rstrip("\n") + "\n\n" + head.split("\n\n", 1)[1]
     new_secs = dict(new_secs)
     text = head + "".join(new_secs.get(h, s) for h, s in secs)
-removed = set(os.listdir(R + "/state/removed")) if os.path.isdir(R + "/state/removed") else set()
+removed = set(os.listdir(STATE + "/removed")) if os.path.isdir(STATE + "/removed") else set()
 
 # The check command. With task.checks, statements may each have their own: the brief then
 # points to a list of them, appended at the end.
@@ -51,6 +58,11 @@ else:
     check = "`%s`" % task["check"].replace("{name}", "<name>")
     tail = ""
 
+def mins(s):
+    """A number of seconds in words: whole minutes where it is one, else seconds."""
+    return "%d minute%s" % (s // 60, "" if s == 60 else "s") if s % 60 == 0 else "%g seconds" % s
+
+
 for key, value in {
     "{ID}": agent,
     "{N}": str(len(cfg["agents"])),
@@ -61,6 +73,12 @@ for key, value in {
     "{BUDGET}": str(cfg["budget_min"]),
     "{NSTATE}": str(len(task["statements"])),
     "{CHECK}": check,
+    "{SQLT}": "%g" % cfg.get("sql_timeout_s", 5),
+    "{REMIND}": mins(conf.timing("remind_s")),
+    "{LEAD_WAIT}": "%g" % conf.timing("lead_idle_wait_s"),
+    "{HELPER_WAIT}": "%g" % conf.timing("helper_idle_wait_s"),
+    "{GRACE_MIN}": "%g" % conf.timing("rejoin_grace_min"),
+    **{"{T_%s}" % k.upper(): v for k, v in conf.tables().items()},
 }.items():
     text = text.replace(key, value)
 # An unwalled run: the Sandbox limit above describes walls this run does not have. Say so, and that

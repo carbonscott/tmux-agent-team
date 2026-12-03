@@ -26,6 +26,7 @@ USAGE = """usage:
   team mr "<title>"           push, then ask the merge job to land it on main
   team wait <seconds>         wait (max 110), then print status; ends at once if the team is
                               paused or the run is over
+  team checks                 every statement, whether it is done, and the command that checks it
 Exit status of team status and team wait: 0 the run goes on, 3 the team is paused, 4 the run
 is over for you (complete, stalled, out of time, or you were removed). On 3 or 4 the reason is
 printed on stderr too, so a filter on stdout cannot hide it.
@@ -77,6 +78,13 @@ def call(op, timeout, **kw):
     return 75
 
 
+def num_env(name, default):
+    try:
+        return max(1, int(float(os.environ.get(name) or default)))
+    except ValueError:
+        return default
+
+
 def main(argv):
     if not argv or argv[0] in ("help", "-h", "--help"):
         print(USAGE)
@@ -114,8 +122,13 @@ def main(argv):
             print("usage: team inbox [--all]", file=sys.stderr)
             return 2
         return call("inbox", 20, all=bool(args))
+    if cmd == "checks":
+        return call("checks", 20)
     if cmd == "wait":
-        n = max(1, min(110, int(float(args[0])) if args else 30))
+        # the longest and the usual wait are settings of the run (config.json "timing"); the
+        # harness puts them in the session's environment, since this file cannot read it
+        cap, usual = num_env("TEAM_WAIT_MAX_S", 110), num_env("TEAM_WAIT_DEFAULT_S", 30)
+        n = max(1, min(cap, int(float(args[0])) if args else usual))
         return call("wait", n + 30, seconds=n)
     print(USAGE)
     return 2

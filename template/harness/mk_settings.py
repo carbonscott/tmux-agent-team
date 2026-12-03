@@ -23,12 +23,16 @@ import shutil
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import conf  # noqa: E402
 import profiles  # noqa: E402
 
-R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-cfg = json.load(open(R + "/config.json"))
+R = conf.R
+cfg = conf.cfg()
+_P = conf.paths()
+WSDIR, STATE, RECDIR, BOARD, TOOLS, CENTRAL = (_P["workspaces"], _P["state"], _P["records"], _P["board"],
+                                               _P["tools"], _P["central"])
 HOME = os.path.expanduser("~")
-PY = R + "/tools/py/bin/python"    # the work directory's own Python (setup.sh, through uv)
+PY = TOOLS + "/py/bin/python"    # the work directory's own Python (setup.sh, through uv)
 if not os.path.exists(PY):
     PY = sys.executable
 # What a sandboxed shell may read under the home directory's dot-entries, as paths relative to
@@ -66,7 +70,10 @@ def hide_all_but(top, keep):
 
 def private_paths():
     claude_keep = [os.path.join(CLAUDE_DIR, k) for k in CLAUDE_KEEP]
-    out = hide_all_but(HOME, [R] + [os.path.join(HOME, n) for n in SHELL_DOTS] + claude_keep)
+    # what an agent must reach: the work directory, and its workspace, the repository and the
+    # tools when their locations were given and lie under the home directory too
+    out = hide_all_but(HOME, [R, WSDIR, CENTRAL, TOOLS, os.path.realpath(TOOLS)]
+                       + [os.path.join(HOME, n) for n in SHELL_DOTS] + claude_keep)
     if not inside(CLAUDE_DIR, HOME) and os.path.isdir(CLAUDE_DIR):    # $CLAUDE_CONFIG_DIR elsewhere
         out += hide_all_but(CLAUDE_DIR, claude_keep)
     return out + list(cfg.get("extra_private_paths", []))
@@ -75,29 +82,35 @@ def private_paths():
 WALLED = profiles.sandbox_on(cfg)
 os.makedirs(R + "/harness/settings", exist_ok=True)
 private = private_paths()
+# the board's own files (and folder), when the board is not inside the state folder (a location that was given)
+board_out = conf.board_guard()
+HOOK_S = int(conf.timing("hook_timeout_s"))
 for a in cfg["agents"]:
     others = [x for x in cfg["agents"] if x != a]
     hook = "%s %s/harness/" % (PY, R)
     s = {
         "hooks": {
-            "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": hook + "hook.py " + a, "timeout": 15}]}],
-            "PermissionDenied": [{"matcher": "*", "hooks": [{"type": "command", "command": hook + "denied.py " + a, "timeout": 15}]}],
-            "Stop": [{"hooks": [{"type": "command", "command": hook + "keepgoing.py " + a, "timeout": 15}]}],
+            "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": hook + "hook.py " + a, "timeout": HOOK_S}]}],
+            "PermissionDenied": [{"matcher": "*", "hooks": [{"type": "command", "command": hook + "denied.py " + a, "timeout": HOOK_S}]}],
+            "Stop": [{"hooks": [{"type": "command", "command": hook + "keepgoing.py " + a, "timeout": HOOK_S}]}],
         },
         "sandbox": {
             "enabled": WALLED,
             "autoAllowBashIfSandboxed": False,   # the auto-mode classifier still judges each command
             "allowUnsandboxedCommands": False,
             "filesystem": {
-                "denyRead": [R + "/harness", R + "/records", R + "/state", R + "/task"]
-                            + ["%s/ws/%s" % (R, o) for o in others] + private,
-                "denyWrite": ["%s/ws/%s/.claude" % (R, a)],
+                "denyRead": [R + "/harness", RECDIR, STATE, R + "/task"]
+                            + ["%s/%s" % (WSDIR, o) for o in others] + board_out + private,
+                "denyWrite": ["%s/%s/.claude" % (WSDIR, a)],
             },
             "network": {"allowedDomains": []},
         },
         "env": {"CLAUDE_CODE_STOP_HOOK_BLOCK_CAP": "100000",
                 # ~/.gitconfig is hidden, and Git stops on a global config it cannot open
-                "GIT_CONFIG_GLOBAL": "/dev/null"},
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+                # the longest `team wait` (bin/team cannot read the harness)
+                "TEAM_WAIT_MAX_S": "%g" % conf.timing("team_wait_max_s"),
+                "TEAM_WAIT_DEFAULT_S": "%g" % conf.timing("team_wait_default_s")},
     }
     json.dump(s, open("%s/harness/settings/%s.json" % (R, a), "w"), indent=1)
 if WALLED:

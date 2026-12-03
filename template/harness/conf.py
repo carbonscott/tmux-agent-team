@@ -1,0 +1,373 @@
+"""Every setting of a run, in one place: where its files are, its timings, the names of the
+board's tables and the brief each agent starts from. All of them have defaults, so a
+config.json that names none of them runs exactly as the template always has.
+
+  conf.py --show        every setting, its value, and where the value came from
+  conf.py --check       exit non-zero (each problem on stderr) if config.json holds a setting
+                        that is unknown or badly formed, or the locations no longer match the pin
+  conf.py --pin         setup.sh: resolve the locations and pin them in paths.pin.json
+  conf.py --sh          shell assignments for the scripts (STATE=..., T_REMIND_S=..., ...);
+                        refuses, as --check does, when the locations no longer match the pin
+  conf.py --sh-pinned   the same without that refusal: for the scripts that stop a run
+
+Locations (config.json "paths", each overridden by an environment variable at setup):
+
+  name        variable            default           holds
+  state       TEAM_STATE_DIR      state             the run's clock, flags and the merge job's scratch
+  board       TEAM_BOARD_DB       <state>/board.db  the board (one SQLite file)
+  records     TEAM_RECORDS_DIR    records           the audit: every tool call, request and merge
+  central     TEAM_CENTRAL_GIT    central.git       the bare repository; the result is its main
+  workspaces  TEAM_WS_DIR         ws                one clone per agent
+  tools       TEAM_TOOLS_DIR      tools             the run's Python and the check's tools
+
+A relative path is taken from the work directory. setup.sh pins what it resolved in
+paths.pin.json, and from then on the pin is the truth: a run finds its files again in a shell
+that has lost the variable. What may not happen silently is a different answer: a variable that
+is set and names another place, or a config.json value that changed since setup, is refused.
+
+A board or a tools folder whose location was given (not the default) is meant to outlive the
+run or to be shared, so teardown.sh never deletes it.
+
+Timings ("timing"), table names ("board": {"tables": ...}) and briefs ("briefs") are read from
+config.json whenever they are needed; see TIMING, TABLES and BRIEFS below for the defaults.
+"""
+import hashlib
+import json
+import os
+import re
+import shlex
+import sys
+
+R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PIN = R + "/paths.pin.json"
+
+LOCATIONS = (   # name, environment variable, default (from the work directory)
+    ("state", "TEAM_STATE_DIR", "state"),
+    ("records", "TEAM_RECORDS_DIR", "records"),
+    ("central", "TEAM_CENTRAL_GIT", "central.git"),
+    ("workspaces", "TEAM_WS_DIR", "ws"),
+    ("tools", "TEAM_TOOLS_DIR", "tools"),
+    ("board", "TEAM_BOARD_DB", None),       # default: board.db in the state folder
+)
+NAMES = [n for n, _, _ in LOCATIONS]
+OUTLIVES = ("board", "tools")       # kept by teardown.sh when their location was given
+
+TIMING = {   # name: (default, what it is)
+    "remind_s": (300, "seconds between the time-left reminders typed into the lead's window"),
+    "board_refresh_s": (10, "seconds between two refreshes of the board window"),
+    "trust_wait_s": (30, "seconds boss.sh trust waits for the trust prompts and the sessions"),
+    "stop_guard_count": (6, "an agent that stops this many times within the window is let go"),
+    "stop_guard_window_s": (90, "the window, in seconds, of that guard"),
+    "wait_run_max_s": (540, "seconds wait-run.sh blocks when it is given no number"),
+    "wait_run_poll_s": (5, "seconds between two looks of wait-run.sh"),
+    "team_wait_max_s": (110, "the longest `team wait`, in seconds (Claude Code caps a command at 10 minutes)"),
+    "team_wait_default_s": (30, "the length of a `team wait` that names no number"),
+    "lead_idle_wait_s": (60, "the wait the lead is told to use when there is nothing to do"),
+    "helper_idle_wait_s": (45, "the wait a helper is told to use when nothing is open"),
+    "rejoin_grace_min": (10, "minutes after which the lead reopens the claims of a helper that did not come back"),
+    "watch_s": (2, "seconds between two rounds of the gateway's own checks (heartbeat, stall, extend)"),
+    "hook_timeout_s": (15, "seconds Claude Code gives one monitor hook"),
+    "teardown_wait_s": (15, "seconds teardown.sh waits for the sessions and the gateway to exit"),
+    "beat_fresh_s": (10, "a heartbeat younger than this means a gateway may still be serving"),
+    "extend_wait_s": (900, "seconds boss.sh extend waits for the running gateway to apply a new work list"),
+}
+TABLES = ("announce", "assign", "notes", "subtasks", "landed")     # the lead's five tables
+GATEWAY_TABLES = ("messages", "message_reads")                     # the gateway's own; not configurable
+BRIEFS = {"lead": "docs/lead.md", "helper": "docs/helper.md",
+          "lead_rejoin": "docs/lead-rejoin.md", "helper_rejoin": "docs/helper-rejoin.md",
+          "lead_takeover": "docs/lead-takeover.md", "helper_takeover": "docs/helper-takeover.md"}
+
+_cfg = None
+
+
+def cfg():
+    global _cfg
+    if _cfg is None:
+        _cfg = json.load(open(R + "/config.json"))
+    return _cfg
+
+
+def reload():
+    """Forget config.json as it was read (the gateway does this when the work list changes)."""
+    global _cfg
+    _cfg = None
+    return cfg()
+
+
+def _abs(p):
+    return os.path.abspath(p if os.path.isabs(p) else os.path.join(R, p))
+
+
+def resolve_live(env=None):
+    """{name: (path, source)} from the environment, config.json and the defaults, ignoring the
+    pin. source is "env", "config" or "default"."""
+    env = os.environ if env is None else env
+    given = cfg().get("paths")
+    given = given if isinstance(given, dict) else {}
+    out = {}
+    for name, var, default in LOCATIONS:
+        if env.get(var):
+            out[name] = (_abs(env[var]), "env")
+        elif isinstance(given.get(name), str) and given[name]:
+            out[name] = (_abs(given[name]), "config")
+        elif default is not None:
+            out[name] = (_abs(default), "default")
+    if "board" not in out:
+        out["board"] = (os.path.join(out["state"][0], "board.db"), "default")
+    return out
+
+
+def pinned():
+    """What setup.sh pinned ({name: {"path", "from"}}), or None before setup."""
+    try:
+        p = json.load(open(PIN)).get("paths")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(p, dict) or any(not isinstance(p.get(n), dict) or not p[n].get("path") for n in NAMES):
+        return None
+    return p
+
+
+def sources():
+    """{name: (path, source)} as the run uses them: the pin once there is one."""
+    pin = pinned()
+    if pin:
+        return {n: (pin[n]["path"], pin[n].get("from", "default")) for n in NAMES}
+    return resolve_live()
+
+
+def paths():
+    return {n: v[0] for n, v in sources().items()}
+
+
+def drift(env=None):
+    """Why the locations asked for now are not the pinned ones: one line each, [] when they
+    agree or nothing is pinned yet."""
+    pin = pinned()
+    if not pin:
+        return []
+    env = os.environ if env is None else env
+    live, out = resolve_live(env), []
+    for name, var, _ in LOCATIONS:
+        was, src = pin[name]["path"], pin[name].get("from", "default")
+        now, now_src = live[name]
+        if env.get(var):
+            if now != was:
+                out.append("%s is %s, but this run was set up with its %s at %s" % (var, now, name, was))
+        elif src != "env" and now != was:
+            out.append("%s is now %s (%s), but this run was set up with it at %s"
+                       % ("config.json paths.%s" % name if now_src == "config" else "the default for %s" % name,
+                          now, now_src, was))
+    return out
+
+
+def explicit(name):
+    """True when this location was given (a variable or config.json), not left at its default."""
+    return sources()[name][1] != "default"
+
+
+def inside(p, root):
+    return p == root or p.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def problems():
+    """What is wrong with the settings in config.json: one line each."""
+    c, bad = cfg(), []
+    given = c.get("paths", {})
+    if not isinstance(given, dict):
+        bad.append('"paths" must be an object')
+        given = {}
+    for k, v in given.items():
+        if k not in NAMES:
+            bad.append('"paths" has no setting %r (the settings: %s)' % (k, ", ".join(NAMES)))
+        elif not isinstance(v, str):
+            bad.append('"paths".%s must be a path (a string; empty means the default)' % k)
+    p = paths()
+    fixed = {"harness": R + "/harness", "task": R + "/task", "bin": R + "/bin", "docs": R + "/docs"}
+    for n in NAMES:
+        if n != "board" and p[n] == R:
+            bad.append("the %s folder may not be the work directory itself" % n)
+        for fn, fp in fixed.items():
+            if inside(p[n], fp):
+                bad.append("the %s location %s is inside %s/, which belongs to the template" % (n, p[n], fn))
+    dirs = [n for n in NAMES if n != "board"]
+    for i, a in enumerate(dirs):
+        for b in dirs[i + 1:]:
+            if inside(p[a], p[b]) or inside(p[b], p[a]):
+                bad.append("the %s folder (%s) and the %s folder (%s) may not hold each other" % (a, p[a], b, p[b]))
+    for n in ("workspaces", "central", "tools"):
+        if inside(p["board"], p[n]):
+            bad.append("the board (%s) may not be inside the %s folder, which agents can read" % (p["board"], n))
+    if os.path.isdir(p["board"]):
+        bad.append("the board location %s is a folder; it must name a file" % p["board"])
+    t = c.get("timing", {})
+    if not isinstance(t, dict):
+        bad.append('"timing" must be an object')
+        t = {}
+    for k, v in t.items():
+        if k not in TIMING:
+            bad.append('"timing" has no setting %r (the settings: %s)' % (k, ", ".join(TIMING)))
+        elif type(v) not in (int, float) or v <= 0:
+            bad.append('"timing".%s must be a number above 0' % k)
+    b = c.get("board", {})
+    if not isinstance(b, dict) or any(k != "tables" for k in b):
+        bad.append('"board" must be an object with one key, "tables"')
+        b = {}
+    tb = b.get("tables", {})
+    if not isinstance(tb, dict):
+        bad.append('"board".tables must be an object')
+        tb = {}
+    for k, v in tb.items():
+        if k not in TABLES:
+            bad.append('"board".tables has no table %r (the tables: %s)' % (k, ", ".join(TABLES)))
+        elif not isinstance(v, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,40}", v) or v.startswith("sqlite_"):
+            bad.append('"board".tables.%s must be a name of lower-case letters, digits and _ that starts '
+                       'with a letter' % k)
+        elif v in GATEWAY_TABLES:
+            bad.append('"board".tables.%s may not be %s: that table is the gateway\'s own' % (k, v))
+    names = list(tables().values())
+    if len(set(names)) != len(names):
+        bad.append('"board".tables gives two tables the same name')
+    br = c.get("briefs", {})
+    if not isinstance(br, dict):
+        bad.append('"briefs" must be an object')
+        br = {}
+    for k, v in br.items():
+        if k not in BRIEFS:
+            bad.append('"briefs" has no brief %r (the briefs: %s)' % (k, ", ".join(BRIEFS)))
+        elif not isinstance(v, str) or not v:
+            bad.append('"briefs".%s must be the path of a file' % k)
+    for k in BRIEFS:
+        if not os.path.isfile(brief(k)):
+            bad.append("the %s brief %s is not a file" % (k, brief(k)))
+    return bad
+
+
+def timing(name):
+    v = cfg().get("timing", {})
+    v = v.get(name) if isinstance(v, dict) else None
+    return v if type(v) in (int, float) and v > 0 else TIMING[name][0]
+
+
+def tables():
+    """{role: name} for the lead's five tables."""
+    given = cfg().get("board", {})
+    given = given.get("tables", {}) if isinstance(given, dict) else {}
+    given = given if isinstance(given, dict) else {}
+    return {t: (given[t] if isinstance(given.get(t), str) and given[t] else t) for t in TABLES}
+
+
+def brief(name):
+    given = cfg().get("briefs", {})
+    v = given.get(name) if isinstance(given, dict) else None
+    return _abs(v if isinstance(v, str) and v else BRIEFS[name])
+
+
+def read_pin():
+    try:
+        d = json.load(open(PIN))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_pin(d):
+    tmp = PIN + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f, indent=1)
+        f.write("\n")
+    os.rename(tmp, PIN)
+
+
+def pin():
+    """Pin the locations (setup.sh). Before a pin exists: write what is resolved now. Once it
+    exists: agree with it or refuse."""
+    if pinned():
+        return drift()
+    d = read_pin()
+    d["paths"] = {n: {"path": p, "from": s} for n, (p, s) in resolve_live().items()}
+    write_pin(d)
+    return []
+
+
+def board_files(board=None):
+    b = board or paths()["board"]
+    return [b, b + "-wal", b + "-shm", b + ".lock"]
+
+
+def board_guard():
+    """What to hide from the agents, and guard, for a board that is not inside the state folder
+    (a location that was given): its files, and its folder too when that folder is inside the
+    work directory and holds nothing an agent needs. [] for a board in the state folder, which
+    is hidden whole. (Writes are walled regardless: an agent writes only in its workspace.)"""
+    p = paths()
+    if inside(p["board"], p["state"]):
+        return []
+    out, d = board_files(p["board"]), os.path.dirname(p["board"])
+    needed = [p["workspaces"], p["central"], p["tools"], R + "/bin", R + "/docs"]
+    if inside(d, R) and d != R and not any(inside(n, d) or inside(d, n) for n in needed):
+        out.append(d)
+    return out
+
+
+def task_hash(cfg_=None):
+    """A short hash of the task in config.json: the gateway keeps the one it last applied in the
+    state folder (task.sha), so that an edited work list cannot be served without boss.sh extend."""
+    return hashlib.sha256(json.dumps((cfg_ or cfg())["task"], sort_keys=True).encode()).hexdigest()[:16]
+
+
+def pending_extend():
+    """True when config.json's task is not the one this run last applied."""
+    try:
+        return open(paths()["state"] + "/task.sha").read().strip() != task_hash(json.load(open(R + "/config.json")))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def sh():
+    p = paths()
+    out = ["STATE=%s" % shlex.quote(p["state"]), "RECORDS=%s" % shlex.quote(p["records"]),
+           "CENTRAL=%s" % shlex.quote(p["central"]), "WSDIR=%s" % shlex.quote(p["workspaces"]),
+           "TOOLS=%s" % shlex.quote(p["tools"]), "BOARD=%s" % shlex.quote(p["board"]),
+           "SESSION=%s" % shlex.quote(str(cfg().get("session", "team"))),
+           "AGENTS=%s" % shlex.quote(" ".join(map(str, cfg().get("agents", []))))]
+    out += ["KEEP_%s=%s" % (n.upper(), "1" if explicit(n) else "") for n in OUTLIVES]
+    out += ["T_%s=%s" % (k.upper(), shlex.quote("%g" % timing(k))) for k in TIMING]
+    return "\n".join(out)
+
+
+def show():
+    live = sources()
+    lines = ["locations%s:" % (" (pinned in paths.pin.json)" if pinned() else " (not pinned yet: setup.sh pins them)")]
+    for name, var, _ in LOCATIONS:
+        lines.append("  %-11s %s   [%s; %s]" % (name, live[name][0], live[name][1], var))
+    lines.append("timing:")
+    given = cfg().get("timing", {}) if isinstance(cfg().get("timing", {}), dict) else {}
+    for k, (d, what) in TIMING.items():
+        lines.append("  %-20s %-6g [%s] %s" % (k, timing(k), "config" if k in given else "default", what))
+    lines.append("board tables: " + ", ".join("%s=%s" % kv for kv in tables().items()))
+    lines.append("briefs:")
+    for k in BRIEFS:
+        lines.append("  %-16s %s" % (k, brief(k)))
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    arg = sys.argv[1:2]
+    if arg == ["--show"]:
+        print(show())
+    elif arg in (["--check"], ["--pin"], ["--sh"]):
+        bad = problems() + (pin() if arg == ["--pin"] else drift())
+        if bad:
+            for b in bad:
+                print("config: " + b, file=sys.stderr)
+            if any("this run was set up with" in b for b in bad):
+                print("config: a run keeps the locations it was set up with. Unset the variable or restore "
+                      "config.json; to move a run, ./teardown.sh --purge and set it up again.", file=sys.stderr)
+            sys.exit(1)
+        if arg == ["--sh"]:
+            print(sh())
+    elif arg == ["--sh-pinned"]:
+        print(sh())
+    else:
+        sys.exit(__doc__.split("\n\n")[1])

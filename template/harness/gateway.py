@@ -14,6 +14,7 @@ Relays:  sql    -> the shared SQLite board; me() returns the caller's identity
 Every request is appended to records/gateway.jsonl. Standard library only.
 """
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -26,17 +27,73 @@ import time
 import unicodedata
 import uuid
 
-R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CFG = json.load(open(R + "/config.json"))
-TASK = CFG["task"]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import conf  # noqa: E402
+
+R = conf.R
+CFG = conf.cfg()
 AGENTS = CFG["agents"]
-STATEMENTS = TASK["statements"]
-ALLOWED = [re.compile(p) for p in TASK["allowed_paths"]]
-STALL_MIN = float(CFG.get("stall_min") or 0)       # 0 or absent: never stall
-CENTRAL = R + "/central.git"
-STATE = R + "/state"
-DBFILE = STATE + "/board.db"
-RECORDS = R + "/records/gateway.jsonl"
+# Where the run's files are (conf.py: config.json "paths", pinned at setup).
+_P = conf.paths()
+CENTRAL, STATE, DBFILE, WSDIR, TOOLS, RECDIR = (_P["central"], _P["state"], _P["board"], _P["workspaces"],
+                                                _P["tools"], _P["records"])
+RECORDS = RECDIR + "/gateway.jsonl"
+NAME_RX = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+
+
+def task_problems(cfg):
+    """Why the task in this config.json cannot be served: one line each."""
+    t = cfg.get("task")
+    if not isinstance(t, dict):
+        return ['config.json has no "task" object']
+    bad = []
+    st = t.get("statements")
+    if not isinstance(st, list) or not st or any(not isinstance(s, str) or not NAME_RX.fullmatch(s) for s in st):
+        bad.append("task.statements must be a list of names (letters, digits, _ . -), at least one")
+        st = []
+    elif len(set(st)) != len(st):
+        bad.append("task.statements names a statement twice")
+    own = t.get("checks") or {}
+    if not isinstance(own, dict) or any(not isinstance(v, str) for v in own.values()):
+        bad.append("task.checks must map a statement's name to its check command")
+        own = {}
+    if not isinstance(t.get("check"), str) or not t.get("check"):
+        left = [s for s in st if not own.get(s)]
+        if left or not st:
+            bad.append("task.check is missing, and these statements have no check of their own in task.checks: %s"
+                       % (" ".join(left) or "(none listed)"))
+    for key in ("allowed_paths", "final_paths"):
+        v = t.get(key, [])
+        if not isinstance(v, list) or any(not isinstance(x, str) for x in v):
+            bad.append("task.%s must be a list of regular expressions" % key)
+            continue
+        for x in v:
+            try:
+                re.compile(x)
+            except re.error as e:
+                bad.append("task.%s: %r is not a regular expression (%s)" % (key, x, e))
+    if "allowed_paths" not in t:
+        bad.append("task.allowed_paths is missing")
+    if t.get("final_check") is not None and (not isinstance(t["final_check"], str) or not t["final_check"].strip()):
+        bad.append("task.final_check must be a shell command")
+    if t.get("final_paths") and not t.get("final_check"):
+        bad.append("task.final_paths needs task.final_check")
+    return bad
+
+
+def load_task(cfg=None):
+    """Take the task from config.json: at start, and again when the boss extends the work list
+    (apply_extend). Everything else in config.json is read once, when the gateway starts."""
+    global CFG, TASK, STATEMENTS, ALLOWED, PROTECTED, STALL_MIN
+    CFG = cfg if cfg is not None else conf.cfg()
+    TASK = CFG["task"]
+    STATEMENTS = list(TASK["statements"])
+    ALLOWED = [re.compile(p) for p in TASK["allowed_paths"]]
+    PROTECTED = [re.compile(p) for p in TASK.get("final_paths") or []]   # what the final check relies on
+    STALL_MIN = float(CFG.get("stall_min") or 0)       # 0 or absent: never stall
+
+
+load_task()
 
 LOG_LOCK = threading.Lock()
 MERGE_LOCK = threading.Lock()
@@ -323,12 +380,17 @@ class Board:
 
 
 # ---------------------------------------------------------------------- git
+def protected(p):
+    """A path the final check relies on (task.final_paths): frozen for the agents and the boss alike."""
+    return any(rx.fullmatch(p) for rx in PROTECTED)
+
+
 def path_ok(p):
-    return any(rx.fullmatch(p) for rx in ALLOWED)
+    return any(rx.fullmatch(p) for rx in ALLOWED) and not protected(p)
 
 
 def do_push(agent):
-    ws = "%s/ws/%s" % (R, agent)
+    ws = "%s/%s" % (WSDIR, agent)
     rc, head = git("rev-parse", "HEAD", cwd=ws)
     if rc:
         return 1, "push failed: " + head, None
@@ -349,9 +411,9 @@ def check_command(name):
     return own if own else TASK["check"].format(name=name)
 
 
-def run_check(tree, name):
-    """Run the check for one statement inside a throwaway root: system directories and
-    tools/ read-only, the merged tree writable at /work, no network. Linux (bubblewrap)."""
+def run_cmd(tree, command, timeout=None):
+    """Run one check command inside a throwaway root: system directories and tools/ read-only,
+    the tree writable at /work, no network. Linux (bubblewrap). Returns (passed, output)."""
     cmd = ["bwrap", "--ro-bind", "/usr", "/usr"]
     for d in ("/lib", "/lib64", "/lib32", "/bin", "/sbin"):
         if os.path.islink(d):
@@ -359,18 +421,38 @@ def run_check(tree, name):
         elif os.path.isdir(d):
             cmd += ["--ro-bind", d, d]
     cmd += ["--ro-bind", "/etc", "/etc", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
-    for p in [R + "/tools"] + list(TASK.get("toolchain_paths", [])):
+    for p in [TOOLS] + list(TASK.get("toolchain_paths", [])):
         if os.path.exists(p):
             cmd += ["--ro-bind", p, p]
+    if TOOLS != R + "/tools" and os.path.exists(TOOLS):     # a task's install.sh may have written tools/ paths
+        cmd += ["--symlink", TOOLS, R + "/tools"]
     cmd += ["--bind", tree, "/work", "--chdir", "/work", "--unshare-net", "--unshare-pid", "--unshare-ipc",
             "--die-with-parent", "--new-session", "--setenv", "HOME", "/tmp", "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
-            "--setenv", "PATH", R + "/tools/bin:/usr/local/bin:/usr/bin:/bin",
-            "sh", "-c", check_command(name)]
+            "--setenv", "PATH", TOOLS + "/bin:/usr/local/bin:/usr/bin:/bin",
+            "sh", "-c", command]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=TASK.get("check_timeout_s", 180))
+        p = subprocess.run(cmd, capture_output=True, text=True,
+                           timeout=timeout or TASK.get("check_timeout_s", 180))
         return p.returncode == 0, (p.stdout + p.stderr).strip()[-2000:]
     except subprocess.TimeoutExpired:
         return False, "check timed out"
+
+
+def run_check(tree, name):
+    """Run the check for one statement in the tree."""
+    return run_cmd(tree, check_command(name))
+
+
+def attempted(tree, name):
+    """With task.attempted_if, a statement counts as attempted once that path exists."""
+    probe = TASK.get("attempted_if")
+    return (not probe) or os.path.exists(os.path.join(tree, probe.format(name=name)))
+
+
+def checks_text():
+    """Every statement, whether it is done, and the command that checks it (team checks)."""
+    got = landed()
+    return "\n".join("%s  %-16s %s" % ("done" if s in got else "open", s, check_command(s)) for s in STATEMENTS)
 
 
 def verify(tree):
@@ -379,8 +461,7 @@ def verify(tree):
     probe = TASK.get("attempted_if")
     passing = []
     for s in STATEMENTS:
-        attempted = (not probe) or os.path.exists(os.path.join(tree, probe.format(name=s)))
-        if not attempted:
+        if not attempted(tree, s):
             continue
         ok, out = run_check(tree, s)
         if ok:
@@ -438,7 +519,7 @@ def do_mr(agent, title):
             os.rename(STATE + "/landed.json.tmp", STATE + "/landed.json")
             write_state("stall_from", str(time.time()))
             with LOG_LOCK:
-                with open(R + "/records/merges.jsonl", "a") as f:
+                with open(RECDIR + "/merges.jsonl", "a") as f:
                     f.write(json.dumps(dict(ts=round(time.time(), 3), agent=agent, title=safe_title, head=head,
                                             main=new, files=changed.splitlines(), landed=passing)) + "\n")
             done = all(s in passing for s in STATEMENTS)
@@ -460,7 +541,7 @@ def do_precheck(agent, quick=False):
     nothing in central.git (not even the agent's branch) and does not take the merge lock, so
     it never delays a real merge. quick: stop after the merge and the path rule, which answers
     "will it conflict?" in about a second."""
-    ws = "%s/ws/%s" % (R, agent)
+    ws = "%s/%s" % (WSDIR, agent)
     rc, head = git("rev-parse", "HEAD", cwd=ws)
     if rc:
         return 1, "precheck failed: " + head
@@ -594,7 +675,7 @@ def check_stall():
 
 
 def watch():
-    """The gateway's main thread: every 2 s, the checks that do not wait for a request."""
+    """The gateway's main thread: every 2 s (timing.watch_s), the checks that do not wait for a request."""
     while True:
         try:
             beat()
@@ -604,7 +685,263 @@ def watch():
             check_stall()
         except (OSError, ValueError) as e:
             print("stall check failed: %s" % e, flush=True)
-        time.sleep(2)
+        try:
+            check_extend()
+        except Exception as e:      # a bad request must not stop the heartbeat
+            print("extend failed: %r" % (e,), flush=True)
+        time.sleep(conf.timing("watch_s"))
+
+
+# -------------------------------------------------------------- final check
+# task.final_check is one command that judges the whole result, and task.final_paths the files
+# it relies on. Both are fixed when the run is set up: setup.sh pins them, with the content of
+# those files, in paths.pin.json. The merge job and boss.sh extend refuse a change to those
+# files, and verify.py refuses a check that is not the pinned one. The boss, who writes the
+# statements and their checks, cannot move this one without it showing.
+def final_spec(cfg=None):
+    """(command, path rules) of the final check, or None when the task has none."""
+    t = (cfg or CFG)["task"]
+    return (t["final_check"], list(t.get("final_paths") or [])) if t.get("final_check") else None
+
+
+def final_id(rev="refs/heads/main"):
+    """(id, files): a short hash over the final check's command, its path rules and the content
+    of every file at rev that those rules match; and the names of those files."""
+    spec = final_spec()
+    if not spec:
+        return None, []
+    _, out = git("ls-tree", "-r", rev, cwd=CENTRAL)
+    files = sorted((l.split("\t", 1)[1], l.split()[2]) for l in out.splitlines()
+                   if "\t" in l and protected(l.split("\t", 1)[1]))
+    return hashlib.sha256(json.dumps([spec[0], spec[1], files]).encode()).hexdigest()[:16], [f for f, _ in files]
+
+
+def final_problems(cfg=None):
+    """Why the final check in config.json is not the one pinned at setup: one line each."""
+    d = conf.read_pin()
+    if "final" not in d:        # not set up yet
+        return []
+    pin, spec = d["final"], final_spec(cfg)
+    if pin is None and spec is None:
+        return []
+    if pin is None:
+        return ["config.json now has a task.final_check, but this run was set up without one: the final check "
+                "is fixed at setup"]
+    if spec is None:
+        return ["config.json no longer has the task.final_check this run was set up with (%s)" % pin.get("check")]
+    if spec[0] != pin.get("check") or spec[1] != pin.get("paths"):
+        return ["task.final_check or task.final_paths is not what this run was set up with (%s): the final check "
+                "is fixed at setup" % pin.get("check")]
+    return []
+
+
+def pin_final():
+    """setup.sh: pin the final check, with the content of the files it relies on as they are on
+    main now. Once pinned, only agree or refuse."""
+    d = conf.read_pin()
+    if "final" in d:
+        return final_problems()
+    spec = final_spec()
+    if spec:
+        fid, files = final_id()
+        d["final"] = dict(check=spec[0], paths=spec[1], id=fid, files=files)
+    else:
+        d["final"] = None
+    conf.write_pin(d)
+    return []
+
+
+def run_final(tree):
+    """Run the final check in a checkout of main. Returns (ok, lines to print)."""
+    pin = conf.read_pin().get("final")
+    spec = final_spec()
+    if not spec and not pin:
+        return True, []
+    bad = final_problems()
+    if bad or not spec:
+        return False, ["FAIL  final check       " + (bad[0] if bad else "missing")]
+    fid, files = final_id()
+    same = bool(pin) and fid == pin.get("id")
+    ok, out = run_cmd(tree, spec[0], timeout=TASK.get("final_timeout_s", 600))
+    lines = ["%s  final check       %s" % ("PASS" if ok and same else "FAIL", (out.splitlines() or [""])[-1][:80]),
+             "      final check: %s" % spec[0],
+             "      final check id: %s (%s; %d file%s it relies on)" % (
+                 fid, "as pinned at setup" if same else
+                 "NOT the one pinned at setup, %s: a file it relies on was changed" % (pin or {}).get("id"),
+                 len(files), "" if len(files) == 1 else "s")]
+    return ok and same, lines
+
+
+# ------------------------------------------------------------------- extend
+def task_hash(cfg=None):
+    return conf.task_hash(cfg or CFG)
+
+
+def pending_extend():
+    """True when config.json's task is not the one this run last applied: the boss changed the
+    work list and has not run boss.sh extend yet."""
+    return conf.pending_extend()
+
+
+def apply_extend(req, live=True):
+    """Change the work list of a run: take the task from config.json as the boss has edited it,
+    land the boss's own files (the overlay: new statements' text, their tests) as one commit on
+    main, and work out again what is done. live: a gateway is serving (this is its thread);
+    otherwise the caller holds the lock on config.json. Returns (code, text)."""
+    note = re.sub(r"[^\x20-\x7e]", " ", str(req.get("note") or ""))[:200].strip()
+    overlay = req.get("overlay")
+    nothing = "\nNothing was changed: this run still has the work list it had."
+    try:
+        new_cfg = json.load(open(R + "/config.json"))
+    except (OSError, ValueError) as e:
+        return 1, "REFUSED: config.json cannot be read (%s).%s" % (e, nothing)
+    bad = task_problems(new_cfg) if isinstance(new_cfg, dict) else ["config.json is not an object"]
+    if not bad:
+        bad = final_problems(new_cfg)
+    if overlay and not os.path.isdir(str(overlay)):
+        bad.append("the overlay %s is not a folder" % overlay)
+    if bad:
+        return 1, "REFUSED:\n  " + "\n  ".join(bad) + nothing
+    with MERGE_LOCK:
+        old_cfg, old = CFG, list(STATEMENTS)
+        if not live:        # no gateway held the list this run last served: the state folder does
+            try:
+                kept = json.load(open(STATE + "/statements.json"))
+                old = kept if isinstance(kept, list) else old
+            except (OSError, ValueError):
+                pass
+        load_task(new_cfg)
+        conf._cfg = new_cfg
+        code, out = 70, "extend error"
+        try:
+            code, out = _extend_locked(old, str(overlay) if overlay else None, note, live)
+        finally:
+            if code:
+                load_task(old_cfg)
+                conf._cfg = old_cfg
+        return code, out + (nothing if code else "")
+
+
+def _extend_locked(old, overlay, note, live):
+    rc, main = git("rev-parse", "refs/heads/main", cwd=CENTRAL)
+    if rc:
+        return 1, "REFUSED: central.git has no main branch"
+    tree = "%s/ci/ext-%s" % (STATE, uuid.uuid4().hex[:12])
+    os.makedirs(STATE + "/ci", exist_ok=True)
+    rc, out = git("worktree", "add", "--detach", tree, main, cwd=CENTRAL)
+    if rc:
+        return 1, "extend error: " + out
+    try:
+        changed = []
+        if overlay:
+            shutil.copytree(overlay, tree, dirs_exist_ok=True, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+            git("add", "-A", cwd=tree)
+            changed = git("diff", "--cached", "--name-only", cwd=tree)[1].splitlines()
+            hit = [p for p in changed if protected(p)]
+            if hit:
+                return 1, ("REFUSED: the overlay changes files the final check relies on (task.final_paths). They "
+                           "are fixed at setup:\n  " + "\n  ".join(hit))
+            if changed:
+                rc, out = git("-c", "user.name=boss", "-c", "user.email=boss@team.local", "commit", "-q", "-m",
+                              "Extend the work list" + (": " + note if note else ""), cwd=tree)
+                if rc:
+                    return 1, "extend error: " + out
+        _, new = git("rev-parse", "HEAD", cwd=tree)
+        passing = [s for s in STATEMENTS if attempted(tree, s) and run_check(tree, s)[0]]
+        if new != main:
+            rc, out = git("update-ref", "refs/heads/main", new, main, cwd=CENTRAL)
+            if rc:
+                return 1, "extend error: " + out
+        write_state("landed.json", json.dumps(passing))
+        write_state("seed_sha", new + "\n")     # what is frozen is now measured from here (verify.py)
+        write_state("task.sha", task_hash() + "\n")
+        write_state("statements.json", json.dumps(STATEMENTS))
+        now, idle, span = time.time(), 0.0, None
+        done = all(s in passing for s in STATEMENTS)
+        started = os.path.exists(STATE + "/started")
+        if os.path.exists(STATE + "/DONE") and not done:
+            # A complete team has nothing to do. The time it sat so is given back, as a pause is;
+            # when the team is down, only up to its last heartbeat (a relaunch gives back the rest).
+            try:
+                t_done = float(open(STATE + "/DONE").read())
+                end = now
+                if not live:
+                    try:
+                        end = min(now, float(open(STATE + "/heartbeat").read()))
+                    except (OSError, ValueError):
+                        pass
+                idle = max(0.0, end - t_done)
+                left = time_left()
+                if idle and left is not None:
+                    before = left + time.time()
+                    write_state("deadline", str(before + idle))
+                    span = [t_done, end]
+                    with LOG_LOCK:      # as a resume is recorded: runclock.py and report.py read these
+                        with open(RECDIR + "/resumes.jsonl", "a") as f:
+                            f.write(json.dumps(dict(ts=round(end, 3), kind="idle", down_s=round(idle, 1),
+                                                    given_back_s=round(idle, 1), last_beat=t_done, paused=False,
+                                                    deadline_before=before, deadline_after=before + idle,
+                                                    removed=[], landed=passing)) + "\n")
+            except (OSError, ValueError):
+                pass
+            os.unlink(STATE + "/DONE")
+        elif done and started and not os.path.exists(STATE + "/DONE"):
+            write_state("DONE", str(now))
+        if started and not done:
+            write_state("stall_from", str(now))
+        added, removed = [s for s in STATEMENTS if s not in old], [s for s in old if s not in STATEMENTS]
+        with LOG_LOCK:
+            with open(RECDIR + "/extends.jsonl", "a") as f:
+                f.write(json.dumps(dict(ts=round(now, 3), note=note, live=live, statements=STATEMENTS, added=added,
+                                        removed=removed, main_before=main, main=new, files=changed, landed=passing,
+                                        idle_s=round(idle, 1), idle=span)) + "\n")
+        lines = ["EXTENDED: the work list has %d statement%s%s." % (
+            len(STATEMENTS), "" if len(STATEMENTS) == 1 else "s",
+            " (added: %s; removed: %s)" % (" ".join(added) or "-", " ".join(removed) or "-") if live or added or removed else "")]
+        lines.append("main: %s" % ("%s -> %s (the boss's commit: %d file%s)" % (main[:10], new[:10], len(changed),
+                                                                              "" if len(changed) == 1 else "s")
+                                   if new != main else "%s, unchanged" % main[:10]))
+        lines.append("done on main (%d/%d): %s" % (len(passing), len(STATEMENTS), " ".join(passing) or "-"))
+        lines.append("still open: %s" % (" ".join(s for s in STATEMENTS if s not in passing) or "-"))
+        if idle:
+            lines.append("time given back: %d min %d s (the team was complete and had nothing to do)" % (idle // 60, idle % 60))
+        if done:
+            lines.append("Every statement of this list is already done on main: the run is complete.")
+        if stalled() is not None:
+            lines.append("The run is STALLED: harness/boss.sh unstall (or ./launch.sh --relaunch) reopens it.")
+        left = time_left()
+        if left is not None and left <= 0:
+            lines.append("TIME IS UP: the run's budget is used. The list is changed, but no team can work on it.")
+        return 0, "\n".join(lines)
+    finally:
+        git("worktree", "remove", "--force", tree, cwd=CENTRAL)
+        shutil.rmtree(tree, ignore_errors=True)
+        git("worktree", "prune", cwd=CENTRAL)
+
+
+def _serve_extend(req):
+    rid = re.sub(r"[^0-9a-f]", "", str(req.get("id", "")))[:32] or "x"
+    t0 = time.time()
+    try:
+        code, out = apply_extend(req, live=True)
+    except Exception as e:
+        code, out = 70, "extend error: %r\nNothing may have been changed: look at boss.sh status." % (e,)
+    log("boss", "extend", str(req.get("note") or ""), code, int((time.time() - t0) * 1000), out)
+    write_state("extend.resp.%s.json" % rid, json.dumps(dict(code=code, out=out)))
+
+
+def check_extend():
+    """The boss's request to change the work list (harness/extend.py drops it in the state
+    folder). It is applied on its own thread, so the heartbeat goes on while the checks run."""
+    path = STATE + "/extend.req.json"
+    if not os.path.exists(path):
+        return
+    try:
+        req = json.load(open(path))
+    except (OSError, ValueError):
+        req = {}
+    os.unlink(path)
+    threading.Thread(target=_serve_extend, args=(req if isinstance(req, dict) else {},), daemon=True).start()
 
 
 # -------------------------------------------------------------------- serve
@@ -631,9 +968,10 @@ def handle(agent, board, req):
     if op == "wait":
         # Sleep here, not in the client, so that a pause or the end of the run ends the wait at once.
         try:
-            secs = max(1.0, min(110.0, float(req.get("seconds") or 30)))
+            secs = max(1.0, min(float(conf.timing("team_wait_max_s")),
+                                float(req.get("seconds") or conf.timing("team_wait_default_s"))))
         except (TypeError, ValueError):
-            secs = 30.0
+            secs = float(conf.timing("team_wait_default_s"))
         end = time.time() + secs
         while time.time() < end and not halted() and not is_removed(agent) and not run_over():
             time.sleep(max(0.0, min(1.0, end - time.time())))
@@ -647,6 +985,8 @@ def handle(agent, board, req):
             "\nunread messages: %d (read them: team inbox)" % n if n else ""), op
     if op == "inbox":
         return do_inbox(board, bool(req.get("all")))
+    if op == "checks":
+        return 0, checks_text(), op
     if op in ("mr", "precheck") and os.path.exists(STATE + "/DONE"):
         return OVER, CLOSED, op
     left = time_left()
@@ -686,7 +1026,7 @@ def unreadable(path):
 
 
 def serve(agent):
-    base = "%s/ws/%s/.gw" % (R, agent)
+    base = "%s/%s/.gw" % (WSDIR, agent)
     req_dir, resp_dir = base + "/req", base + "/resp"
     stuck = set()        # request names that cannot be removed: answered once, then skipped
 
@@ -759,6 +1099,14 @@ if __name__ == "__main__":
     except OSError:
         sys.exit("another gateway is already serving " + R)
     os.makedirs(STATE + "/ci", exist_ok=True)
+    os.makedirs(os.path.dirname(DBFILE), exist_ok=True)
+    # One gateway per board too: a board whose location was given may be named by another work
+    # directory, and two teams on one board at once would both have a `lead`.
+    _block = open(DBFILE + ".lock", "a")
+    try:
+        fcntl.flock(_block, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit("another gateway is already serving the board " + DBFILE)
     write_state("gateway.pid", "%d\n" % os.getpid())     # for the boss; teardown.sh trusts the lock itself
     # Put the board into write-ahead mode once, before the agent threads open it. When they
     # raced to do it on a new board, the loser died with "database is locked" and that agent
@@ -767,6 +1115,11 @@ if __name__ == "__main__":
     _init.execute("PRAGMA journal_mode = WAL")
     _init.executescript(MESSAGES_SCHEMA)      # the gateway's own tables; kept across restarts
     _init.close()
+    if not os.path.exists(STATE + "/task.sha") or not os.path.exists(STATE + "/started"):
+        write_state("task.sha", task_hash() + "\n")
+        write_state("statements.json", json.dumps(STATEMENTS))
+    elif pending_extend():
+        sys.exit("config.json's task changed since this run last applied it: run harness/boss.sh extend first")
     print("gateway up for agents:", " ".join(AGENTS), flush=True)
     for a in AGENTS:
         threading.Thread(target=serve, args=(a,), daemon=True).start()

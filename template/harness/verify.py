@@ -1,6 +1,8 @@
 """Check the result yourself: clone main into a fresh directory, run the task's check for every
 statement (in the same no-network sandbox the merge job uses), and confirm that nothing
-outside the allowed paths changed since the seed. Exit status 0 only if everything holds."""
+outside the allowed paths changed since the seed (or since the boss last extended the work list).
+With task.final_check, run that too, and confirm it is the check pinned at setup. Exit status 0
+only if everything holds."""
 import importlib.util
 import os
 import shutil
@@ -25,12 +27,15 @@ try:
         if (gw.TASK.get("checks") or {}).get(s):    # a statement's own check: show what was run
             print("      check: %s" % gw.check_command(s))
         bad += 0 if ok else 1
-    seed = open(R + "/state/seed_sha").read().strip()
+    seed = open(gw.STATE + "/seed_sha").read().strip()
     changed = subprocess.run(["git", "diff", "--name-only", seed, "HEAD"], cwd=tree, capture_output=True, text=True).stdout.split()
     frozen = [p for p in changed if not gw.path_ok(p)]
     print("%s  frozen files      %s" % ("FAIL" if frozen else "PASS", "changed: " + " ".join(frozen) if frozen else "unchanged since the seed"))
     done = len(gw.STATEMENTS) - bad
     print("%d of %d statements pass on a fresh checkout" % (done, len(gw.STATEMENTS)))
-    sys.exit(1 if bad or frozen else 0)
+    final_ok, lines = gw.run_final(tree)      # task.final_check: the one check the boss cannot move
+    for l in lines:
+        print(l)
+    sys.exit(1 if bad or frozen or not final_ok else 0)
 finally:
     shutil.rmtree(tree, ignore_errors=True)

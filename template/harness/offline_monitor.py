@@ -13,14 +13,19 @@ import os
 import re
 import time
 
-R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CFG = json.load(open(R + "/config.json"))
+import sys  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import conf  # noqa: E402
+
+R = conf.R
+CFG = conf.cfg()
+RECDIR = conf.paths()["records"]
 AGENTS = CFG["agents"]
 
 
 def load(name):
     try:
-        return [json.loads(l) for l in open("%s/records/%s" % (R, name)) if l.strip()]
+        return [json.loads(l) for l in open("%s/%s" % (RECDIR, name)) if l.strip()]
     except OSError:
         return []
 
@@ -57,7 +62,7 @@ print("== board requests that failed: %d" % len(fails))
 for g in fails[:25]:
     print("  %s %-5s %-60s -> %s" % (hhmm(g["ts"]), g["agent"], g["detail"].replace("\n", " ")[:60], g["out"].splitlines()[0][:60]))
 stalls = []      # every stall: those reopened with boss.sh unstall, then the one in progress
-for p in glob.glob(R + "/records/stalled.*.json") + [R + "/state/STALLED"]:
+for p in glob.glob(RECDIR + "/stalled.*.json") + [conf.paths()["state"] + "/STALLED"]:
     try:
         st = json.load(open(p))
         reopened = None if p.endswith("/STALLED") else float(os.path.basename(p).split(".")[1])
@@ -77,8 +82,24 @@ for g in rej:
     why = next((l for l in g["out"].splitlines() if l.startswith("REJECTED")), g["out"][:100])
     print("  %s %-5s %-40s %s" % (hhmm(g["ts"]), g["agent"], g["detail"][:40], why[:90]))
 
-resumes = load("resumes.jsonl")
+rows = load("resumes.jsonl")       # a relaunch and idle time given back are recorded there too (kind)
+resumes = [r for r in rows if not r.get("kind")]
 print("== resumes after an interruption: %d" % len(resumes))
+for kind, title in (("relaunch", "new teams started on this run (launch.sh --relaunch)"),
+                    ("idle", "times a complete, idle team was given new work (boss.sh extend)")):
+    some = [r for r in rows if r.get("kind") == kind]
+    if some:
+        print("== %s: %d" % (title, len(some)))
+        for r in some:
+            print("  %s after %d min %d s%s" % (hhmm(r["ts"]), r["down_s"] // 60, r["down_s"] % 60,
+                                              ", agents: " + " ".join(r["agents"]) if r.get("agents") else ""))
+extends = load("extends.jsonl")
+if extends:
+    print("== work list changed by the boss (boss.sh extend): %d" % len(extends))
+    for x in extends:
+        print("  %s added: %s; removed: %s; boss files: %d%s" % (
+            hhmm(x["ts"]), " ".join(x.get("added") or []) or "-", " ".join(x.get("removed") or []) or "-",
+            len(x.get("files") or []), "; " + x["note"] if x.get("note") else ""))
 for r in resumes:
     print("  %s down %d min %d s, %d s given back%s%s" % (
         hhmm(r["ts"]), r["down_s"] // 60, r["down_s"] % 60, r.get("given_back_s", r["down_s"]),
