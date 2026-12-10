@@ -116,14 +116,14 @@ out=$(launch 2>&1)
 check "launch.sh: an endpoint that is up"                 '^relay hpc: up, machine id differs from this one$' echo "$out"
 check "launch.sh: one that is down"                       '^relay dead: down, not answering .*: the boss must start its session$' echo "$out"
 check "launch.sh: one that lands on this machine"         '^relay self: refused, it lands on this machine' echo "$out"
-check "launch.sh: one whose check gives no id"            '^relay noid: not served, the machine check got no machine id back$' echo "$out"
+check "launch.sh: one whose check gives no id: unchecked (D1)" '^relay noid: unchecked, the machine check got no machine id back$' echo "$out"
 check "launch.sh: one line per endpoint"                  '^13$' sh -c 'echo "$1" | grep -c "^relay "' sh "$out"
 start_gateway
 wait_for 10 grep -q 'relay swap: up' "$TOP/gw.log"
 
 # 1. stdout, stderr and the remote exit status, as the endpoint's own client prints them
 check "team relay lists the endpoints with what each allows" '^  hpc +login node; paths are relative to the project root +\[read write bash echo\]$' as h1 team relay
-check "and marks the one it will not serve"              '^  self .*not served: it lands on this machine' as h1 team relay
+check "and marks the one it will not serve, refused (D1)" '^  self .*\(refused: it lands on this machine' as h1 team relay
 as h1 team relay hpc bash 'echo hi; echo oops >&2; exit 3' > "$TOP/o" 2> "$TOP/e"; rc=$?
 [ $rc = 3 ] && ok "the remote exit status is the exit status (3)" || no "the remote exit status is the exit status (3)" "$rc"
 [ "$(cat "$TOP/o")" = hi ] && ok "stdout is the remote stdout, alone" || no "stdout is the remote stdout, alone" "$(cat "$TOP/o")"
@@ -647,7 +647,7 @@ mk_workdir lead h1
 stub real --root "$TOP"; ln -s "$SOCKD/real.sock" "$SOCKD/link.sock"
 setcfg relays "{$(ep link)}"; setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}}'; setup_wd
 n0=$(cat "$SOCKD/real.log" 2>/dev/null | wc -l)
-check "link: launch.sh does not serve a socket path that is a link" '^relay link: not served, its path is not a socket but a link or another file' sh -c "cd '$W' && python3 harness/gateway.py --relays check"
+check "link: launch.sh does not serve a socket path that is a link" '^relay link: unchecked, its path is not a socket but a link or another file' sh -c "cd '$W' && python3 harness/gateway.py --relays check"
 start_gateway; wait_for 10 grep -q 'relay link: ' "$TOP/gw.log"
 check "link: an agent's call is refused"                '^exit=2 err=REFUSED: relay link is not served: its path is not a socket but a link' run h1 link bash 'echo x'
 [ "$(cat "$SOCKD/real.log" 2>/dev/null | wc -l)" = "$n0" ] && ok "link: the endpoint behind the link got nothing, not even a machine check" || no "link: the endpoint behind the link got nothing" "$(cat "$SOCKD/real.log")"

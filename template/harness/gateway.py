@@ -981,8 +981,9 @@ PROBE = ('echo "machine-id: $(cat /etc/machine-id 2>/dev/null || cat /var/lib/db
          'echo "boot-id: $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"')
 RELAY_LOCK = threading.Lock()      # state/relays.json
 for _n, _e in RELAYS.items():
-    # state: unchecked (not served until a check succeeds), up, down (no answer: checked again on
-    # the next call) or refused (this machine: for the life of the gateway)
+    # state, one of four names everywhere (window, launch.sh, boss.sh): unchecked (not served until a
+    # check succeeds; the reason says why), up, down (no answer: checked again on the next call) or
+    # refused (this machine: for the life of the gateway)
     _e.update(name=_n, cap=int(_e["max_transfer_mib"] * (1 << 20)), state="unchecked", why="not checked yet",
               ident=None, lock=threading.Lock())
 
@@ -1120,7 +1121,7 @@ def save_relays():
 def machine_check(ep):
     """Ask the endpoint for its machine's ids and compare them with this machine's; the caller holds
     ep's lock. The gateway sends this command itself, whatever the endpoint's ops: ops restrict the
-    agents. A check that cannot be completed leaves the endpoint unserved; "up" always comes with the
+    agents. A check that cannot be completed leaves the endpoint unchecked; "up" always comes with the
     socket it saw, and a refusal is never undone."""
     if ep["state"] == "refused":
         return ep["state"]
@@ -1293,7 +1294,7 @@ def relay_list():
     w = max(len(n) for n in RELAYS)
     return "relay endpoints you may use:\n" + "".join(
         "  %-*s   %s[%s]%s\n" % (w, n, e["about"] + "   " if e["about"] else "", " ".join(e["ops"]),
-                               "   (not served: %s)" % e["why"] if e["state"] == "refused" else "")
+                               "   (refused: %s)" % e["why"] if e["state"] == "refused" else "")
         for n, e in RELAYS.items())
 
 
@@ -1713,7 +1714,7 @@ def relay_check():
         print("relay %s: %s" % (n, {"up": "up, machine id differs from this one",
                                     "down": "down, %s: the boss must start its session" % e["why"],
                                     "refused": "refused, %s: the gateway will not serve it" % e["why"]}.get(
-            e["state"], "not served, %s" % e["why"])))
+            e["state"], "unchecked, %s" % e["why"])))
     return 0
 
 
