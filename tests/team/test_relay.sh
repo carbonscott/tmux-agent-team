@@ -296,7 +296,7 @@ hostile "max_output that is text"             "$(q ", max_output='big'")" 'REFUS
 hostile "a cwd that is a list"                "$(q ", cwd=['/']")"      'REFUSED: cwd must be text\.'
 hostile "write content that is not text"      "dict(id=ID, op='relay', endpoint='hpc', cmd='write', args=dict(path='x', content=7))" 'REFUSED: write needs content, as text\.'
 hostile "a call's content that is not text"   "dict(id=ID, op='relay', endpoint='hpc', cmd='echo', args=dict(content=['x']))" 'REFUSED: content must be text\.'
-hostile "args nested too deep to read"        "'{\"id\": \"%s\", \"op\": \"relay\", \"endpoint\": \"hpc\", \"cmd\": \"bash\", \"args\": %s}' % (ID, '[' * 100000 + ']' * 100000)" '"code": 2, "out": "ERROR: bad request: not readable JSON"'
+hostile "args nested too deep to read"        "'{\"id\": \"%s\", \"op\": \"relay\", \"endpoint\": \"hpc\", \"cmd\": \"bash\", \"args\": %s}' % (ID, '[' * 100000 + ']' * 100000)" '"code": 2, .*"ERROR: bad request: not readable JSON'
 hostile "args nested near the limit"          "'{\"id\": \"%s\", \"op\": \"relay\", \"endpoint\": \"hpc\", \"cmd\": \"echo\", \"args\": {\"deep\": %s}}' % (ID, '[' * 960 + ']' * 960)" '"code": [0-9]+'
 hostile "an op nested near the limit"         "'{\"id\": \"%s\", \"op\": %s}' % (ID, '[' * 960 + ']' * 960)" '"code": (2|70)'
 hostile "a request that is not an object"     "'[\"relay\", \"hpc\"]'" '"code": 2, "out": "ERROR: bad request: not a JSON object"'
@@ -317,7 +317,7 @@ grep -qE "\"code\": 2, \"out\": \"\", \"err\": \"ERROR: $TOO\\\\n\"" <<<"$a" && 
 a=$(send h1 "dict(id=ID, op='sql', sql='CREATE TABLE smuggled1(x); --' + 'x' * (2 << 20))")
 grep -qE "\"code\": 2, \"out\": \"ERROR: $TOO\"" <<<"$a" && ok "with the knob, a 2 MiB sql request: the 1 MiB refusal, word for word" || no "with the knob, a 2 MiB sql request is refused" "${a:0:300}"
 a=$(send h1 "'{\"id\": \"%s\", \"op\": \"relay\", \"endpoint\": \"hpc\", \"cmd\": \"bash\", \"args\": {\"command\": \"echo %s\"}, \"op\": \"sql\", \"sql\": \"CREATE TABLE smuggled2(x)\"}' % (ID, 'y' * (2 << 20))")
-grep -qE "\"out\": \"ERROR: $TOO\"" <<<"$a" && ok "a 2 MiB request that looks like a relay one but is sql (op given twice): the 1 MiB refusal" || no "a request that only looks like a relay one is refused" "${a:0:300}"
+grep -qE "\"code\": 2, .*\"ERROR: $TOO" <<<"$a" && ok "a 2 MiB request that looks like a relay one but is sql (op given twice): the 1 MiB refusal" || no "a request that only looks like a relay one is refused" "${a:0:300}"
 a=$(send h1 "dict(id=ID, op='relay', endpoint='nope', cmd='write', args=dict(path='x', content='a' * (2 << 20)))")
 grep -qE "ERROR: $TOO" <<<"$a" && ok "a 2 MiB relay request to an unknown endpoint: the 1 MiB refusal" || no "a 2 MiB relay request to an unknown endpoint" "${a:0:300}"
 a=$(send h1 "dict(id=ID, op='msg', to='h2', body='a' * (2 << 20))")
@@ -511,6 +511,51 @@ check "door: with TEAM PAUSED, on stderr"                '^TEAM PAUSED by the ac
 check "door: logged under h1 with code 3"                '"agent": "h1", "op": "relay", "detail": "chk bash: echo SENT-AFTER-PAUSE", "code": 3' cat "$W/records/gateway.jsonl"
 rm -f "$W/state/HALT"
 check "door: once the pause is cleared the call goes through" '^exit=0 err=out=SENT-AFTER-PAUSE $' run h1 chk bash 'echo SENT-AFTER-PAUSE'
+stop_gateway
+
+# ---------------------------------------------------------------- 12. large requests and answers: read once, shape checked, then parsed
+# (F11) A request file is opened without following a link, in the spool folder itself, and read up to
+# what its sender may send. (F3) Over 1 MiB, a request or an answer is parsed only when it is mostly
+# text in strings, so parsing cannot cost many times its size. (F6) Anything over 1 MiB that is not a
+# relay request to a known endpoint keeps the 1 MiB refusal, word for word.
+mk_workdir lead h1
+stub hpc --root "$TOP"; stub amp --mode amp --size $((31 << 20))
+setcfg relays "{$(ep hpc '"ops": ["read", "write", "bash", "echo"]'), $(ep amp)}"
+setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}}'
+setup_wd; start_gateway; wait_for 10 grep -q 'relay amp: up' "$TOP/gw.log"; wait_for 10 grep -q 'relay hpc: up' "$TOP/gw.log"
+peak() { awk '/^VmHWM/ {print int($2 / 1024)}' "/proc/$GWPID/status"; }
+low() { local p; p=$(peak); [ "$p" -lt 250 ] && ok "large: $1: the gateway's memory stays low ($p MiB at its peak)" || no "large: $1: the gateway's memory stays low" "$p MiB"; }
+reset() { echo 5 > "/proc/$GWPID/clear_refs"; }
+TOO='request too large: [0-9]+ bytes, at most 1048576 \(1 MiB\)\. Split it, or keep long text in a file in your workspace and send a pointer to it\.'
+N=$(( (33000000 - 200) / 3 ))
+reset; a=$(send h1 "'{\"id\": \"%s\", \"op\": \"relay\", \"endpoint\": \"hpc\", \"cmd\": \"bash\", \"args\": {\"command\": \"echo hi\", \"pad\": [' % ID + '{},' * $N + '{}]}}'")
+check "large: a 33 MB relay request that is mostly {} is refused, unparsed" '"code": 2, "out": "", "err": "ERROR: bad request for relay hpc: over 1 MiB a relay request may only be text in a few JSON strings' echo "$a"
+low "that request"
+reset; a=$(send h1 "'{\"id\": \"%s\", \"op\": \"sql\", \"sql\": \"select 1\", \"pad\": [' % ID + '{},' * $N + '{}]}'")
+grep -qE "\"code\": 2, \"out\": \"ERROR: $TOO\"" <<<"$a" && ok "large: a 33 MB sql request of {} gets the 1 MiB refusal, unparsed" || no "large: a 33 MB sql request of {} gets the 1 MiB refusal" "${a:0:300}"
+low "that request"
+reset
+check "large: an answer of 31 MiB that is mostly {} is refused, unparsed: exit 1" '^exit=1 err=Error: relay amp gave an answer over 1 MiB that is not mostly text in JSON strings\. out=$' run h1 amp bash 'echo hi'
+low "that answer"
+a=$(send h1 "'x' * (2 << 20)")
+grep -qE "\"code\": 2, \"out\": \"ERROR: $TOO\"" <<<"$a" && ok "large: 2 MiB that is not JSON, from an agent with the knob: the 1 MiB refusal" || no "large: 2 MiB that is not JSON: the 1 MiB refusal" "${a:0:300}"
+a=$(send h1 "'[' + '1,' * (1 << 20) + '1]'")
+grep -qE "\"code\": 2, \"out\": \"ERROR: $TOO\"" <<<"$a" && ok "large: a 2 MiB JSON array: the 1 MiB refusal" || no "large: a 2 MiB JSON array: the 1 MiB refusal" "${a:0:300}"
+a=$(send h1 "dict(id=ID, op='relay', endpoint='hpc', cmd='echo', args=dict(n=list(range(300000))))")
+check "large: a 2 MiB relay request of numbers is refused for its shape" 'bad request for relay hpc: over 1 MiB' echo "$a"
+python3 -c "import sys; open(sys.argv[1], 'w').write(('a\"b\\\\cé\n' * 400000))" "$W/ws/h1/q.txt"
+check "large: 2.4 MiB of text full of quotes, backslashes and accents still goes through" '^exit=0 err=out=Wrote [0-9]+ bytes to q.txt $' run h1 hpc write q.txt --file q.txt
+cmp -s "$W/ws/h1/q.txt" "$TOP/q.txt" && ok "large: and arrives whole" || no "large: and arrives whole"
+G=$W/ws/h1/.gw; mkdir -p "$TOP/elsewhere"; printf '{"id": "e1e1", "op": "whoami"}' > "$TOP/elsewhere/e1e1.json"
+mv "$G/req" "$G/req.real"; ln -s "$TOP/elsewhere" "$G/req"; sleep 1.5
+[ -e "$TOP/elsewhere/e1e1.json" ] && [ ! -e "$G/resp/e1e1.json" ] && ok "spool: req made a link to another folder: the requests there are not served" \
+  || no "spool: req made a link to another folder: the requests there are not served"
+rm "$G/req"; mv "$G/req.real" "$G/req"
+ln -s "$TOP/elsewhere/e1e1.json" "$G/req/e1e2.json"; wait_for 10 test -e "$G/resp/e1e2.json"
+check "spool: a request that is a link is refused, not read" '"code": 2, "out": "ERROR: bad request: not a plain file"' cat "$G/resp/e1e2.json"
+mkfifo "$G/req/f1f1.json"; wait_for 10 test -e "$G/resp/f1f1.json"
+check "spool: a FIFO is refused, without waiting on it"   '"code": 2, "out": "ERROR: bad request: not a plain file"' cat "$G/resp/f1f1.json"
+check "spool: and the door still works"                   '^h1$' as h1 team whoami
 stop_gateway
 
 finish

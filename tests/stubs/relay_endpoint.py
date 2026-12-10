@@ -17,6 +17,7 @@ runs here, in --root.
          wrongid  answer as an endpoint does, but under an id that is not the request's
          lostid   answer the session's own failure: {"id": "?", "ok": false, "error": "Server process is dead"}
          qok      answer {"id": "?", "ok": true, ...}: a success under the session's own id
+         amp      answer a bash result padded with [{},{},...] to --size bytes: cheap to send, costly to parse
   --machine       what the machine check (a bash command that names machine-id) gets back:
                   other (the default): the ids of another machine; same: this machine's own (the
                   command runs here); mixed: another machine's, then this one's; none: no id at all.
@@ -42,7 +43,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("socket")
 ap.add_argument("--root", default=".")
 ap.add_argument("--mode", default="answer", choices=["answer", "sleep", "die", "garbage", "huge", "drip", "error",
-                                                    "wrongid", "lostid", "qok"])
+                                                    "wrongid", "lostid", "qok", "amp"])
 ap.add_argument("--probe-id", default="right", choices=["right", "wrong"])
 ap.add_argument("--probe-delay", type=float, default=0)
 ap.add_argument("--sleep", type=float, default=30)
@@ -167,6 +168,10 @@ def serve(conn):
                     time.sleep(0.5)
             if A.mode == "sleep":
                 time.sleep(A.sleep)
+            if A.mode == "amp":
+                head = json.dumps({"id": req.get("id", "?"), "ok": True, "data": {"stdout": "x", "stderr": "", "exit_code": 0}})
+                conn.sendall(head[:-2].encode() + b', "pad": [' + b"{}," * (A.size // 3) + b"{}]}}\n")
+                return
             if A.mode == "garbage":
                 conn.sendall(b"this is not json\n")
                 return

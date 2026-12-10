@@ -29,6 +29,7 @@ import re
 import shutil
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -1084,8 +1085,11 @@ def forward(ep, rid, line, wait, ident=None):
         s.close()
     if not buf:
         return None, ("down", "it closed the connection without an answer")
+    data, buf = bytes(buf), None
+    if len(data) > MAX_REQUEST and not lean(data):      # parsing it could cost many times its size
+        return None, ("bad", "an answer over 1 MiB that is not mostly text in JSON strings")
     try:
-        r = json.loads(bytes(buf))
+        r = json.loads(data)
     except (ValueError, RecursionError):
         return None, ("bad", "an answer that is not JSON")
     if not isinstance(r, dict) or r.get("ok") not in (True, False):
@@ -1466,31 +1470,95 @@ def too_large(size):
             "workspace and send a pointer to it." % (size, MAX_REQUEST))
 
 
-def unreadable(path, room=MAX_REQUEST):
-    """Why a request file cannot be served, or None. A refused request is still answered. room: the
-    largest file the sender may send (relay_room)."""
-    if os.path.islink(path) or not os.path.isfile(path):
-        return "bad request: not a plain file"
-    size = os.path.getsize(path)
-    if size > room:
-        if room > MAX_REQUEST:      # a relay request over every cap says which cap, from its first bytes
-            with open(path, "rb") as f:
-                m = re.search(rb'"op"\s*:\s*"relay"\s*,\s*"endpoint"\s*:\s*"([a-z0-9_-]{1,32})"', f.read(4096))
-            ep = RELAYS.get(m.group(1).decode()) if m else None
-            if ep:
-                return relay_too_large(ep, size)
-        return too_large(size)
-    return None
+def read_upto(fd, limit, parts):
+    """Read fd into parts until its end, or until parts hold limit bytes; return how many they hold."""
+    n = sum(map(len, parts))
+    while n < limit:
+        b = os.read(fd, min(limit - n, 1 << 20))
+        if not b:
+            break
+        parts.append(b)
+        n += len(b)
+    return n
 
 
-def big_relay(req, size):
-    """None when a request over 1 MiB, as read, is a relay request to a known endpoint whose cap it
-    may fit (do_relay measures it exactly); else why it is refused. Only what was read decides, so
-    no other request can use the relay's cap by looking like one in its first bytes."""
-    ep = RELAYS.get(req.get("endpoint")) if req.get("op") == "relay" and isinstance(req.get("endpoint"), str) else None
+PEEK = re.compile(rb'"op"\s*:\s*"relay"\s*,\s*"endpoint"\s*:\s*"([a-z0-9_-]{1,32})"')
+
+
+def peek_relay(data):
+    """The endpoint a request names in its first bytes when it reads as a relay request (the
+    client writes id, op, endpoint in that order): only to say which cap a refused request exceeds,
+    never to accept one."""
+    m = PEEK.search(data[:4096])
+    return RELAYS.get(m.group(1).decode()) if m else None
+
+
+def read_request(d, name, agent):
+    """(bytes, size, why it is refused or None) of one request file in the spool folder d. It is
+    opened without following a link and read up to what the sender may send (1 MiB, or relay_room)
+    plus one byte: what is decided is what was read, whatever the file became after it was listed."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
+    except OSError:
+        return b"", 0, "bad request: not a plain file"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return b"", st.st_size, "bad request: not a plain file"
+        parts = []
+        room = MAX_REQUEST
+        if read_upto(fd, MAX_REQUEST + 1, parts) > MAX_REQUEST:      # config.json is read only then
+            room = relay_room(agent)
+            read_upto(fd, room + 1, parts)
+        data = b"".join(parts)
+    finally:
+        os.close(fd)
+    if len(data) > room:
+        size = max(st.st_size, len(data))
+        ep = peek_relay(data) if room > MAX_REQUEST else None
+        return data[:4096], size, relay_too_large(ep, size) if ep else too_large(size)
+    return data, len(data), None
+
+
+def lean(b, room=64 << 10, strings=4096):
+    """True when the JSON text b is mostly the text of its strings: at most `room` bytes outside
+    them, in at most `strings` of them. A relay message is a few names around long text, and parsing
+    it costs about its size; small values ({}, [], 1) cost the parser many times theirs, so a large
+    request or answer is checked before it is parsed. Linear, and only for what is over 1 MiB."""
+    b = b.replace(b"\\\\", b"").replace(b'\\"', b"")     # no quote is escaped now
+    n = b.count(b'"')
+    if n > 2 * strings:
+        return False
+    out, i, inside = 0, 0, False
+    for _ in range(n):
+        j = b.find(b'"', i)
+        if not inside:
+            out += j - i
+        inside, i = not inside, j + 1
+    return out + (0 if inside else len(b) - i) <= room
+
+
+def parse_request(data):
+    """(request, None) or (None, why it is refused) for the bytes read of a request file. Up to 1 MiB,
+    any JSON object. Over it, only a relay request to a known endpoint whose cap it may fit (do_relay
+    measures it exactly), checked by lean() before it is parsed; anything else over 1 MiB gets the
+    1 MiB refusal, word for word."""
+    if len(data) <= MAX_REQUEST:
+        req = json.loads(data)
+        return (req, None) if isinstance(req, dict) else (None, "bad request: not a JSON object")
+    ep = peek_relay(data)
+    if not lean(data):
+        return None, ("bad request for relay %s: over 1 MiB a relay request may only be text in a few JSON "
+                      "strings" % ep["name"] if ep else too_large(len(data)))
+    try:
+        req = json.loads(data)
+    except (ValueError, RecursionError):
+        return None, too_large(len(data))
+    ep = RELAYS.get(req.get("endpoint")) if (isinstance(req, dict) and req.get("op") == "relay"
+                                             and isinstance(req.get("endpoint"), str)) else None
     if ep is None:
-        return too_large(size)
-    return None if size <= ep["cap"] + ROOM else relay_too_large(ep, size)
+        return None, too_large(len(data))
+    return (req, None) if len(data) <= ep["cap"] + ROOM else (None, relay_too_large(ep, len(data)))
 
 
 def opname(req):
@@ -1505,8 +1573,6 @@ def rid_of(v):
 
 
 def serve(agent):
-    base = "%s/%s/.gw" % (WSDIR, agent)
-    req_dir, resp_dir = base + "/req", base + "/resp"
     stuck = set()        # request names that cannot be removed: answered once, then skipped
 
     def spool(name):
@@ -1546,34 +1612,28 @@ def serve(agent):
                 raise
             time.sleep(0.2)
     while True:
+        rd, names = None, []
         try:
-            names = sorted(n for n in os.listdir(req_dir) if n.endswith(".json"))
+            rd = spool("req")       # the folder itself, not a link put in its place
+            names = sorted(n for n in os.listdir(rd) if n.endswith(".json"))
         except OSError:
-            names = []
+            pass
         for n in names:
             if n in stuck:
                 continue
-            path = os.path.join(req_dir, n)
             req, why, op, size = None, None, "?", 0
             try:
-                size = os.lstat(path).st_size
-                # over 1 MiB only for an agent with the relay knob, and only for a relay request
-                why = unreadable(path, relay_room(agent) if size > MAX_REQUEST else MAX_REQUEST)
+                data, size, why = read_request(rd, n, agent)
+                m = re.search(rb'"op"\s*:\s*"([a-z]{1,20})"', data[:4096])     # only to name the op in the log
+                op = m.group(1).decode() if m else op
                 if why is None:
-                    req = json.load(open(path))
-                    if not isinstance(req, dict):
-                        req, why = None, "bad request: not a JSON object"
-                    elif size > MAX_REQUEST:
-                        op, why = opname(req)[:20], big_relay(req, size)
-                        req = None if why else req
-                elif not os.path.islink(path) and os.path.isfile(path):
-                    with open(path, "rb") as f:           # only to name the op in the log
-                        m = re.search(rb'"op"\s*:\s*"([a-z]{1,20})"', f.read(4096))
-                    op = m.group(1).decode() if m else op
+                    req, why = parse_request(data)
+                    del data
             except (OSError, ValueError, RecursionError):     # RecursionError: JSON nested too deep
                 req, why = None, why or "bad request: not readable JSON"
             try:
-                os.rmdir(path) if os.path.isdir(path) and not os.path.islink(path) else os.unlink(path)
+                st = os.stat(n, dir_fd=rd, follow_symlinks=False)
+                (os.rmdir if stat.S_ISDIR(st.st_mode) else os.unlink)(n, dir_fd=rd)
             except OSError:
                 stuck.add(n)
             if req is None:       # answered and logged, never dropped: the client would wait in vain
@@ -1595,6 +1655,8 @@ def serve(agent):
                 detail, extra = relay_what(req)[2:]
             log(agent, opname(req), detail, code, int((time.time() - t0) * 1000), out, err, extra)
             answer(rid, code, out, err)
+        if rd is not None:
+            os.close(rd)
         time.sleep(0.05)
 
 
