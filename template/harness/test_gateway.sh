@@ -84,7 +84,7 @@ check "requests are logged under the sender's name" "\"agent\": \"$H1\", \"op\":
 
 # reset everything the test touched
 kill $GW 2>/dev/null; wait $GW 2>/dev/null
-rm -f "$STATE/gateway.pid" "$BOARD.lock" "$STATE/c1.out" "$STATE/c2.out" "$STATE/task.sha"
+rm -f "$STATE/gateway.pid" "$BOARD.lock" "$STATE/c1.out" "$STATE/c2.out" "$STATE/task.sha" "$STATE/relays.json"
 git -C "$CENTRAL" update-ref refs/heads/main "$(cat "$STATE/seed_sha")"; git -C "$CENTRAL" branch -q -D "agent/$H1" 2>/dev/null
 ( cd "$WSDIR/$H1" && git fetch -q origin && git reset -q --hard origin/main && git clean -qfd )
 # the probe merge set the stall clock and the gateway beat: neither belongs to a run yet

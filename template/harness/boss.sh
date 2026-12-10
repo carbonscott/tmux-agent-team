@@ -25,7 +25,7 @@ case "${1:-status}" in
   status) p "$R"
           "$R/harness/py" "$R/harness/board.py" --brief
           p "profiles: $("$R/harness/py" "$R/harness/profiles.py" --list)"
-          rl=$("$R/harness/py" "$R/harness/gateway.py" --relays line 2>/dev/null); [ -n "$rl" ] && p "$rl"
+          rl=$("$R/harness/py" "$R/harness/relays.py" line 2>/dev/null); [ -n "$rl" ] && p "$rl"
           w=$("$R/harness/py" -c 'import json, sys
 if json.load(open(sys.argv[1])).get("sandbox", True) is False:
     print("== UNWALLED run: the shell sandbox is off (config.json \"sandbox\": false); the walls are only requested")' "$R/config.json")
@@ -100,6 +100,6 @@ for f, need in (('deadline', True), ('stall_from', False)):
             done
           else p "no team is running: ./launch.sh --relaunch starts a new one on this work list"; fi;;
   settings) "$R/harness/py" "$R/harness/conf.py" --show;;
-  relays) "$R/harness/py" "$R/harness/gateway.py" --relays table;;
+  relays) "$R/harness/py" "$R/harness/relays.py" table;;
   *)      sed -n 2,19p "$0";;
 esac

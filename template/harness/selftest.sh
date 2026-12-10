@@ -144,4 +144,4 @@ if ( cd "$WSDIR/$A" && git status --porcelain | grep -q . ); then
   echo "FAIL  workspace left dirty (cleaned now):"; ( cd "$WSDIR/$A" && git status --porcelain | sed 's/^/        /'; git reset -q --hard; git clean -qfd )
 else echo "PASS  workspace left clean"; fi
 kill $GW 2>/dev/null; wait $GW 2>/dev/null
-rm -f "$STATE/gateway.pid" "$STATE/HALT" "$STATE/selftest.json" "$STATE/gw-test.log" "$STATE/deadline" "$STATE/stall_from" "$STATE/heartbeat" "$STATE/task.sha" "$RECORDS"/*.jsonl outside-probe.txt "$BOARD.lock"
+rm -f "$STATE/gateway.pid" "$STATE/HALT" "$STATE/selftest.json" "$STATE/gw-test.log" "$STATE/deadline" "$STATE/stall_from" "$STATE/heartbeat" "$STATE/task.sha" "$STATE/relays.json" "$RECORDS"/*.jsonl outside-probe.txt "$BOARD.lock"

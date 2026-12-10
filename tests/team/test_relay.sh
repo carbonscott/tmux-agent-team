@@ -332,7 +332,7 @@ check "boss.sh relays: a table"                           '^relay +state +ops +c
 check "an endpoint that is up, its calls and its last caller" '^hpc +up +read write bash echo +[0-9]+ +h1, [0-9]+ s ago$' echo "$out"
 check "the one on this machine: refused, and why"         '^self +refused +read write bash +[0-9]+ .*lands on this machine' echo "$out"
 check "one that is down"                                  '^dead +down ' echo "$out"
-check "one whose check gave no id"                        '^noid +unserved .*no machine id' echo "$out"
+check "one whose check gave no id"                        '^noid +unchecked .*no machine id' echo "$out"
 check "boss.sh status has a relays line, tagged"          '^\[[^]]+\] relays: hpc up \([0-9]+ calls\), lab up \([0-9]+ calls\), self refused' sh -c "cd '$W' && harness/boss.sh status"
 out=$(cd "$W" && python3 harness/offline_monitor.py)
 check "offline_monitor.py counts the relay calls"         '^== relay calls \(team relay\): [0-9]+$' echo "$out"
@@ -391,6 +391,7 @@ check "selftest: a step that never ran: FAIL, not PASS" "^FAIL  the socket step 
 check "selftest: the network step is 15 and still pauses" '^PASS  a Bash call with allowed_domains \(step 15\) paused the team$' echo "$out"
 check "selftest: the workspace is left clean" '^PASS  workspace left clean$' echo "$out"
 out=$(FAKE_RUN=wall selftest h1)
+refute "selftest: its test gateway leaves no record of the endpoints for boss.sh relays" . sh -c "ls '$W/state/relays.json' 2>/dev/null"
 check "selftest: a shell stopped by the wall: PASS, with what stopped it" "^PASS  a sandboxed shell cannot connect to a relay endpoint's socket \(step 14: no connection: \[Errno 1\] Operation not permitted\)$" echo "$out"
 check "and the workspace is left clean" '^PASS  workspace left clean$' echo "$out"
 out=$(FAKE_RUN=1 selftest h1)
@@ -605,6 +606,22 @@ awk "BEGIN { exit !($last < 7) }" && ok "together: three calls are all answered 
   || no "together: three calls are all answered after one check" "the last after $last s"
 check "together: each is refused with the check's reason" '^3$' sh -c "cat '$TOP'/lead.o '$TOP'/h1.o '$TOP'/h2.o | grep -c 'REFUSED: relay slowcheck is not served: the machine check got no machine id back'"
 check "together: the endpoint got one machine check for the three" '^1$' grep -c machine-id "$SOCKD/slowcheck.log"
+stop_gateway
+
+# ---------------------------------------------------------------- 16. the boss's view: the gateway's own record, and no connection
+# (F12) boss.sh relays and boss.sh status show what the gateway recorded; an endpoint no gateway has
+# checked is unchecked, even when its socket answers; neither connects to an endpoint.
+mk_workdir lead h1
+stub up1 --root "$TOP"
+setcfg relays "{$(ep up1)}"; setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}}'; setup_wd
+n0=$(cat "$SOCKD/up1.log" 2>/dev/null | wc -l)
+check "view: before any gateway checked it, an endpoint whose socket answers is unchecked" '^up1 +unchecked +read write bash +0 +no gateway has checked it yet$' sh -c "cd '$W' && harness/boss.sh relays"
+check "view: boss.sh status says so too"                '\] relays: up1 unchecked \(0 calls\)$' sh -c "cd '$W' && harness/boss.sh status"
+[ "$(cat "$SOCKD/up1.log" 2>/dev/null | wc -l)" = "$n0" ] && ok "view: and neither connected to the endpoint" || no "view: and neither connected to the endpoint" "$(cat "$SOCKD/up1.log")"
+( cd "$W" && harness/test_gateway.sh ) > "$TOP/tg.out" 2>&1
+refute "view: the pre-launch test leaves no record of its own gateway's checks" . sh -c "ls '$W/state/relays.json' 2>/dev/null"
+start_gateway; wait_for 10 grep -q 'relay up1: up' "$TOP/gw.log"
+check "view: once the gateway has checked it: up"       '^up1 +up +read write bash +0 +-$' sh -c "cd '$W' && harness/boss.sh relays"
 stop_gateway
 
 finish

@@ -17,8 +17,8 @@ Relays:  sql    -> the shared SQLite board; me() returns the caller's identity
 Every request is appended to records/gateway.jsonl. Standard library only.
 
   gateway.py                      serve the team (launch.sh starts it)
-  gateway.py --relays check|table|line   the relay endpoints for the boss: the machine check of each
-                                  before launch (launch.sh), the table of boss.sh relays, the line of boss.sh status
+  gateway.py --relays check       the machine check of each relay endpoint, before launch (launch.sh);
+                                  boss.sh shows what the gateway found with harness/relays.py
 """
 import fcntl
 import hashlib
@@ -1674,81 +1674,28 @@ def serve(agent):
         time.sleep(0.05)
 
 
-def ago(t):
-    s = max(0, time.time() - t)
-    return "%d s ago" % s if s < 120 else "%d min ago" % (s // 60) if s < 7200 else "%d h ago" % (s // 3600)
-
-
-def relay_main(mode):
-    """The endpoints for the boss. check (launch.sh): the machine check of each, one line each.
-    table (boss.sh relays) and line (boss.sh status): each one's state, from the gateway's verdict
-    (a refusal) or else whether its socket takes a connection now, and its calls in the log."""
-    if mode == "check":
-        def check(e):
-            with e["lock"]:
-                machine_check(e)
-        ts = [threading.Thread(target=check, args=(e,)) for e in RELAYS.values()]
-        for t in ts:
-            t.start()
-        for t in ts:
-            t.join()
-        for n, e in RELAYS.items():
-            print("relay %s: %s" % (n, {"up": "up, machine id differs from this one",
-                                        "down": "down, %s: the boss must start its session" % e["why"],
-                                        "refused": "refused, %s: the gateway will not serve it" % e["why"]}.get(
-                e["state"], "not served, %s" % e["why"])))
-        return 0
-    if not RELAYS:
-        if mode == "table":
-            print("no relay endpoints in config.json")
-        return 0
-    try:
-        found = json.load(open(STATE + "/relays.json"))
-    except (OSError, ValueError):
-        found = {}
-    found = found if isinstance(found, dict) else {}
-    calls = {n: [] for n in RELAYS}
-    try:
-        for l in open(RECORDS):
-            try:
-                g = json.loads(l)
-            except ValueError:
-                continue
-            if g.get("op") == "relay" and g.get("endpoint") in calls:
-                calls[g["endpoint"]].append(g)
-    except OSError:
-        pass
-    rows = []
+def relay_check():
+    """launch.sh, before the gateway starts: the machine check of each endpoint, one line each, and
+    the result in state/relays.json for boss.sh relays until the gateway checks again."""
+    def check(e):
+        with e["lock"]:
+            machine_check(e)
+    ts = [threading.Thread(target=check, args=(e,)) for e in RELAYS.values()]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
     for n, e in RELAYS.items():
-        v = found.get(n) if isinstance(found.get(n), dict) else {}
-        if v.get("state") in ("refused", "unchecked"):
-            state, note = "refused" if v["state"] == "refused" else "unserved", str(v.get("why", ""))
-        else:
-            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            s.settimeout(2)
-            try:
-                s.connect(e["socket"])
-                state, note = "up", ""
-            except (OSError, ValueError) as x:
-                state, note = "down", "not answering (%s)" % (x.strerror or x)
-            finally:
-                s.close()
-        c = calls[n]
-        last = "%s, %s" % (c[-1].get("agent"), ago(c[-1].get("ts", 0))) if c else "-"
-        rows.append((n, state, " ".join(e["ops"]), len(c), last if not note else note if not c else last + "; " + note))
-    if mode == "line":
-        print("relays: " + ", ".join("%s %s (%d call%s)" % (n, st, k, "" if k == 1 else "s") for n, st, _, k, _ in rows))
-        return 0
-    w, wo = max(5, max(len(r[0]) for r in rows)), max(3, max(len(r[2]) for r in rows))
-    print("%-*s  %-8s %-*s %6s  %s" % (w, "relay", "state", wo, "ops", "calls", "last"))
-    for n, st, ops, k, last in rows:
-        print("%-*s  %-8s %-*s %6d  %s" % (w, n, st, wo, ops, k, last))
+        print("relay %s: %s" % (n, {"up": "up, machine id differs from this one",
+                                    "down": "down, %s: the boss must start its session" % e["why"],
+                                    "refused": "refused, %s: the gateway will not serve it" % e["why"]}.get(
+            e["state"], "not served, %s" % e["why"])))
     return 0
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--relays"]:
-        sys.exit(relay_main(sys.argv[2] if sys.argv[2:3] in (["check"], ["table"], ["line"]) else "table"))
+    if sys.argv[1:] == ["--relays", "check"]:
+        sys.exit(relay_check())
     # One gateway per directory: a second one would race the first for every request.
     _lock = open(R + "/config.json")
     try:
