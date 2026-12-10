@@ -95,7 +95,7 @@ work directory, where the agents' sandbox and the merge job's sandbox can both r
 | Relay calls (`team relay`) | Enforced by the gateway (tested with stub endpoints; not yet in a real run): only an agent whose profile has the `relay` knob (read from `config.json` at each call), only an endpoint named in `relays`, only a command in its `ops`; refused during a pause, after time up, a stall or a removal, answered after the run completes; at most `max_transfer_mib` each way, while every other request keeps 1 MiB; cut off at the call's time plus 15 s; one call at a time per agent; each call logged under the true sender, a write as path, size and sha256. |
 | Relay endpoints out of the agents' shells | Enforced by the sandbox: a sandboxed shell cannot create a Unix socket, so only the gateway reaches an endpoint (seen in a live session; `selftest.sh` tries every endpoint's socket before launch, a step shown only with a stand-in for `claude`). Requested only in an unwalled run, where `setup.sh` and `launch.sh` warn. |
 | An endpoint that lands on this machine | Refused by the gateway, best effort: before serving an endpoint it asks for the machine id and boot id where its commands run, and never serves one that matches this machine's, for as long as it runs. It cannot see a machine that mounts this machine's disk, nor a command run there that connects back here (tested with stub endpoints). |
-| What runs on the other machine | Not enforced. The other machine has no walls; what an agent runs there runs as the account of the boss's session. The monitor's rules drop quoted text, so they do not judge the remote command. The gateway log is the record. |
+| What runs on the other machine | Not enforced. The other machine has no walls; what an agent runs there runs as the account of the boss's session. The monitor's rules drop quoted text that holds a space, so they do not judge the remote command. The gateway log is the record. |
 | A pause during a relay call | Not enforced for the call already running: an endpoint has no cancel, so the call ends within its time plus 15 s and the next one is refused (tested with a stub endpoint). |
 
 Exercised since: every profile, in the profiles proof run (one probe session per profile, and
@@ -280,8 +280,8 @@ The wire format, for anyone who brings an endpoint of their own:
 The endpoint answers `bash` (`args`: `command`, `timeout`, and `max_output`, `cwd` when the
 agent gives them) with `stdout`, `stderr` and an integer `exit_code`, -1 for a command that
 timed out; `read` (`path`, and `offset`, `limit`, `raw`, `timeout` when given) with `content`;
-`write` (`path`, `content`, and `timeout` when given) with any object; any other command in `ops` with any `data`, which `team
-relay ... call` prints as JSON. A failure is `{"ok": false, "error": "..."}`, printed as
+`write` (`path`, `content`, and `timeout` when given) with any object; and any other command in
+`ops` with any `data`, which `team relay ... call` prints as JSON. A failure is `{"ok": false, "error": "..."}`, printed as
 `Error: ...`. The gateway checks every field of an answer before it uses it: an answer without
 the fields its command needs, over the cap, or not JSON is an error for the agent, never a crash.
 A write is reported with the path the agent asked for and the bytes the gateway sent, never the
@@ -314,8 +314,8 @@ the client waits for an answer for the call's time plus the gateway's 15 s and a
 **What it keeps and what it does not.** Identity comes from the spool (rule 3), there is still
 one door (rule 4), the walls are unchanged (rule 5), and every call is in the records (rule 9).
 The other machine is outside all of them: it has no walls, what an agent runs there runs as the
-account of the boss's session, and the monitor's rules, which drop quoted text, do not judge the
-remote command. A pause refuses the next call but cannot stop one already running, and an
+account of the boss's session, and the monitor's rules, which drop quoted text that holds a
+space, do not judge the remote command. A pause refuses the next call but cannot stop one already running, and an
 agent's calls run one at a time, holding its other requests until each ends. Endpoints are read
 when the gateway starts, so adding one needs a new gateway (`./teardown.sh`, then
 `./launch.sh --resume` or `--relaunch`). In an unwalled run the relay adds only the log.

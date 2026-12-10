@@ -270,7 +270,7 @@ run only when the user asks for it and the relay cannot do the work (see "Unwall
 3. **`./setup.sh` refuses**, naming the problem: a `relay` knob while `"relays"` is absent or
    empty; a bad name; an endpoint that is not an object or has a key the table does not list;
    a socket that is missing, not absolute once `~` is expanded, too long or inside the
-   workspaces; an `about` of more than one line; `ops` that are not a list of such names, or
+   workspaces; an `about` of more than one line or 200 characters; `ops` that are not a list of such names, or
    name one twice; `timeout_s` outside 1 to 540; `max_transfer_mib` outside 1 to 256. It does
    not try the sockets. `launch.sh` makes the same checks before it starts anything.
 4. **`harness/selftest.sh <an agent with the knob>`**, in a walled run, adds one step to its

@@ -126,8 +126,8 @@ through the endpoint, the agent's terminal), so a cap stays, and binary files ar
 - A pause cannot stop a call already running. The endpoint has no cancel; the call ends, and the
   next one is refused.
 - The machine check is best effort.
-- The monitor does not judge remote commands: its rules drop quoted text, so they see
-  `team relay hpc bash ""`. The gateway log is the record. Like every record there, a relay
+- The monitor does not judge remote commands: its rules drop quoted text that holds a space,
+  so for `team relay hpc bash 'ssh otherhost tmux ls'` they see `team relay hpc bash ""`. The gateway log is the record. Like every record there, a relay
   call's record keeps the first 1,500 characters of what came back.
 - Out of scope: messages over the size cap, binary files, streaming output, cancelling a call on
   a pause, per-endpoint agent lists, and `get`, `put` and the transfers they would bring.
