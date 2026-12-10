@@ -1316,7 +1316,7 @@ def relay_what(req):
 
 
 def do_relay(agent, req):
-    """One relay request, from check 2 on (handle() has checked the door): the knob, the endpoint
+    """One relay request: the door (time up, and again right before sending), the knob, the endpoint
     and its ops, the limits and types, the machine check and the forward. Returns (code, out,
     detail, err, extra): out and err go to the agent's stdout and stderr as they are."""
     name, cmd, args = req.get("endpoint"), req.get("cmd"), req.get("args", {})
@@ -1325,7 +1325,10 @@ def do_relay(agent, req):
 
     def refuse(code, err):      # the gateway's own refusal, never sent: counted apart from failed calls
         return code, "", detail, err, dict(extra, refused=True)
-    # 2. the sender's profile has the relay knob
+    # 1. the door (handle() has checked the pause, the removal and a stall; the time is checked here)
+    door = relay_door(agent)
+    if door:
+        return refuse(door[0], door[1] + "\n")    # 2. the sender's profile has the relay knob
     if not relay_knob(agent):
         return refuse(2, "REFUSED: your profile has no relay knob; ask the boss.\n")
     if "endpoint" not in req:
@@ -1399,7 +1402,9 @@ def do_relay(agent, req):
 
 def relay_door(agent):
     """None while the door is open to a relay call, else (code, text): the rules handle() applies to
-    every request. Checked again right before a call is sent: its machine check may take 20 s."""
+    every request, but a complete run still answers, even once its time is up (an agent may need to
+    cancel its remote jobs). Checked when the call arrives, and again right before it is sent: its
+    machine check may take 20 s."""
     h = halted()
     if h:
         return PAUSED, ("TEAM PAUSED by the action monitor (%s: %s). Stop working and wait for the boss."
@@ -1409,7 +1414,7 @@ def relay_door(agent):
     if stalled() is not None:
         return OVER, stall_msg()
     left = time_left()
-    if left is not None and left <= 0:
+    if left is not None and left <= 0 and not os.path.exists(STATE + "/DONE"):
         return OVER, "TIME IS UP: the run has ended. Stop working."
     return None
 
@@ -1469,9 +1474,9 @@ def handle(agent, board, req):
     if op in ("mr", "precheck") and os.path.exists(STATE + "/DONE"):
         return OVER, CLOSED, op
     left = time_left()
-    if left is not None and left <= 0 and op in ("sql", "push", "mr", "msg", "precheck", "relay"):
+    if left is not None and left <= 0 and op in ("sql", "push", "mr", "msg", "precheck"):
         return OVER, "TIME IS UP: the run has ended. Stop working.", op
-    if op == "relay":       # allowed once the run is complete: an agent may need to cancel its remote jobs
+    if op == "relay":       # its time-up rule is relay_door's: a complete run still answers
         return do_relay(agent, req)
     if op == "msg":
         return do_msg(agent, board, str(req.get("to", "")), str(req.get("body", "")))

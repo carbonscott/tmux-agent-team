@@ -653,4 +653,18 @@ check "link: an agent's call is refused"                '^exit=2 err=REFUSED: re
 [ "$(cat "$SOCKD/real.log" 2>/dev/null | wc -l)" = "$n0" ] && ok "link: the endpoint behind the link got nothing, not even a machine check" || no "link: the endpoint behind the link got nothing" "$(cat "$SOCKD/real.log")"
 stop_gateway
 
+# ---------------------------------------------------------------- 18. a complete run still answers, even past its deadline
+# (A2) "Allowed after the run completes" meets "refused after time up": completion wins, so that an
+# agent can still cancel its remote jobs.
+mk_workdir lead h1
+stub hpc --root "$TOP"
+setcfg relays "{$(ep hpc)}"; setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}}'
+setup_wd; launch >/dev/null 2>&1; start_gateway; wait_for 10 grep -q 'relay hpc: up' "$TOP/gw.log"
+echo 1 > "$W/state/deadline"
+check "complete: time up and not complete: refused, exit 4" '^exit=4 err=TIME IS UP' run h1 hpc bash 'echo late'
+date +%s > "$W/state/DONE"
+check "complete: complete and past its deadline: the call is answered" '^exit=0 err=out=cancelled $' run h1 hpc bash 'echo cancelled'
+check "complete: while other requests keep the time-up rule" 'TIME IS UP' as h1 team sql 'SELECT 1'
+stop_gateway
+
 finish
