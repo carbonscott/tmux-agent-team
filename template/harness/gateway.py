@@ -139,8 +139,10 @@ def log(agent, op, detail, code, ms, out, err="", extra=None):
     with LOG_LOCK:
         with open(RECORDS, "a") as f:
             f.write(json.dumps(rec) + "\n")
-    print("%s %-4s %-6s code=%s %5dms  %s" % (time.strftime("%H:%M:%S"), agent, visible(op)[:20], code, ms,
-                                               visible(detail[:400].replace("\n", " "))[:110]), flush=True)
+    # the window shows a write's hash short, as records/gateway.jsonl keeps it whole
+    shown = re.sub(r"(sha256:[0-9a-f]{12})[0-9a-f]{52}", "\\1\u2026", detail[:400]) if op == "relay" else detail[:400]
+    print("%s %-4s %-6s code=%-3s %5dms  %s" % (time.strftime("%H:%M:%S"), agent, visible(op)[:20], code, ms,
+                                                 visible(shown.replace("\n", " "))[:110]), flush=True)
 
 
 def git(*args, cwd=None):
@@ -1229,8 +1231,8 @@ def relay_detail(name, cmd, args):
     try:
         if not isinstance(args, dict):
             return "%s %s (args not an object)" % (name, cmd)
-        if cmd == "bash":
-            return "%s bash: %s" % (name, args.get("command"))
+        if cmd == "bash":           # with the folder it runs in: the log is the record of remote commands
+            return "%s bash%s: %s" % (name, " --cwd %s" % args["cwd"] if "cwd" in args else "", args.get("command"))
         if cmd == "read":
             return "%s read %s%s" % (name, args.get("path"), "".join(
                 " --%s %s" % (k, args[k]) for k in ("offset", "limit") if k in args) + (" --raw" if args.get("raw") else ""))

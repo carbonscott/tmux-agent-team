@@ -133,6 +133,8 @@ check "the call's timeout is sent to the endpoint"        '"command": "sleep 5",
 as h1 team relay hpc bash 'echo x' >/dev/null 2>&1
 check "a bash call without --timeout takes 100 s"         '"command": "echo x", "timeout": 100\}' cat "$SOCKD/hpc.log"
 check "--cwd runs the command there"                      "^$REMOTE/sub\$" as h1 team relay hpc bash pwd --cwd sub
+check "and the log keeps the folder with the command (L2)" '"detail": "hpc bash --cwd sub: pwd"' cat "$W/records/gateway.jsonl"
+check "the window too"                                    'h1   relay  code=0 +[0-9]+ms  hpc bash --cwd sub: pwd$' cat "$TOP/gw.log"
 check "--max-output is passed on"                         'output truncated at 10 bytes' as h1 team relay hpc bash 'seq 100' --max-output 10
 printf 'step 100  loss 0.9\nstep 200  loss 0.7\nstep 300  loss 0.5\nstep 400  loss 0.4\nstep 500  loss 0.3\n' > "$REMOTE/out.log"
 [ "$(as h1 team relay hpc read out.log --limit 2)" = "$(printf '     1\tstep 100  loss 0.9\n     2\tstep 200  loss 0.7\n... (3 more lines)')" ] \
@@ -253,6 +255,9 @@ check "a write is logged with its path, size and sha256"  "\"detail\": \"hpc wri
 [ "$(cat "$W/records/gateway.jsonl" "$TOP/gw.log" | grep -c 'MARKER-7f3a')" = 0 ] \
   && ok "never its content: not in the log, not on the gateway's screen" || no "never its content" "$(grep -n MARKER-7f3a "$W/records/gateway.jsonl" "$TOP/gw.log" | head -3)"
 check "the gateway's screen shows one line per call"     'h1   relay  code=0 +[0-9]+ms  hpc write runs/job.sh [0-9]+ B sha256:' cat "$TOP/gw.log"
+check "with the hash cut to 12 hex digits there (L6)"    "hpc write runs/job.sh $n B sha256:${sha:0:12}…\$" cat "$TOP/gw.log"
+check "while the record keeps it whole"                   "sha256:$sha\"" cat "$W/records/gateway.jsonl"
+check "the window's columns hold a three-digit code"      '^1$' sh -c "grep -E ' relay  code=(0  |124)' '$TOP/gw.log' | awk '{ print index(\$0, \"ms  \") }' | sort -u | wc -l"
 check "the log names the endpoint and the command"        '"endpoint": "hpc", "cmd": "write"' cat "$W/records/gateway.jsonl"
 [ "$(cat "$W/records/gateway.jsonl" "$TOP/gw.log" | grep -c "$REMOTE/runs")" = 0 ] \
   && ok "the endpoint's own path for a write is never logged" || no "the endpoint's own path for a write is never logged" "$(grep "$REMOTE/runs" "$W/records/gateway.jsonl" | head -2)"
