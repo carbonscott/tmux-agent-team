@@ -11,10 +11,12 @@ works.
 This record lists the decisions agreed before it was built, each with the option not taken and
 why, then what was settled while building it and the limits that stay. The code is in
 `template/harness/gateway.py` (op `relay`), `template/bin/team`, `template/harness/conf.py`
-(`relays`) and `template/harness/profiles.py` (the knob). Its rules are tested against a stub
-endpoint (`tests/stubs/relay_endpoint.py`) by `tests/team/test_relay.sh`, and the outputs and
-timings quoted here come from runs against the same stub, except the endpoint's own timings in
-decision 4. No team has used it in a real run yet.
+(`relays`) and `template/harness/profiles.py` (the knob), with the boss's view in
+`template/harness/relays.py`. Its rules are tested against a stub endpoint
+(`tests/stubs/relay_endpoint.py`) by `tests/team/test_relay.sh` and `tests/accept/relay.sh`, and
+the outputs and timings quoted here come from runs against the same stub, except the endpoint's
+own timings in decision 4. It ran once in a live rehearsal with a real endpoint, before the
+review fixes listed under "Changed in review".
 
 ## 1. The name: `team relay`, knob `relay`, config `relays`
 
@@ -47,7 +49,7 @@ read from `config.json` at each call: taking it away from an agent stops its cal
 How it is done: the gateway sends the endpoint a `bash` command of its own that prints the
 machine id and the boot id where it runs, and compares them with this machine's. A match is
 refused for as long as that gateway runs; a check that gets no id back leaves the endpoint
-unserved. It is best effort, and says so in `SKILL.md`: it cannot see a machine that mounts this
+`unchecked`, and it is not served. It is best effort, and says so in `SKILL.md`: it cannot see a machine that mounts this
 machine's disk, nor a command run there that connects back here.
 
     relay self: refused, it lands on this machine (the same machine-id and boot-id): the gateway will not serve it
@@ -103,7 +105,7 @@ through the endpoint, the agent's terminal), so a cap stays, and binary files ar
 | A call ends after 100 s unless the agent asks for more with `--timeout`, up to the endpoint's `timeout_s` (540 s at most); the gateway gives up 15 s after that | Claude Code ends a Bash call after 2 minutes unless it is given a longer timeout. Long work goes to the remote scheduler. |
 | Each endpoint lists the commands agents may send in `ops` (default `read`, `write`, `bash`) | Allows an endpoint for reading logs and data only. A name other than these three is sent with `team relay <name> call`, so a newer endpoint needs only a config change. |
 | A write is logged as path, size and sha256, never its content | The log stays small and every write can still be matched to its file. |
-| Refused during a pause, after time up, after a stall and for a removed agent; answered after the run completes | The door's rules for `team sql`. After completion an agent may still need to cancel its remote jobs. |
+| Refused during a pause, after time up, after a stall and for a removed agent; answered after the run completes, even past its deadline | The door's rules for `team sql`. After completion an agent may still need to cancel its remote jobs, so completion wins over the deadline. |
 | The flags and the output of the endpoint's own client, plus `--cwd` and `call` | An agent's habits with that client carry over. |
 | No change to the sandbox, the monitor, the `remote` preset or `shell_net` | The relay adds a path and removes nothing. A task that needs a full remote shell can still use an unwalled run. |
 
@@ -112,22 +114,49 @@ through the endpoint, the agent's terminal), so a cap stays, and binary files ar
 | Point | What the code does |
 |---|---|
 | A socket path starting with `~` | Expanded to the home directory before the path must be absolute (the design's sample used one). It must also fit a Unix socket (107 bytes) and lie outside the agents' workspaces, where an agent could put a link to another socket of this machine. |
-| When the machine check runs | At launch (`launch.sh`), when the gateway starts, before each call while the endpoint is not served, and again when the socket's path names a new file (a restarted session). The boot id is compared too, which also catches a container on this machine's kernel. The gateway sends the check as `bash` whatever `ops` says: `ops` limits the agents, not the gateway. |
+| When the machine check runs | At launch (`launch.sh`), when the gateway starts, before each call while the endpoint is not `up`, and again when the socket at the path is not the one checked (a restarted session). The boot id is compared too, which also catches a container on this machine's kernel. The gateway sends the check as `bash` whatever `ops` says: `ops` limits the agents, not the gateway. |
 | What `setup.sh` refuses in `ops` | A name of the wrong shape (lower-case letters, digits, `_`), an empty list, a name given twice. Any well-shaped name is allowed, since `call` can send it; the design said "an unknown operation". |
 | A write's answer | `Wrote <bytes> bytes to <path>` with the path the agent asked for and the bytes the gateway sent. The endpoint's own answer names an absolute path on the other machine (its account, its home) and counts characters, so it is neither shown nor logged. |
-| Exit statuses | The remote status as it is; -1 (timed out there) is 124, and so is an endpoint that does not answer in time; 69 for an endpoint that is down, because 2 already means refused. |
+| Exit statuses | The remote status as it is; -1 (timed out there) is 124, and so is an endpoint that does not answer in time; 69 for an endpoint that is not answering (down, dropped the call after taking it, or out of step), because 2 already means refused; 1 for an endpoint's error or an answer the gateway cannot use. |
 | How the client knows how long to wait | `bin/team` does not read `config.json`; the harness puts the longest call any endpoint allows in each agent's environment (`TEAM_RELAY_MAX_S`), as it does for `team wait`. |
-| An endpoint whose machine check gets no id | Not served, and checked again before each call. `launch.sh` calls it `not served`, `boss.sh relays` `unserved`, the gateway window `unchecked`. |
+| An endpoint whose machine check gets no id | Not served, and checked again before each call. Its state is `unchecked`, with the reason beside it. |
+
+## Changed in review
+
+A safety review, a live rehearsal and the docs' own list of loose ends led to these changes
+before merge. Each is tested with stub endpoints.
+
+| Change | Why |
+|---|---|
+| Each line to an endpoint carries a new 32-hex id, and only the answer with that id is taken (or the endpoint's own `"?"` failure); another id gets exit 69 "answers out of step" and the endpoint is not served until a check passes again | An endpoint that answers every caller through one shared channel gives "the next line", and a remote command that writes into that channel could hand one agent's answer to another. |
+| `ok` must be `true` or `false` | `0` with a success's output was printed as a success. |
+| The configured socket path must itself be a socket, never a link, and a call goes only to the socket its own machine check saw | Otherwise a call could reach a socket no check had seen. |
+| The door is checked again right before a call is sent; calls waiting on one machine check share its result | A pause that came during a 20 s check still let the call through; the client's wait now covers one check and the call. |
+| An endpoint that drops a call after taking it says the command may have run | "Not answering" alone suggested nothing ran. |
+| Over 1 MiB, a relay request or an endpoint's answer must be mostly text in a few JSON strings before it is parsed; every other request over 1 MiB keeps the old refusal word for word | Many small JSON values cost the parser about 27 times their size in memory. |
+| A request file is read, and every answer written, through the spool's own folders without following a link (for every request, not only relay ones) | A link planted in an agent's answer folder made the gateway write wherever it pointed. |
+| Four states with one name each (`up`, `down`, `refused`, `unchecked`) in every view, and `boss.sh relays` shows the gateway's own record and connects to nothing | One state had three names, and "up" meant only that a socket took a connection, even one never checked. |
+| The `selftest.sh` socket step always writes its result, and no result is a `FAIL` | A session that skipped the step was reported as a pass. |
+| The log line of a `bash` call keeps its `--cwd`; the window shows a short hash, the records the full one | The log is the record of remote commands; a full hash pushed the line past the window's width. |
+| A call the gateway refused is marked `refused` and counted apart from failed calls | A pause refusal was counted as a failure, and a remote `exit 2` as a refusal. |
+| `call` of a command other than `bash`, `read` and `write` sends its arguments exactly as given | `call` is for commands the template does not know; checking their arguments by the names of other commands' arguments was wrong. |
+| A complete run answers relay calls even past its deadline | Two rules met; completion wins, so that agents can cancel remote jobs. |
 
 ## Limits that stay
 
 - The other machine has no walls. What an agent runs there runs as the account of the boss's
   session. The relay protects this machine and the team's rules, not the other side.
-- A pause cannot stop a call already running. The endpoint has no cancel; the call ends, and the
-  next one is refused.
-- The machine check is best effort.
+- Remote output and remote error messages are passed through as the endpoint gives them, so they
+  can name absolute paths and user names of the other machine. The gateway cannot tell what to hide.
+- Each relay record keeps the first 1,500 characters of the remote stdout and stderr, like every
+  other request's record, so remote output and the start of every file an agent reads are in
+  `records/` and in archives. Do not point an endpoint at a place whose contents must not be
+  recorded.
 - The monitor does not judge remote commands: its rules drop quoted text that holds a space,
-  so for `team relay hpc bash 'ssh otherhost tmux ls'` they see `team relay hpc bash ""`. The gateway log is the record. Like every record there, a relay
-  call's record keeps the first 1,500 characters of what came back.
+  and it passed `team relay hpc bash 'cat ~/.ssh/id_rsa'`. The gateway log is the record.
+- A pause cannot stop a call already sent. The endpoint has no cancel; the call ends, and the
+  next one is refused.
+- The machine check is best effort, and `up` in the boss's view means the last check passed, not
+  that the session still answers.
 - Out of scope: messages over the size cap, binary files, streaming output, cancelling a call on
   a pause, per-endpoint agent lists, and `get`, `put` and the transfers they would bring.
