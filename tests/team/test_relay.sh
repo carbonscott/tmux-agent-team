@@ -13,9 +13,13 @@ eval "$(declare -f cleanup | sed '1s/cleanup/lib_cleanup/')"
 cleanup() { local p; for p in "${SPID[@]}"; do kill "$p" 2>/dev/null; done; rm -rf "$SOCKD"; lib_cleanup; }
 trap cleanup EXIT
 # stub <name> [stub options]: start a stub endpoint on $SOCKD/<name>.sock; its requests go to $SOCKD/<name>.log
+# (A1) A killed stub leaves its socket file behind: it is removed first, and the new stub is ready only
+# once a connection to it succeeds, not when a file of that name exists.
 stub() { local n=$1; shift; [ -n "${SPID[$n]:-}" ] && { kill "${SPID[$n]}" 2>/dev/null; wait "${SPID[$n]}" 2>/dev/null; }
+  rm -f "$SOCKD/$n.sock"
   python3 "$STUB" "$SOCKD/$n.sock" --log "$SOCKD/$n.log" "$@" >> "$SOCKD/$n.out" 2>&1 & SPID[$n]=$!
-  wait_for 5 test -S "$SOCKD/$n.sock" || { echo "stub $n did not start:"; cat "$SOCKD/$n.out"; }; }
+  wait_for 10 python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])' "$SOCKD/$n.sock" \
+    || { echo "stub $n did not start:"; cat "$SOCKD/$n.out"; }; }
 unstub() { [ -n "${SPID[$1]:-}" ] && { kill "${SPID[$1]}" 2>/dev/null; wait "${SPID[$1]}" 2>/dev/null; }; SPID[$1]=; rm -f "$SOCKD/$1.sock"; }
 conf_check() { ( cd "$W" && python3 harness/conf.py --check ) 2>&1; }
 hook() { rm -f "$W/state/HALT"; echo "{\"tool_name\":\"Bash\",\"tool_input\":$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$2"),\"cwd\":\"$W/ws/$1\"}" | python3 "$W/harness/hook.py" "$1"; }

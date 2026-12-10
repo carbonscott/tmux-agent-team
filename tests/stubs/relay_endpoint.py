@@ -155,6 +155,8 @@ def serve(conn):
                 shown["args"]["content"] = c[:40] + ("... (%d characters)" % len(c) if len(c) > 40 else "")
             with open(A.log, "a") as f:
                 f.write(json.dumps(shown) + "\n")
+        if not data:            # a connection that sent nothing (a readiness check): logged, never served
+            return
         args = req.get("args") if isinstance(req, dict) else None
         probe = req.get("cmd") == "bash" and isinstance(args, dict) and "machine-id" in str(args.get("command"))
         with LOCK:
