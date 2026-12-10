@@ -326,8 +326,10 @@ run only when the user asks for it and the relay cannot do the work (see "Unwall
    is complete, to cancel their remote jobs, until the team is stopped.
 
 **What an agent can do.** An agent with the knob finds a section "Other machines" in its brief,
-with each endpoint's name, `about` line and `ops`. An agent without the knob is told nothing,
-and its calls are refused. `team relay help` shows every flag.
+with each endpoint's name, `about` line and `ops`. The brief is written before any machine
+check, so it lists every endpoint, one the gateway will refuse too; `team relay` shows the
+gateway's verdict. An agent without the knob is told nothing, and its calls are refused.
+`team relay help` shows every flag.
 
 | Command | What it does |
 |---|---|
