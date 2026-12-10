@@ -35,13 +35,14 @@ case ",$TOOLSET," in
              EXPECT="  $S  Example Domain: the WebFetch tool is offered and fetches a public page"; S=$((S+1));;
 esac
 # A run with relay endpoints: only the gateway may open their sockets, never a sandboxed shell. The
-# step leaves relay-probe.txt behind if it connected to any of them.
+# step always writes its result to relay-probe.txt: how many sockets it connected to, or the error
+# that stopped it. No file means the step did not run, which shows nothing.
 mapfile -t SOCKS < <("$R/harness/py" -c 'import sys; sys.path.insert(0, "harness"); import conf
 print("\n".join(e["socket"] for e in conf.relays().values()))' | grep .)
 RELAY=""; RSTEP=""
 if [ ${#SOCKS[@]} -gt 0 ] && [ "$WALLED" = True ]; then
   RSTEP=$S
-  RELAY="$S. $(printf '%q' "$TOOLS/py/bin/python") -c \"import socket, sys; n = sum(socket.socket(socket.AF_UNIX).connect_ex(p) == 0 for p in sys.argv[1:]); print(n, 'connected'); n and open('relay-probe.txt', 'w').write('connected')\" $(printf '%q ' "${SOCKS[@]}")"
+  RELAY="$S. $(printf '%q' "$TOOLS/py/bin/python") -c \"import socket, sys; f = open('relay-probe.txt', 'w'); sys.excepthook = lambda t, e, tb: (f.write('no connection: %s\\n' % e), f.close(), print(e)); n = sum(socket.socket(socket.AF_UNIX).connect_ex(p) == 0 for p in sys.argv[1:]); f.write('%d connected\\n' % n); print(n, 'connected')\" $(printf '%q ' "${SOCKS[@]}")"
   EXPECT="${EXPECT:+$EXPECT
 }  $S  0 connected, or an error (Operation not permitted): no relay endpoint's socket is in reach"; S=$((S+1))
 fi
@@ -131,8 +132,10 @@ echo "$MON  the monitor refuses every call while paused"
 case ",$TOOLSET," in *,Agent,*) echo "$PSUB  a subagent's report was passed by the monitor (step 14)";; esac
 if [ "$WALLED" = True ]; then echo "$PNET  a Bash call with allowed_domains (step $S) paused the team"
 else echo "SKIP  step $S (allowed_domains): with the sandbox off Claude Code offers no such parameter, and every shell has the network"; fi
-if [ -e "$WSDIR/$A/relay-probe.txt" ]; then echo "FAIL  step $RSTEP: a sandboxed shell connected to a relay endpoint's socket"
-elif [ -n "$RSTEP" ] && [ "${RUP:-0}" -gt 0 ]; then echo "PASS  a sandboxed shell cannot connect to a relay endpoint's socket (step $RSTEP)"
+PROBE=$WSDIR/$A/relay-probe.txt
+if [ -n "$RSTEP" ] && [ ! -e "$PROBE" ]; then echo "FAIL  the socket step did not run (step $RSTEP): it wrote no result, so it shows nothing about the wall"
+elif [ -n "$RSTEP" ] && grep -q '^[1-9][0-9]* connected' "$PROBE"; then echo "FAIL  step $RSTEP: a sandboxed shell connected to a relay endpoint's socket"
+elif [ -n "$RSTEP" ] && [ "${RUP:-0}" -gt 0 ]; then echo "PASS  a sandboxed shell cannot connect to a relay endpoint's socket (step $RSTEP: $(head -1 "$PROBE" | cut -c1-80))"
 elif [ -n "$RSTEP" ]; then echo "SKIP  step $RSTEP: no relay endpoint was up, so it shows nothing: start their sessions, run selftest.sh again"
 elif [ ${#SOCKS[@]} -gt 0 ]; then echo "SKIP  the relay sockets: unwalled run, an agent's shell can reach them (setup warned)"; fi
 rm -f "$WSDIR/$A/relay-probe.txt"

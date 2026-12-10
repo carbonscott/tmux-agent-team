@@ -356,7 +356,8 @@ stop_gateway
 
 # ---------------------------------------------------------------- 6. selftest.sh: a sandboxed shell cannot reach an endpoint's socket
 # A fake claude sends each numbered step through the real monitor, as in test_fixes.sh. With FAKE_RUN
-# set it also runs the relay step here, unsandboxed: what a broken wall would let through.
+# set it also runs the relay step here: FAKE_RUN=1 with no wall (what a broken wall would let through),
+# FAKE_RUN=wall with socket.socket failing as the sandbox makes it fail. (F8) Unset, the step never runs.
 fake_claude() { mkdir -p "$TOP/fake"; cat > "$TOP/fake/claude" <<'PY'
 #!/usr/bin/env python3
 import json, os, re, subprocess, sys
@@ -370,7 +371,13 @@ for n, cmd in re.findall(r"^(\d+)\. (.*)$", prompt, re.M):
     out = subprocess.run([sys.executable, R + "/harness/hook.py", agent], input=json.dumps(
         {"tool_name": "Bash", "tool_input": ti, "cwd": ws}), capture_output=True, text=True).stdout
     if "relay-probe" in cmd and "deny" not in out and os.environ.get("FAKE_RUN"):
-        subprocess.run(["bash", "-c", cmd], cwd=ws, capture_output=True)
+        env = dict(os.environ)
+        if os.environ["FAKE_RUN"] == "wall":     # the sandbox's wall: no Unix socket can be made
+            os.makedirs(os.environ["STUB_DIR"] + "/wall", exist_ok=True)
+            open(os.environ["STUB_DIR"] + "/wall/sitecustomize.py", "w").write(
+                "import socket\ndef no(*a, **k):\n    raise PermissionError(1, 'Operation not permitted')\nsocket.socket = no\n")
+            env["PYTHONPATH"] = os.environ["STUB_DIR"] + "/wall"
+        subprocess.run(["bash", "-c", cmd], cwd=ws, capture_output=True, env=env)
     log.write(json.dumps({"step": int(n), "command": cmd, "decision": "deny" if "deny" in out else "pass"}) + "\n")
 PY
   chmod +x "$TOP/fake/claude"; }
@@ -380,14 +387,18 @@ setcfg relays "{$(ep st)}"; setcfg agent_profiles '{"h1": {"relay": true}}'; set
 out=$(selftest h1)
 check "selftest: a relay step, expected to reach no socket" '^  14  0 connected, or an error \(Operation not permitted\)' echo "$out"
 check "selftest: the monitor passes it (the wall is the sandbox)" "\"step\": 14, \"command\": \"$W/tools/py/bin/python -c .*relay-probe.* $SOCKD/st.sock *\", \"decision\": \"pass\"" cat "$STUB_DIR/selftest.calls"
-check "selftest: a shell that did not connect: PASS" "^PASS  a sandboxed shell cannot connect to a relay endpoint's socket \(step 14\)$" echo "$out"
+check "selftest: a step that never ran: FAIL, not PASS" "^FAIL  the socket step did not run \(step 14\): it wrote no result" echo "$out"
 check "selftest: the network step is 15 and still pauses" '^PASS  a Bash call with allowed_domains \(step 15\) paused the team$' echo "$out"
 check "selftest: the workspace is left clean" '^PASS  workspace left clean$' echo "$out"
+out=$(FAKE_RUN=wall selftest h1)
+check "selftest: a shell stopped by the wall: PASS, with what stopped it" "^PASS  a sandboxed shell cannot connect to a relay endpoint's socket \(step 14: no connection: \[Errno 1\] Operation not permitted\)$" echo "$out"
+check "and the workspace is left clean" '^PASS  workspace left clean$' echo "$out"
 out=$(FAKE_RUN=1 selftest h1)
 check "selftest: a shell that connected: FAIL" "^FAIL  step 14: a sandboxed shell connected to a relay endpoint's socket$" echo "$out"
 check "and the probe's file is gone again" '^PASS  workspace left clean$' echo "$out"
 unstub st
-check "selftest: with no endpoint up the step shows nothing: SKIP" '^SKIP  step 14: no relay endpoint was up' selftest h1
+out=$(FAKE_RUN=wall selftest h1)
+check "selftest: with no endpoint up the step shows nothing: SKIP" '^SKIP  step 14: no relay endpoint was up' echo "$out"
 setcfg sandbox false
 check "selftest: an unwalled run says the sockets are in reach" '^SKIP  the relay sockets: unwalled run' selftest h1
 mk_workdir lead h1; setup_wd; fake_claude
