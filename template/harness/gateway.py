@@ -1203,12 +1203,15 @@ def seconds(v):
 
 
 def relay_args(ep, cmd, args):
-    """((args to send, the call's length in seconds), None), or (None, why not). Names the read,
-    write and bash commands use must have their types; anything else goes on as it is (call)."""
+    """((args to send, the call's length in seconds), None), or (None, why not). The read, write and
+    bash commands, by name or through call, have their arguments' types checked and their timeout
+    capped; any other command's args go on as they are (call)."""
     if not isinstance(args, dict):
         return None, "args must be a JSON object"
+    if cmd not in ("bash", "read", "write"):     # call: sent as it is; only the gateway's own deadline applies
+        return (args, min(seconds(args.get("timeout")) or RELAY_DEFAULT_S, ep["timeout_s"])), None
     a = dict(args)
-    for k in {"bash": ("command",), "read": ("path",), "write": ("path", "content")}.get(cmd, ()):
+    for k in {"bash": ("command",), "read": ("path",), "write": ("path", "content")}[cmd]:
         if not isinstance(a.get(k), str) or (k != "content" and not a[k]):
             return None, "%s needs %s, as text" % (cmd, k)
     for k in ("command", "path", "cwd", "content"):
