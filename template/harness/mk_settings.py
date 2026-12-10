@@ -80,6 +80,7 @@ def private_paths():
 
 
 WALLED = profiles.sandbox_on(cfg)
+RELAYS = conf.relays()
 os.makedirs(R + "/harness/settings", exist_ok=True)
 private = private_paths()
 # the board's own files (and folder), when the board is not inside the state folder (a location that was given)
@@ -112,6 +113,8 @@ for a in cfg["agents"]:
                 "TEAM_WAIT_MAX_S": "%g" % conf.timing("team_wait_max_s"),
                 "TEAM_WAIT_DEFAULT_S": "%g" % conf.timing("team_wait_default_s")},
     }
+    if RELAYS:      # the longest `team relay` call: how long the client waits for its answer
+        s["env"]["TEAM_RELAY_MAX_S"] = "%g" % max(e["timeout_s"] for e in RELAYS.values())
     json.dump(s, open("%s/harness/settings/%s.json" % (R, a), "w"), indent=1)
 if WALLED:
     print("settings written for %s (%d private paths hidden)" % (" ".join(cfg["agents"]), len(private)))
@@ -120,3 +123,6 @@ else:
     print("WARNING: unwalled run: the sandbox is off for every agent (config.json \"sandbox\": false).\n"
           "  The monitor still checks every tool call, but nothing else keeps an agent out of the harness,\n"
           "  the board, main, the other workspaces or the network. See SKILL.md.")
+    if RELAYS:
+        print("WARNING: relay endpoints in an unwalled run: an agent's shell could connect to their sockets\n"
+              "  directly (%s), so `team relay` then adds only the log." % ", ".join(sorted(RELAYS)))

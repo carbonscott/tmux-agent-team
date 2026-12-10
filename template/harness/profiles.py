@@ -4,11 +4,13 @@
   profiles.py --check     exit non-zero if config.json gives a profile that does not resolve (each problem on stderr)
   profiles.py --list      print <agent>=<label> for every agent, on one line
 
-A profile is a set of four knobs (KNOBS):
+A profile is a set of five knobs (KNOBS):
   web        the WebSearch and WebFetch tools
   subagents  the Agent tool (and SubagentHandback from inside a subagent)
   skills     the Skill tool and slash commands (no --disable-slash-commands)
   shell_net  the shell's network commands (NET_CMDS) in the monitor; only with "sandbox": false
+  relay      `team relay`: the gateway forwards the agent's requests to every endpoint in config.json
+             "relays". It grants no tool and is allowed with the sandbox on; no preset has it
 
 config.json gives a profile in "profile" (the team default, sealed if absent), in each value of
 "agent_profiles" (agent -> profile) and in each value of "profiles" (named custom profiles). A value
@@ -30,8 +32,9 @@ import sys
 
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SEALED = ["Bash", "Edit", "Read", "Write", "Glob", "Grep"]
-KNOBS = ("web", "subagents", "skills", "shell_net")
-KNOB_TOOLS = {"web": ["WebSearch", "WebFetch"], "subagents": ["Agent"], "skills": ["Skill"], "shell_net": []}
+KNOBS = ("web", "subagents", "skills", "shell_net", "relay")
+KNOB_TOOLS = {"web": ["WebSearch", "WebFetch"], "subagents": ["Agent"], "skills": ["Skill"], "shell_net": [],
+              "relay": []}
 PRESETS = {
     "sealed": (),
     "research": ("web",),
@@ -150,8 +153,8 @@ def _label(value, knobs):
 
 
 def resolve_value(cfg, value):
-    """Resolve a raw profile value. Returns dict(label, knobs, tools, slash, shell_net); raises ProfileError.
-    shell_net is True only where the knob is on and the sandbox is off."""
+    """Resolve a raw profile value. Returns dict(label, knobs, tools, slash, shell_net, relay); raises
+    ProfileError. shell_net is True only where the knob is on and the sandbox is off; relay wherever it is on."""
     if cfg.get(DUPS):
         raise ProfileError("config.json gives a key twice (%s): json would keep only the last one silently"
                            % ", ".join(json.dumps(k) for k in cfg[DUPS]))
@@ -164,7 +167,7 @@ def resolve_value(cfg, value):
                            "unwalled run gives up in SKILL.md")
     ks = tuple(k for k in KNOBS if k in knobs)
     return dict(label=_label(value, knobs), knobs=ks, tools=tools_for(knobs), slash="skills" in knobs,
-                shell_net="shell_net" in knobs and not sandbox_on(cfg))
+                shell_net="shell_net" in knobs and not sandbox_on(cfg), relay="relay" in knobs)
 
 
 def resolve(cfg, agent):

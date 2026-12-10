@@ -30,7 +30,8 @@ A board or a tools folder whose location was given (not the default) is meant to
 run or to be shared, so teardown.sh never deletes it.
 
 Timings ("timing"), table names ("board": {"tables": ...}) and briefs ("briefs") are read from
-config.json whenever they are needed; see TIMING, TABLES and BRIEFS below for the defaults.
+config.json whenever they are needed; see TIMING, TABLES and BRIEFS below for the defaults. The
+endpoints of `team relay` ("relays", each with the keys in RELAY) are read when the gateway starts.
 """
 import hashlib
 import json
@@ -85,6 +86,7 @@ RUN = {   # the top-level keys of config.json: name -> (default, what it is)
     "effort": ("medium", "the reasoning effort of every agent"),
     **profiles.SETTINGS,   # profile, agent_profiles, profiles: profiles.py owns them
     "sandbox": (True, "run every agent's shell in Claude Code's sandbox; false turns it off for the run"),
+    "relays": ({}, "the endpoints of `team relay`, for agents whose profile has the relay knob: {name: endpoint}"),
     "sql_timeout_s": (5, "seconds one board query may run"),
     "db_cap_bytes": (268435456, "the largest the board file may grow, in bytes"),
     "extra_private_paths": ([], "more paths to hide from the agents"),
@@ -104,6 +106,16 @@ TASK = {  # the keys of config.json "task": name -> (default, what it is)
     "seed_repo": ("", "start main from this repository (a path or URL), history included"),
     "seed_ref": ("HEAD", "the commit of seed_repo to start from"),
 }
+RELAY = {  # the keys of one endpoint in config.json "relays": name -> (default, what it is)
+    "socket": (REQUIRED, "the endpoint's Unix socket: an absolute path (a leading ~ is the home directory)"),
+    "about": ("", "one line the agents' briefs show for it"),
+    "ops": (["read", "write", "bash"], "the commands agents may send it"),
+    "timeout_s": (540, "the longest call an agent may ask for, in seconds (1 to 540); a call takes 100 unless it asks"),
+    "max_transfer_mib": (32, "the largest request and the largest answer, in MiB (1 to 256)"),
+}
+RELAY_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")   # an endpoint's name; always used with fullmatch
+RELAY_OP = re.compile(r"[a-z][a-z0-9_]{0,31}")       # a command's name in "ops"
+SOCKET_MAX = 107    # bytes in a Unix socket's path (sun_path holds 108, with the closing NUL)
 GROUPS = ("paths", "timing", "board", "briefs", "task")   # top-level objects, each listed below
 TABLES = ("announce", "assign", "notes", "subtasks", "landed")     # the lead's five tables
 GATEWAY_TABLES = ("messages", "message_reads")                     # the gateway's own; not configurable
@@ -291,7 +303,84 @@ def problems():
     for k in BRIEFS:
         if not os.path.isfile(brief(k)):
             bad.append("the %s brief %s is not a file" % (k, brief(k)))
+    return bad + relay_problems(c)
+
+
+def endpoint_problems(name, ep):
+    """What is wrong with one endpoint of config.json "relays": one line each."""
+    where = '"relays".%s' % name
+    if not isinstance(name, str) or not RELAY_NAME.fullmatch(name) or name == "help":
+        return ['"relays": %r is not a valid name (lower-case letters, digits, - and _, starting with a letter; '
+                'not "help")' % (name,)]
+    if not isinstance(ep, dict):
+        return ['%s must be an object with at least "socket"' % where]
+    bad = ['%s has no setting %r (the settings: %s)' % (where, k, ", ".join(RELAY)) for k in ep if k not in RELAY]
+    s = ep.get("socket")
+    p = os.path.normpath(os.path.expanduser(s)) if isinstance(s, str) and s and "\0" not in s else None
+    if p is None:
+        bad.append("%s.socket must be the path of the endpoint's Unix socket" % where)
+    elif not os.path.isabs(p):
+        bad.append("%s.socket must be an absolute path (a leading ~ is allowed), not %s" % (where, s))
+    elif len(os.fsencode(p)) > SOCKET_MAX:
+        bad.append("%s.socket is %d bytes long; a Unix socket's path may have at most %d"
+                   % (where, len(os.fsencode(p)), SOCKET_MAX))
+    elif inside(p, paths()["workspaces"]):
+        # the gateway, outside the sandbox, connects to this path: an agent must not be able to put
+        # something else there (a link to another socket of this machine)
+        bad.append("%s.socket %s is inside the agents' workspaces; put it where no agent can write" % (where, p))
+    a = ep.get("about", RELAY["about"][0])
+    if not isinstance(a, str) or len(a) > 200 or not a.isprintable():
+        bad.append("%s.about must be one line of printable text, at most 200 characters" % where)
+    ops = ep.get("ops", RELAY["ops"][0])
+    if not isinstance(ops, list) or not ops or any(not isinstance(o, str) or not RELAY_OP.fullmatch(o) for o in ops):
+        bad.append('%s.ops must be a list of command names (lower-case letters, digits and _), such as '
+                   '["read", "write", "bash"]' % where)
+    elif len(set(ops)) != len(ops):
+        bad.append("%s.ops names a command twice" % where)
+    for k, lo, hi in (("timeout_s", 1, 540), ("max_transfer_mib", 1, 256)):
+        v = ep.get(k, RELAY[k][0])
+        if type(v) not in (int, float) or not lo <= v <= hi:     # NaN fails the comparison too
+            bad.append("%s.%s must be a number from %d to %d, not %s" % (where, k, lo, hi, json.dumps(v)))
     return bad
+
+
+def relay_problems(c):
+    """What is wrong with config.json "relays", and a relay knob with no endpoint to use."""
+    r = c.get("relays")
+    if r is None:
+        r = {}
+    if not isinstance(r, dict):
+        return ['"relays" must be an object: {name: endpoint}']
+    bad = [b for name, ep in r.items() for b in endpoint_problems(name, ep)]
+    if not r:
+        users = []
+        for a in c.get("agents") if isinstance(c.get("agents"), list) else []:
+            try:
+                if profiles.resolve(c, a)["relay"]:
+                    users.append(str(a))
+            except profiles.ProfileError:     # reported by profiles.py --check
+                pass
+        if users:
+            bad.append("%s ha%s the relay knob, but config.json has no \"relays\": name the endpoints there, or take "
+                       "the knob away" % (", ".join(users), "s" if len(users) == 1 else "ve"))
+    return bad
+
+
+def relays(c=None):
+    """{name: endpoint} from config.json "relays", each with its defaults filled in and the socket's
+    leading ~ expanded. An endpoint with a problem is left out, so it is never served."""
+    c = cfg() if c is None else c
+    r = c.get("relays")
+    if not isinstance(r, dict):
+        return {}
+    out = {}
+    for name, ep in r.items():
+        if endpoint_problems(name, ep):
+            continue
+        e = {k: ep.get(k, d) for k, (d, _) in RELAY.items()}
+        e.update(socket=os.path.normpath(os.path.expanduser(ep["socket"])), ops=list(e["ops"]))
+        out[name] = e
+    return out
 
 
 def timing(name):
@@ -415,6 +504,10 @@ def show():
     lines.append("briefs:")
     for k in BRIEFS:
         lines.append("  %-16s %s" % (k, brief(k)))
+    lines.append("relay endpoints:%s" % ("" if relays() else " none"))
+    for n, e in relays().items():
+        lines.append("  %-10s %s   ops %s; timeout_s %g; max_transfer_mib %g" % (
+            n, e["socket"], " ".join(e["ops"]), e["timeout_s"], e["max_transfer_mib"]))
     return "\n".join(lines)
 
 
@@ -444,6 +537,12 @@ def reference():
     out += ["| `board.tables.%s` | `%s` |" % (t, t) for t in TABLES]
     out += ["", "## `briefs`: the brief each agent starts from", "", "| Key | Default |", "|---|---|"]
     out += ["| `briefs.%s` | `%s` |" % (k, v) for k, v in BRIEFS.items()]
+    out += ["", "## `relays.<name>`: one endpoint of `team relay`", "",
+            "An endpoint is a process listening on a Unix socket that takes one JSON line and returns one. Its",
+            "name is lower-case letters, digits, `-` and `_`, starting with a letter. Every agent whose profile has",
+            "the `relay` knob may use every endpoint. The gateway reads them when it starts.", "",
+            "| Key | Default | What it is |", "|---|---|---|"]
+    out += ["| `relays.<name>.%s` | %s | %s |" % (k, _md(d), w) for k, (d, w) in RELAY.items()]
     out += ["", "Profiles (`profile`, `agent_profiles`, `profiles`) are made of knobs: see \"Profiles\" in SKILL.md.", ""]
     return "\n".join(out)
 
