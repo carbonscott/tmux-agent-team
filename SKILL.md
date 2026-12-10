@@ -289,7 +289,8 @@ run only when the user asks for it and the relay cannot do the work (see "Unwall
    | `SKIP  step <N>: no relay endpoint was up, so it shows nothing: start their sessions, run selftest.sh again` | As it says. |
 
 5. **`./launch.sh`** prints one line per endpoint before it starts the team, then starts the team
-   whatever the lines say. An endpoint is served only while it is `up`:
+   whatever the lines say. A call goes only to an endpoint that is `up`; one that is `down` or
+   `unchecked` is checked again when the next call for it comes, and one that is `refused` never is:
 
    | Line | What it means, and what you do |
    |---|---|
@@ -315,8 +316,9 @@ run only when the user asks for it and the relay cannot do the work (see "Unwall
    answered at its path. `refused`: it runs on this machine, and this gateway never serves it.
    `unchecked`: no check has passed, for the reason shown; before launch every endpoint is
    `unchecked` with `no gateway has checked it yet`. `calls` counts every call to the endpoint,
-   refused ones too. A session that dies and leaves its socket file behind stays `up` here until
-   the gateway checks it again, while its calls get exit 69 at once. Agents have no way to tell
+   refused ones too. A session that dies and leaves its socket file behind stays `up` here, while
+   its calls get exit 69 at once; only a new socket at the path, or none, makes the gateway check
+   it again. Agents have no way to tell
    you, so watch for `code=69` in the gateway window as well as for `down` here, and start the
    session again. A restarted session needs no relaunch: the gateway sees a new socket and checks
    the machine again before the next call.
