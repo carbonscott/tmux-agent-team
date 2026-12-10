@@ -558,4 +558,13 @@ check "spool: a FIFO is refused, without waiting on it"   '"code": 2, "out": "ER
 check "spool: and the door still works"                   '^h1$' as h1 team whoami
 stop_gateway
 
+# ---------------------------------------------------------------- 13. ok must be true or false
+# (F7) An answer whose ok is 0, 1 or text is not an answer: it is not printed as a success.
+mk_workdir lead h1
+stub zero --mode okzero
+setcfg relays "{$(ep zero)}"; setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}}'
+setup_wd; start_gateway; wait_for 10 grep -q 'relay zero: up' "$TOP/gw.log"
+check "ok: an answer with ok 0 is an error, exit 1, and nothing of it is printed" '^exit=1 err=Error: relay zero gave an answer without ok true or false\. out=$' run h1 zero bash 'make'
+stop_gateway
+
 finish

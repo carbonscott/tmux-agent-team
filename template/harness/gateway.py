@@ -1092,7 +1092,7 @@ def forward(ep, rid, line, wait, ident=None):
         r = json.loads(data)
     except (ValueError, RecursionError):
         return None, ("bad", "an answer that is not JSON")
-    if not isinstance(r, dict) or r.get("ok") not in (True, False):
+    if not isinstance(r, dict) or type(r.get("ok")) is not bool:     # 0 and 1 are not answers
         return None, ("bad", "an answer without ok true or false")
     # A session answers with the next line of one pipe that every caller shares: a remote command
     # that writes a line there puts every later answer out of step. An answer is this call's only

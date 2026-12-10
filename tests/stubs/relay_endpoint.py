@@ -17,6 +17,7 @@ runs here, in --root.
          wrongid  answer as an endpoint does, but under an id that is not the request's
          lostid   answer the session's own failure: {"id": "?", "ok": false, "error": "Server process is dead"}
          qok      answer {"id": "?", "ok": true, ...}: a success under the session's own id
+         okzero   answer {"ok": 0, "error": ..., "data": {"stdout": "all good\n", ...}}: ok that is not true or false
          amp      answer a bash result padded with [{},{},...] to --size bytes: cheap to send, costly to parse
   --machine       what the machine check (a bash command that names machine-id) gets back:
                   other (the default): the ids of another machine; same: this machine's own (the
@@ -43,7 +44,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("socket")
 ap.add_argument("--root", default=".")
 ap.add_argument("--mode", default="answer", choices=["answer", "sleep", "die", "garbage", "huge", "drip", "error",
-                                                    "wrongid", "lostid", "qok", "amp"])
+                                                    "wrongid", "lostid", "qok", "amp", "okzero"])
 ap.add_argument("--probe-id", default="right", choices=["right", "wrong"])
 ap.add_argument("--probe-delay", type=float, default=0)
 ap.add_argument("--sleep", type=float, default=30)
@@ -112,6 +113,8 @@ def answer(req):
     rid, cmd, args = req.get("id", "?"), req.get("cmd"), req.get("args", {})
     if A.mode == "error":
         return {"id": rid, "ok": False, "error": "boom"}
+    if A.mode == "okzero":
+        return {"id": rid, "ok": 0, "error": "remote failure", "data": {"stdout": "all good\n", "stderr": "", "exit_code": 0}}
     if A.mode == "lostid":
         return {"id": "?", "ok": False, "error": "Server process is dead"}
     rid = {"wrongid": "not-yours", "qok": "?"}.get(A.mode, rid)
