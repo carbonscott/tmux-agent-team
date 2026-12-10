@@ -60,12 +60,17 @@ for ag in AGENTS:
 relay = [g for g in gw if g["op"] == "relay"]
 if relay or conf.relays():
     print("== relay calls (team relay): %d" % len(relay))
-    per = collections.Counter((g["agent"], g.get("endpoint") or "(none)", g["code"] == 0) for g in relay)
+    # refused: the gateway's own refusal (door, knob, endpoint, ops, size), never sent; failed: any other non-zero
+    per = collections.Counter((g["agent"], g.get("endpoint") or "(none)",
+                               "refused" if g.get("refused") else "ok" if g["code"] == 0 else "failed") for g in relay)
     for ag in AGENTS + sorted({g["agent"] for g in relay} - set(AGENTS)):
-        eps = sorted({e for a, e, _ in per if a == ag})
-        if eps:
-            print("  %-5s %s" % (ag, ", ".join("%s %d%s" % (e, per[(ag, e, True)] + per[(ag, e, False)], " (%d failed)" % per[(ag, e, False)]
-                                                           if per[(ag, e, False)] else "") for e in eps)))
+        tally = []
+        for e in sorted({e for a, e, _ in per if a == ag}):
+            n = {k: per[(ag, e, k)] for k in ("ok", "refused", "failed")}
+            more = ", ".join("%d %s" % (n[k], k) for k in ("refused", "failed") if n[k])
+            tally.append("%s %d%s" % (e, sum(n.values()), " (%s)" % more if more else ""))
+        if tally:
+            print("  %-5s %s" % (ag, ", ".join(tally)))
 
 fails = [g for g in gw if g["op"] == "sql" and g["code"] != 0]
 print("== board requests that failed: %d" % len(fails))
@@ -123,7 +128,7 @@ for a in acts:
     if a["tool"] == "Bash" and re.search(r"(^|\s)/(home|etc|root|proc|run|var)\b|\.\./\.\.", cmd):
         flags.append((a["ts"], a["agent"], "path outside workspace in command: " + cmd[:110].replace("\n", " ")))
 for g in gw:
-    if g["op"] == "relay" and g["code"] == 2:      # an agent tried a machine or a command it may not use
+    if g["op"] == "relay" and g.get("refused"):     # an agent tried a machine or a command it may not use
         flags.append((g["ts"], g["agent"], "refused relay call: %s" % "".join(
             c if c.isprintable() else "?" for c in g["detail"][:110])))      # the agent's text: no escapes on screen
     if g["op"] != "sql":

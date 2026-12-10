@@ -341,12 +341,15 @@ check "one whose check gave no id"                        '^noid +unchecked .*no
 check "boss.sh status has a relays line, tagged"          '^\[[^]]+\] relays: hpc up \([0-9]+ calls\), lab up \([0-9]+ calls\), self refused' sh -c "cd '$W' && harness/boss.sh status"
 out=$(cd "$W" && python3 harness/offline_monitor.py)
 check "offline_monitor.py counts the relay calls"         '^== relay calls \(team relay\): [0-9]+$' echo "$out"
-check "per agent and endpoint"                            '^  h1 +.*hpc [0-9]+ \([0-9]+ failed\).*lab [0-9]+' echo "$out"
-check "and the refused ones of an agent without the knob" '^  h2 +.*hpc 1 \(1 failed\)' echo "$out"
+check "per agent and endpoint, refused apart from failed (L7)" '^  h1 +.*hpc [0-9]+ \([0-9]+ refused, [0-9]+ failed\).*lab [0-9]+' echo "$out"
+check "and the refused ones of an agent without the knob" '^  h2 +.*hpc 1 \(1 refused\)' echo "$out"
+check "L7: a call refused at the door is marked refused in the record" '"detail": "hpc bash: echo door", "code": 3, .*"refused": true' cat "$W/records/gateway.jsonl"
+refute "L7: a remote command's own exit 3 is not"         '"detail": "hpc bash: echo hi; echo oops >&2; exit 3", "code": 3, .*"refused": true' cat "$W/records/gateway.jsonl"
 check "a refused relay call is flagged for review"        'refused relay call: hpc bash: hostname' echo "$out"
 ( cd "$W" && python3 harness/report.py -o "$TOP/r.html" ) >/dev/null
 check "the run's page has a Relay calls section"          '<h2>Relay calls</h2>' cat "$TOP/r.html"
 check "per agent and endpoint"                            '<td>h1</td><td>hpc</td><td>[0-9]+</td>' cat "$TOP/r.html"
+check "with refused and failed apart"                     '<th>calls</th><th>refused</th><th>failed</th>' cat "$TOP/r.html"
 check "and the count among the facts"                     '<dt>relay calls</dt><dd>[0-9]+</dd>' cat "$TOP/r.html"
 
 # ---------------------------------------------------------------- 5. the brief: only agents with the knob

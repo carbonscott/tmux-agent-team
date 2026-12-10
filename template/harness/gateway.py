@@ -1311,39 +1311,42 @@ def do_relay(agent, req):
     name, cmd, args = req.get("endpoint"), req.get("cmd"), req.get("args", {})
     status = req.get("status") is True
     ep, shown, detail, extra = relay_what(req)
+
+    def refuse(code, err):      # the gateway's own refusal, never sent: counted apart from failed calls
+        return code, "", detail, err, dict(extra, refused=True)
     # 2. the sender's profile has the relay knob
     if not relay_knob(agent):
-        return 2, "", detail, "REFUSED: your profile has no relay knob; ask the boss.\n", extra
+        return refuse(2, "REFUSED: your profile has no relay knob; ask the boss.\n")
     if "endpoint" not in req:
         return 0, relay_list(), detail, "", extra
     # 3. a known endpoint, not refused by the machine check, and an operation it allows
     if ep is None:
-        return 2, "", detail, "REFUSED: no relay endpoint %s; team relay lists the ones you may use.\n" % shown, extra
+        return refuse(2, "REFUSED: no relay endpoint %s; team relay lists the ones you may use.\n" % shown)
     if ep["state"] == "refused":
-        return 2, "", detail, "REFUSED: relay %s is not served: %s.\n" % (name, ep["why"]), extra
+        return refuse(2, "REFUSED: relay %s is not served: %s.\n" % (name, ep["why"]))
     if not status and cmd not in ep["ops"]:
-        return 2, "", detail, "REFUSED: %s only allows %s.\n" % (name, ", ".join(ep["ops"])), extra
+        return refuse(2, "REFUSED: %s only allows %s.\n" % (name, ", ".join(ep["ops"])))
     # 4. within the endpoint's time cap and size cap, arguments of the right types
     if status:      # the gateway's own command, as the machine check is
         cmd, a, wait = "bash", dict(command="echo ok", timeout=PROBE_S), PROBE_WAIT_S
     else:
         ready, why = relay_args(ep, cmd, args)
         if why:
-            return 2, "", detail, "REFUSED: %s.\n" % why, extra
+            return refuse(2, "REFUSED: %s.\n" % why)
         a, wait = ready[0], ready[1] + RELAY_GRACE_S
     try:
         rid, line = wire(cmd, a)
     except (ValueError, RecursionError):
-        return 2, "", detail, "REFUSED: these args cannot be sent as one JSON line.\n", extra
+        return refuse(2, "REFUSED: these args cannot be sent as one JSON line.\n")
     if len(line) > ep["cap"]:
-        return 2, "", detail, "REFUSED: %s\n" % relay_too_large(ep, len(line)), extra
+        return refuse(2, "REFUSED: %s\n" % relay_too_large(ep, len(line)))
     # 5. the machine check when it is due, then one line out and one line back
     bad, ident = relay_ready(ep)
     if bad:
-        return bad[0], "", detail, bad[1], extra
+        return refuse(*bad) if bad[0] == 2 else (bad[0], "", detail, bad[1], extra)
     door = relay_door(agent)        # 1 again: a pause may have come while the machine check ran
     if door:
-        return door[0], "", detail, door[1] + "\n", extra
+        return refuse(door[0], door[1] + "\n")
     r, fail = forward(ep, rid, line, wait, ident)
     if fail:
         extra["why"] = fail[1]
@@ -1653,7 +1656,8 @@ def serve(agent):
             except OSError:
                 stuck.add(n)
             if req is None:       # answered and logged, never dropped: the client would wait in vain
-                log(agent, op, "request of %d bytes refused: %s" % (size, why.split(":")[0]), 2, 0, why)
+                log(agent, op, "request of %d bytes refused: %s" % (size, why.split(":")[0]), 2, 0, why,
+                    extra=dict(refused=True) if op == "relay" else None)
                 # team relay prints its refusals on stderr: its stdout may be going into a file
                 answer(re.sub(r"[^0-9a-f]", "", n[:-5])[:32] or "x", 2,
                        *(("", "ERROR: %s\n" % why) if op == "relay" else ("ERROR: " + why,)))
@@ -1669,6 +1673,7 @@ def serve(agent):
             if req.get("op") == "relay" and len(res) == 3:      # refused at the door: on stderr too
                 out, err = "", out + "\n"
                 detail, extra = relay_what(req)[2:]
+                extra = dict(extra, refused=True) if code in (2, PAUSED, OVER) else extra
             log(agent, opname(req), detail, code, int((time.time() - t0) * 1000), out, err, extra)
             answer(rid, code, out, err)
         if rd is not None:
