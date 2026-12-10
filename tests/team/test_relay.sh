@@ -589,4 +589,22 @@ check "died: an endpoint that takes the call and closes: exit 69, the command ma
 check "died: one that was never reached keeps the plain message" '^exit=69 err=relay gone is not answering: the boss must start its session\. out=$' run h1 gone bash 'echo x'
 stop_gateway
 
+# ---------------------------------------------------------------- 15. calls that come together wait for one machine check, not one each
+# (F10) The gateway's wait before it sends a call is one machine check (20 s at most), which the
+# client's wait (the call's timeout + 50 s) covers. Here the check takes 4 s and gives no id.
+mk_workdir lead h1 h2
+setcfg relays "{$(ep slowcheck)}"
+setcfg agent_profiles '{"lead": {"base": "sealed", "relay": true}, "h1": {"base": "sealed", "relay": true}, "h2": {"base": "sealed", "relay": true}}'
+setup_wd; start_gateway; wait_for 10 grep -q 'relay slowcheck: down' "$TOP/gw.log"      # no session yet at start
+stub slowcheck --machine none --probe-delay 4
+t0=$EPOCHREALTIME; P=()
+for a in lead h1 h2; do ( cd "$W/ws/$a" && PATH="$W/bin:$PATH" team relay slowcheck bash 'echo x' > "$TOP/$a.o" 2>&1; echo "$? $EPOCHREALTIME" > "$TOP/$a.rc" ) & P+=($!); done
+wait "${P[@]}"
+last=$(cat "$TOP"/{lead,h1,h2}.rc | awk -v t0="$t0" '{ d = $2 - t0; if (d > m) m = d } END { printf "%.1f", m }')
+awk "BEGIN { exit !($last < 7) }" && ok "together: three calls are all answered after one check of 4 s (the last after $last s)" \
+  || no "together: three calls are all answered after one check" "the last after $last s"
+check "together: each is refused with the check's reason" '^3$' sh -c "cat '$TOP'/lead.o '$TOP'/h1.o '$TOP'/h2.o | grep -c 'REFUSED: relay slowcheck is not served: the machine check got no machine id back'"
+check "together: the endpoint got one machine check for the three" '^1$' grep -c machine-id "$SOCKD/slowcheck.log"
+stop_gateway
+
 finish

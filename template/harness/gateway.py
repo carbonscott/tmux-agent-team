@@ -1141,7 +1141,7 @@ def machine_check(ep):
         state, why = "unchecked", "this machine has no id to compare with"
     else:
         state, why = "up", "machine id differs from this one"
-    ep.update(state=state, why=why, ident=before if state == "up" else None, ts=time.time())
+    ep.update(state=state, why=why, ident=before if state == "up" else None, ts=time.time(), checked=time.time())
     save_relays()
     return state
 
@@ -1159,11 +1159,17 @@ def relay_ready(ep):
     the lock: the call is sent only to that socket. Else ((code, err), None). The machine check runs
     when it is due: before the first call, after one that could not be completed, and when the
     socket is not the one checked (its session was restarted). A refusal stays for the life of the
-    gateway."""
-    with ep["lock"]:
+    gateway. A call waits for one machine check at most: one that ended while it waited for the
+    lock stands for it too, so calls that come together do not queue a check each (the client's
+    wait covers one check and the call)."""
+    asked = time.time()
+    if not ep["lock"].acquire(timeout=PROBE_WAIT_S + 5):
+        return (DOWN, "relay %s is not answering: its machine check takes too long.\n" % ep["name"]), None
+    try:
         if ep["state"] == "up" and ep["ident"] is not None and sock_id(ep["socket"]) == ep["ident"]:
             return None, ep["ident"]
-        if ep["state"] != "refused":
+        fresh = ep.get("checked", 0) >= asked and ep["state"] in ("down", "unchecked")
+        if ep["state"] != "refused" and not fresh:
             machine_check(ep)
             print("%s relay %s: %s, %s" % (time.strftime("%H:%M:%S"), ep["name"], ep["state"], ep["why"]), flush=True)
         if ep["state"] == "up":
@@ -1171,6 +1177,8 @@ def relay_ready(ep):
         if ep["state"] == "down":
             return (DOWN, NOT_ANSWERING % ep["name"]), None
         return (2, "REFUSED: relay %s is not served: %s.\n" % (ep["name"], ep["why"])), None
+    finally:
+        ep["lock"].release()
 
 
 def seconds(v):
