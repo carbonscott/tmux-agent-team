@@ -970,6 +970,7 @@ PROBE_S, PROBE_WAIT_S = 5, 20     # the machine check (and status): its command'
 DOWN, CUT = 69, 124       # exit statuses: the endpoint is not answering (2 already means refused); timed out
 ROOM = 64 << 10           # what a request file may hold beyond the line sent on (its id, op, endpoint)
 NOT_ANSWERING = "relay %s is not answering: the boss must start its session.\n"
+OUT_OF_STEP = "its answers are out of step with its requests: the boss must restart its session"
 # The machine check: the ids of the machine the endpoint's commands run on. A session that lands
 # on this machine would be a way out of every sandbox, so it is refused; the boot id also catches
 # a container on this machine's kernel.
@@ -1034,11 +1035,17 @@ def text(s):
     return s.encode("utf-8", "replace").decode("utf-8")
 
 
-def forward(ep, line, wait, ident=None):
+def wire(cmd, args):
+    """(id, line): one request for an endpoint, with a new id that its answer must carry."""
+    rid = uuid.uuid4().hex
+    return rid, (json.dumps(dict(id=rid, cmd=cmd, args=args)) + "\n").encode()
+
+
+def forward(ep, rid, line, wait, ident=None):
     """Send one line to the endpoint and read one line back, all within wait seconds, reading no
     more than the endpoint's cap. ident: the socket the machine check saw; nothing is sent when the
-    path names another one by then. Returns (answer, None) or (None, (kind, why)), kind one of down,
-    slow, big, bad, moved."""
+    path names another one by then. rid: the id the answer must carry. Returns (answer, None) or
+    (None, (kind, why)), kind one of down, slow, big, bad, moved, astray."""
     end = time.monotonic() + wait
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     buf = bytearray()
@@ -1081,6 +1088,11 @@ def forward(ep, line, wait, ident=None):
         return None, ("bad", "an answer that is not JSON")
     if not isinstance(r, dict) or r.get("ok") not in (True, False):
         return None, ("bad", "an answer without ok true or false")
+    # A session answers with the next line of one pipe that every caller shares: a remote command
+    # that writes a line there puts every later answer out of step. An answer is this call's only
+    # when it carries this call's id, or the session's own "?" with ok false (its own failure).
+    if r.get("id") != rid and not (r.get("id") == "?" and r["ok"] is False):
+        return None, ("astray", "an answer to another request")
     return r, None
 
 
@@ -1099,13 +1111,15 @@ def machine_check(ep):
     ep's lock. The gateway sends this command itself, whatever the endpoint's ops: ops restrict the
     agents. A check that cannot be completed leaves the endpoint unserved."""
     before = sock_id(ep["socket"])
-    line = (json.dumps(dict(id=uuid.uuid4().hex[:8], cmd="bash", args=dict(command=PROBE, timeout=PROBE_S))) + "\n")
-    r, fail = forward(ep, line.encode(), PROBE_WAIT_S, before)
+    rid, line = wire("bash", dict(command=PROBE, timeout=PROBE_S))
+    r, fail = forward(ep, rid, line, PROBE_WAIT_S, before)
     d = (r or {}).get("data") if (r or {}).get("ok") is True else None
     got = ids_of(d["stdout"]) if isinstance(d, dict) and isinstance(d.get("stdout"), str) else {}
     same = [k for k in got if HERE.get(k, set()) & got[k]]
     if fail and fail[0] in ("down", "slow", "moved"):
         state, why = "down", "not answering (%s)" % fail[1]
+    elif fail and fail[0] == "astray":
+        state, why = "unchecked", OUT_OF_STEP
     elif fail:
         state, why = "unchecked", "the machine check got %s" % fail[1]
     elif same:
@@ -1119,6 +1133,14 @@ def machine_check(ep):
     ep.update(state=state, why=why, ident=before if state == "up" else None, ts=time.time())
     save_relays()
     return state
+
+
+def unchecked(ep, why):
+    """Serve ep no more until a machine check succeeds again; a refusal stays as it is."""
+    with ep["lock"]:
+        if ep["state"] != "refused":
+            ep.update(state="unchecked", why=why, ident=None, ts=time.time())
+            save_relays()
 
 
 def relay_ready(ep):
@@ -1287,7 +1309,7 @@ def do_relay(agent, req):
             return 2, "", detail, "REFUSED: %s.\n" % why, extra
         a, wait = ready[0], ready[1] + RELAY_GRACE_S
     try:
-        line = (json.dumps(dict(id=uuid.uuid4().hex[:8], cmd=cmd, args=a)) + "\n").encode()
+        rid, line = wire(cmd, a)
     except (ValueError, RecursionError):
         return 2, "", detail, "REFUSED: these args cannot be sent as one JSON line.\n", extra
     if len(line) > ep["cap"]:
@@ -1296,9 +1318,14 @@ def do_relay(agent, req):
     bad = relay_ready(ep)
     if bad:
         return bad[0], "", detail, bad[1], extra
-    r, fail = forward(ep, line, wait, ep["ident"])
+    r, fail = forward(ep, rid, line, wait, ep["ident"])
     if fail:
         extra["why"] = fail[1]
+        if fail[0] == "astray":     # this call's own answer may come to the next caller: stop serving it
+            unchecked(ep, OUT_OF_STEP)
+            return DOWN, "", detail, ("relay %s answers out of step: an answer to another request came back, so "
+                                      "what this call did is not known. The boss must restart its session.\n"
+                                      % name), extra
         if fail[0] == "moved":
             ep["state"] = "unchecked"        # a new session: checked again before the next call
         if fail[0] in ("down", "moved"):

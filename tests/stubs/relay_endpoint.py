@@ -4,7 +4,7 @@ and returns one, as the endpoint of a real run does. It reaches no other machine
 runs here, in --root.
 
   relay_endpoint.py SOCKET [--root DIR] [--mode MODE] [--sleep S] [--size N] [--machine M]
-                    [--log FILE] [--ttl S]
+                    [--probe-id wrong] [--log FILE] [--ttl S]
 
   --mode answer   answer as an endpoint does (the default): read, write and bash in --root, echo
                   (its args back, for call); any other command gets {"ok": false, "error": ...}
@@ -14,11 +14,15 @@ runs here, in --root.
          huge     answer a bash result whose stdout is --size bytes (default 2 MiB)
          drip     send a byte every half second, never a newline, never closing
          error    answer {"ok": false, "error": "boom"}
+         wrongid  answer as an endpoint does, but under an id that is not the request's
+         lostid   answer the session's own failure: {"id": "?", "ok": false, "error": "Server process is dead"}
+         qok      answer {"id": "?", "ok": true, ...}: a success under the session's own id
   --machine       what the machine check (a bash command that names machine-id) gets back:
                   other (the default): the ids of another machine; same: this machine's own (the
                   command runs here); mixed: another machine's, then this one's; none: no id at all.
-                  The machine check is answered at once in
-                  every mode: the modes are for the agents' requests
+                  The machine check is answered at once in every mode: the modes are for the
+                  agents' requests
+  --probe-id wrong  answer the machine check under an id that is not its own
   --log FILE      append each request received, as one JSON line (a write's content cut short)
   --ttl S         exit after S seconds (default 600). It also exits once SOCKET is removed or replaced.
 
@@ -36,7 +40,9 @@ import time
 ap = argparse.ArgumentParser()
 ap.add_argument("socket")
 ap.add_argument("--root", default=".")
-ap.add_argument("--mode", default="answer", choices=["answer", "sleep", "die", "garbage", "huge", "drip", "error"])
+ap.add_argument("--mode", default="answer", choices=["answer", "sleep", "die", "garbage", "huge", "drip", "error",
+                                                    "wrongid", "lostid", "qok"])
+ap.add_argument("--probe-id", default="right", choices=["right", "wrong"])
 ap.add_argument("--sleep", type=float, default=30)
 ap.add_argument("--size", type=int, default=2 << 20)
 ap.add_argument("--machine", default="other", choices=["other", "same", "mixed", "none"])
@@ -103,6 +109,9 @@ def answer(req):
     rid, cmd, args = req.get("id", "?"), req.get("cmd"), req.get("args", {})
     if A.mode == "error":
         return {"id": rid, "ok": False, "error": "boom"}
+    if A.mode == "lostid":
+        return {"id": "?", "ok": False, "error": "Server process is dead"}
+    rid = {"wrongid": "not-yours", "qok": "?"}.get(A.mode, rid)
     if A.mode == "huge":
         return {"id": rid, "ok": True, "data": {"stdout": "x" * A.size, "stderr": "", "exit_code": 0}}
     try:
@@ -144,7 +153,8 @@ def serve(conn):
         probe = req.get("cmd") == "bash" and isinstance(args, dict) and "machine-id" in str(args.get("command"))
         with LOCK:
             if probe:
-                conn.sendall(json.dumps({"id": req.get("id", "?"), "ok": True, "data": bash(args)}).encode() + b"\n")
+                pid = req.get("id", "?") if A.probe_id == "right" else "not-yours"
+                conn.sendall(json.dumps({"id": pid, "ok": True, "data": bash(args)}).encode() + b"\n")
                 return
             if A.mode == "die":
                 return

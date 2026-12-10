@@ -20,6 +20,26 @@ unstub() { [ -n "${SPID[$1]:-}" ] && { kill "${SPID[$1]}" 2>/dev/null; wait "${S
 conf_check() { ( cd "$W" && python3 harness/conf.py --check ) 2>&1; }
 hook() { rm -f "$W/state/HALT"; echo "{\"tool_name\":\"Bash\",\"tool_input\":$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$2"),\"cwd\":\"$W/ws/$1\"}" | python3 "$W/harness/hook.py" "$1"; }
 
+# send <agent> <python expression>: put that request (a dict, or the file's text as a str; ID is its
+# id) in the agent's spool as the client would, and print the gateway's answer file
+send() { local id; id=$(python3 - "$W/ws/$1/.gw/req" "$2" <<'PY'
+import json, os, sys, uuid
+d, expr = sys.argv[1:]
+ID = uuid.uuid4().hex
+body = eval(expr)
+body = (body if isinstance(body, str) else json.dumps(body)).encode()
+open(os.path.join(d, ID + ".tmp"), "wb").write(body)
+os.rename(os.path.join(d, ID + ".tmp"), os.path.join(d, ID + ".json"))
+print(ID)
+PY
+); wait_for 40 test -e "$W/ws/$1/.gw/resp/$id.json" && cat "$W/ws/$1/.gw/resp/$id.json"; rm -f "$W/ws/$1/.gw/resp/$id.json"; }
+field() { python3 -c 'import json,sys; d = json.loads(sys.stdin.read() or "{}"); print(d.get(sys.argv[1], "(none)"), end="")' "$1"; }
+seen() { grep -v machine-id "$SOCKD/$1.log" 2>/dev/null | grep -c "$2"; }   # agents' requests an endpoint got that match
+# run <agent> <team relay args>: one line: exit=N err=<stderr> out=<stdout>, newlines as spaces
+run() { local a=$1; shift; ( cd "$W/ws/$a" && PATH="$W/bin:$PATH" team relay "$@" > "$TOP/run.o" 2> "$TOP/run.e"
+  echo "exit=$? err=$(tr '\n' ' ' < "$TOP/run.e")out=$(tr '\n' ' ' < "$TOP/run.o")" ); }
+ep() { echo "\"$1\": {\"socket\": \"$SOCKD/$1.sock\"${2:+, $2}}"; }
+
 # ---------------------------------------------------------------- 1. setup: the knob and "relays"
 mk_workdir lead h1 h2
 setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}}'
@@ -78,30 +98,11 @@ setcfg sandbox true
 refute "a walled run does not"                            'connect to their sockets' sh -c "cd '$W' && python3 harness/mk_settings.py"
 
 # ---------------------------------------------------------------- 2. a run with endpoints
-# send <agent> <python expression>: put that request (a dict, or the file's text as a str; ID is its
-# id) in the agent's spool as the client would, and print the gateway's answer file
-send() { local id; id=$(python3 - "$W/ws/$1/.gw/req" "$2" <<'PY'
-import json, os, sys, uuid
-d, expr = sys.argv[1:]
-ID = uuid.uuid4().hex
-body = eval(expr)
-body = (body if isinstance(body, str) else json.dumps(body)).encode()
-open(os.path.join(d, ID + ".tmp"), "wb").write(body)
-os.rename(os.path.join(d, ID + ".tmp"), os.path.join(d, ID + ".json"))
-print(ID)
-PY
-); wait_for 40 test -e "$W/ws/$1/.gw/resp/$id.json" && cat "$W/ws/$1/.gw/resp/$id.json"; rm -f "$W/ws/$1/.gw/resp/$id.json"; }
-field() { python3 -c 'import json,sys; d = json.loads(sys.stdin.read() or "{}"); print(d.get(sys.argv[1], "(none)"), end="")' "$1"; }
-seen() { grep -v machine-id "$SOCKD/$1.log" 2>/dev/null | grep -c "$2"; }   # agents' requests an endpoint got that match
-# run <agent> <team relay args>: one line: exit=N err=<stderr> out=<stdout>, newlines as spaces
-run() { local a=$1; shift; ( cd "$W/ws/$a" && PATH="$W/bin:$PATH" team relay "$@" > "$TOP/run.o" 2> "$TOP/run.e"
-  echo "exit=$? err=$(tr '\n' ' ' < "$TOP/run.e")out=$(tr '\n' ' ' < "$TOP/run.o")" ); }
 mk_workdir lead h1 h2
 REMOTE=$TOP/remote; mkdir -p "$REMOTE/sub"
 stub hpc --root "$REMOTE"; stub lab --root "$REMOTE"; stub self --machine same; stub noid --machine none
 stub slow --mode sleep --sleep 60; stub drip --mode drip; stub die --mode die; stub junk --mode garbage
 stub err --mode error; stub small --root "$REMOTE"; stub swap --root "$REMOTE"; stub mixed --machine mixed
-ep() { echo "\"$1\": {\"socket\": \"$SOCKD/$1.sock\"${2:+, $2}}"; }
 setcfg relays "{$(ep hpc '"about": "login node; paths are relative to the project root", "ops": ["read", "write", "bash", "echo"]'),
   $(ep lab '"about": "logs only", "ops": ["read"]'), $(ep self), $(ep noid), $(ep dead), $(ep slow '"timeout_s": 1'),
   $(ep drip '"timeout_s": 1'), $(ep die), $(ep junk), $(ep err), $(ep small '"max_transfer_mib": 1'), $(ep swap), $(ep mixed)}"
@@ -422,6 +423,26 @@ wait_for 10 grep -q 'answer not written' "$TOP/gw.log" && ok "spool: resp made a
 check "nothing lands in the folder it names"              '^$' ls -A "$TOP/outside"
 rm "$G/resp"; mv "$G/resp.real" "$G/resp"
 check "and the door works again once resp is a folder"    '^h1$' as h1 team whoami
+stop_gateway
+
+# ---------------------------------------------------------------- 9. an answer is this call's only when it carries the call's id
+# (F2) A session answers with the next line of one pipe that every caller shares, so a remote command
+# that writes lines there would hand one agent's forged answer to another. The gateway sends a full
+# uuid4 id and takes only an answer with that id, or the session's own "?" with ok false.
+mk_workdir lead h1
+stub wid --mode wrongid; stub lost --mode lostid; stub qok --mode qok; stub pid --probe-id wrong
+setcfg relays "{$(ep wid), $(ep lost), $(ep qok), $(ep pid)}"
+setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}}'
+setup_wd; start_gateway; wait_for 10 grep -q 'relay pid: ' "$TOP/gw.log"
+check "ids: an answer under another id: exit 69, out of step, the boss must restart the session" \
+  '^exit=69 err=relay wid answers out of step: an answer to another request came back, so what this call did is not known\. The boss must restart its session\. out=$' run h1 wid bash 'echo x'
+check "and the endpoint is unchecked until a machine check passes again" '"wid": \{"state": "unchecked", "why": "its answers are out of step' cat "$W/state/relays.json"
+check "the session's own failure (id ?, ok false) is still the call's answer" '^exit=1 err=Error: Server process is dead out=$' run h1 lost bash 'echo x'
+check "a success under the id ? is out of step"         '^exit=69 err=relay qok answers out of step' run h1 qok bash 'echo x'
+check "a machine check answered under another id leaves the endpoint unchecked" 'relay pid: unchecked, its answers are out of step' cat "$TOP/gw.log"
+check "and an agent's call to it is refused"            '^exit=2 err=REFUSED: relay pid is not served: its answers are out of step' run h1 pid bash 'echo x'
+[ "$(seen pid 'echo x')" = 0 ] && ok "and never sent" || no "and never sent"
+check "the id sent is a full uuid4, in hex"             '^\{"id": "[0-9a-f]{32}", "cmd": "bash"' grep -v machine-id "$SOCKD/wid.log"
 stop_gateway
 
 finish
