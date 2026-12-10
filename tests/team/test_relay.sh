@@ -305,6 +305,9 @@ hostile "a call of bash keeps bash's checks"  "dict(id=ID, op='relay', endpoint=
 hostile "args nested too deep to read"        "'{\"id\": \"%s\", \"op\": \"relay\", \"endpoint\": \"hpc\", \"cmd\": \"bash\", \"args\": %s}' % (ID, '[' * 100000 + ']' * 100000)" '"code": 2, .*"ERROR: bad request: not readable JSON'
 hostile "args nested near the limit"          "'{\"id\": \"%s\", \"op\": \"relay\", \"endpoint\": \"hpc\", \"cmd\": \"echo\", \"args\": {\"deep\": %s}}' % (ID, '[' * 960 + ']' * 960)" '"code": [0-9]+'
 hostile "an op nested near the limit"         "'{\"id\": \"%s\", \"op\": %s}' % (ID, '[' * 960 + ']' * 960)" '"code": (2|70)'
+hostile "an op with an escape sequence is answered"   "dict(id=ID, op='\x1b[2J\x1b[31mred')" '"code": 2, "out": "unknown op"'
+check "and the record names it with the escape written out (F13)" '"op": "\\\\x1b\[2J\\\\x1b\[31mred"' cat "$W/records/gateway.jsonl"
+refute "so offline_monitor.py prints no escape character"   $'\x1b' sh -c "cd '$W' && python3 harness/offline_monitor.py"
 hostile "a request that is not an object"     "'[\"relay\", \"hpc\"]'" '"code": 2, "out": "ERROR: bad request: not a JSON object"'
 python3 -c "
 import json, sys; open(sys.argv[1] + '/0badc0de.json', 'w').write(json.dumps(dict(id={'a': 1}, op='relay')))" "$W/ws/h1/.gw/req"

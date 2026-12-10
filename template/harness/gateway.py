@@ -1592,9 +1592,10 @@ def parse_request(data):
 
 
 def opname(req):
-    """The op of a request as the log names it; never fails, whatever the request holds."""
+    """The op of a request as the log names it, escapes written out (offline_monitor.py prints it);
+    never fails, whatever the request holds."""
     op = req.get("op")
-    return op if isinstance(op, str) else type(op).__name__
+    return visible(op)[:40] if isinstance(op, str) else type(op).__name__
 
 
 def rid_of(v):
