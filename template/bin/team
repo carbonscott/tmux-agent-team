@@ -9,6 +9,7 @@ exec "$(dirname "$0")/../tools/py/bin/python" "$0" "$@"
 Requests are dropped in this workspace's spool (.gw/req) and relayed by the
 gateway, which stamps them with this workspace's agent identity.
 """
+import argparse
 import json
 import os
 import sys
@@ -33,9 +34,24 @@ printed on stderr too, so a filter on stdout cannot hide it.
   team msg <agent|all> "<text>"   send a message to one agent, or to all; text - reads stdin
   team inbox [--all]          print your unread messages and mark them read (--all: every
                               message to or from you). `team status` shows how many are unread.
+  team relay                  the other machines you may work on, if your profile has the relay knob
+  team relay <name> bash|read|write|status|call ...   one request to that machine; each is logged
+                              under your name (team relay help shows the flags)
 
 Messages are not private: they are stored on the board (table `messages`), where every
 agent and the boss can read them. Orders, claims and plans still belong in the board's tables.
+"""
+RELAY_USAGE = """usage:
+  team relay                  the machines you may use, and what each allows
+  team relay <name> bash '<command>' [--timeout N] [--max-output N] [--cwd DIR]
+  team relay <name> read <path> [--offset N] [--limit N] [--raw]
+  team relay <name> write <path> [--file F]       the text of F, or of stdin
+  team relay <name> status                        whether its session answers
+  team relay <name> call <command> '<JSON object>'   any command it allows, sent as it is (- : stdin)
+A call ends after 100 s; --timeout N asks for more, up to the machine's limit. Paths are on that
+machine. read numbers its lines (2000 at most) unless --raw. Output is that machine's: stdout,
+then stderr, then [exit code: N]. Exit status: the remote command's own; 124 when it timed out,
+69 when the machine is not answering, 2 refused, 3 the team is paused, 4 the run is over for you.
 """
 
 
@@ -65,8 +81,15 @@ def call(op, timeout, **kw):
                 r = json.load(f)
             os.unlink(resp)
             out, code = r.get("out", ""), r.get("code", 0)
+            if op == "relay":       # exactly as the endpoint's own client prints them: its stdout may be a file
+                sys.stdout.write(out)
+                sys.stdout.flush()
+                sys.stderr.write(r.get("err", ""))
+                return code
             if out:
                 print(out)
+            if r.get("err"):
+                print(r["err"], file=sys.stderr)
             if op in ("status", "wait") and code in (3, 4):
                 ends = ("RUN COMPLETE", "STALLED", "TIME IS UP", "TEAM PAUSED", "You have been removed")
                 why = [l for l in out.splitlines() if l.startswith(ends)] or out.splitlines()[-1:]
@@ -83,6 +106,78 @@ def num_env(name, default):
         return max(1, int(float(os.environ.get(name) or default)))
     except ValueError:
         return default
+
+
+def relay(argv):
+    """team relay: one request to an endpoint, through the gateway. The flags and the output are
+    those of the endpoint's own client, plus --cwd and call."""
+    if not argv:
+        return call("relay", 20)
+    if argv[0] in ("help", "-h", "--help"):
+        print(RELAY_USAGE)
+        return 0
+    if len(argv) < 2:
+        print(RELAY_USAGE, file=sys.stderr)
+        return 2
+    name = argv[0]
+    p = argparse.ArgumentParser(prog="team relay " + name, allow_abbrev=False)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    each = {c: sub.add_parser(c, allow_abbrev=False) for c in ("bash", "read", "write", "status", "call")}
+    each["bash"].add_argument("command")
+    each["bash"].add_argument("--max-output", type=int)
+    each["bash"].add_argument("--cwd")
+    each["read"].add_argument("path")
+    each["read"].add_argument("--offset", type=int)
+    each["read"].add_argument("--limit", type=int)
+    each["read"].add_argument("--raw", action="store_true")
+    each["write"].add_argument("path")
+    each["write"].add_argument("--file")
+    each["call"].add_argument("command")
+    each["call"].add_argument("json")
+    for c in ("bash", "read", "write", "call"):
+        each[c].add_argument("--timeout", type=int)
+    a = p.parse_args(argv[1:])
+    for flag, lo in (("timeout", 1), ("max_output", 1), ("offset", 0), ("limit", 1)):
+        if getattr(a, flag, None) is not None and getattr(a, flag) < lo:
+            p.error("--%s must be %d or more" % (flag.replace("_", "-"), lo))
+    # the longest call is a setting of the run; the harness puts it in the session's environment
+    t = min(num_env("TEAM_RELAY_MAX_S", 540), getattr(a, "timeout", None) or 100)
+    wait = t + 15 + 20 + 15         # the gateway's grace, a machine check first, and some slack
+    if a.cmd == "status":
+        return call("relay", 20 + 20 + 15, endpoint=name, status=True)
+    if a.cmd == "bash":
+        args = dict(command=a.command)
+        args.update({k: v for k, v in (("timeout", a.timeout), ("max_output", a.max_output), ("cwd", a.cwd))
+                     if v is not None})
+    elif a.cmd == "read":
+        args = dict(path=a.path)
+        args.update({k: v for k, v in (("offset", a.offset), ("limit", a.limit), ("timeout", a.timeout)) if v is not None})
+        if a.raw:
+            args["raw"] = True
+    elif a.cmd == "write":
+        try:        # the bytes of the file as they are (newlines too): the relay carries text only
+            content = open(a.file, newline="", encoding="utf-8").read() if a.file else \
+                sys.stdin.buffer.read().decode("utf-8")
+        except UnicodeDecodeError:
+            print("team relay: %s is not UTF-8 text; the relay carries text only" % (a.file or "stdin"), file=sys.stderr)
+            return 2
+        except OSError as e:
+            print("team relay: %s" % e, file=sys.stderr)
+            return 2
+        args = dict(path=a.path, content=content)
+        if a.timeout is not None:
+            args["timeout"] = a.timeout
+    else:
+        try:
+            args = json.loads(sys.stdin.read() if a.json == "-" else a.json)
+        except ValueError as e:
+            p.error("the JSON is not valid: %s" % e)
+        if not isinstance(args, dict):
+            p.error("the JSON must be an object, such as '{\"path\": \"x\"}'")
+        if a.timeout is not None:
+            args["timeout"] = a.timeout
+        return call("relay", wait, endpoint=name, cmd=a.command, args=args)
+    return call("relay", wait, endpoint=name, cmd=a.cmd, args=args)
 
 
 def main(argv):
@@ -130,6 +225,8 @@ def main(argv):
         cap, usual = num_env("TEAM_WAIT_MAX_S", 110), num_env("TEAM_WAIT_DEFAULT_S", 30)
         n = max(1, min(cap, int(float(args[0])) if args else usual))
         return call("wait", n + 30, seconds=n)
+    if cmd == "relay":
+        return relay(args)
     print(USAGE)
     return 2
 

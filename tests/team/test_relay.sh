@@ -77,4 +77,261 @@ check "an unwalled run with relays warns that agents could reach the sockets" 'c
 setcfg sandbox true
 refute "a walled run does not"                            'connect to their sockets' sh -c "cd '$W' && python3 harness/mk_settings.py"
 
+# ---------------------------------------------------------------- 2. a run with endpoints
+# send <agent> <python expression>: put that request (a dict, or the file's text as a str; ID is its
+# id) in the agent's spool as the client would, and print the gateway's answer file
+send() { local id; id=$(python3 - "$W/ws/$1/.gw/req" "$2" <<'PY'
+import json, os, sys, uuid
+d, expr = sys.argv[1:]
+ID = uuid.uuid4().hex
+body = eval(expr)
+body = (body if isinstance(body, str) else json.dumps(body)).encode()
+open(os.path.join(d, ID + ".tmp"), "wb").write(body)
+os.rename(os.path.join(d, ID + ".tmp"), os.path.join(d, ID + ".json"))
+print(ID)
+PY
+); wait_for 40 test -e "$W/ws/$1/.gw/resp/$id.json" && cat "$W/ws/$1/.gw/resp/$id.json"; rm -f "$W/ws/$1/.gw/resp/$id.json"; }
+field() { python3 -c 'import json,sys; d = json.loads(sys.stdin.read() or "{}"); print(d.get(sys.argv[1], "(none)"), end="")' "$1"; }
+seen() { grep -v machine-id "$SOCKD/$1.log" 2>/dev/null | grep -c "$2"; }   # agents' requests an endpoint got that match
+# run <agent> <team relay args>: one line: exit=N err=<stderr> out=<stdout>, newlines as spaces
+run() { local a=$1; shift; ( cd "$W/ws/$a" && PATH="$W/bin:$PATH" team relay "$@" > "$TOP/run.o" 2> "$TOP/run.e"
+  echo "exit=$? err=$(tr '\n' ' ' < "$TOP/run.e")out=$(tr '\n' ' ' < "$TOP/run.o")" ); }
+mk_workdir lead h1 h2
+REMOTE=$TOP/remote; mkdir -p "$REMOTE/sub"
+stub hpc --root "$REMOTE"; stub lab --root "$REMOTE"; stub self --machine same; stub noid --machine none
+stub slow --mode sleep --sleep 60; stub drip --mode drip; stub die --mode die; stub junk --mode garbage
+stub err --mode error; stub small --root "$REMOTE"; stub swap --root "$REMOTE"; stub mixed --machine mixed
+ep() { echo "\"$1\": {\"socket\": \"$SOCKD/$1.sock\"${2:+, $2}}"; }
+setcfg relays "{$(ep hpc '"about": "login node; paths are relative to the project root", "ops": ["read", "write", "bash", "echo"]'),
+  $(ep lab '"about": "logs only", "ops": ["read"]'), $(ep self), $(ep noid), $(ep dead), $(ep slow '"timeout_s": 1'),
+  $(ep drip '"timeout_s": 1'), $(ep die), $(ep junk), $(ep err), $(ep small '"max_transfer_mib": 1'), $(ep swap), $(ep mixed)}"
+setcfg agent_profiles '{"lead": {"base": "sealed", "relay": true}, "h1": {"base": "sealed", "relay": true}}'
+setup_wd || no "setup.sh accepts a run with thirteen endpoints"
+out=$(launch 2>&1)
+check "launch.sh: an endpoint that is up"                 '^relay hpc: up, machine id differs from this one$' echo "$out"
+check "launch.sh: one that is down"                       '^relay dead: down, not answering .*: the boss must start its session$' echo "$out"
+check "launch.sh: one that lands on this machine"         '^relay self: refused, it lands on this machine' echo "$out"
+check "launch.sh: one whose check gives no id"            '^relay noid: not served, the machine check got no machine id back$' echo "$out"
+check "launch.sh: one line per endpoint"                  '^13$' sh -c 'echo "$1" | grep -c "^relay "' sh "$out"
+start_gateway
+wait_for 10 grep -q 'relay swap: up' "$TOP/gw.log"
+
+# 1. stdout, stderr and the remote exit status, as the endpoint's own client prints them
+check "team relay lists the endpoints with what each allows" '^  hpc +login node; paths are relative to the project root +\[read write bash echo\]$' as h1 team relay
+check "and marks the one it will not serve"              '^  self .*not served: it lands on this machine' as h1 team relay
+as h1 team relay hpc bash 'echo hi; echo oops >&2; exit 3' > "$TOP/o" 2> "$TOP/e"; rc=$?
+[ $rc = 3 ] && ok "the remote exit status is the exit status (3)" || no "the remote exit status is the exit status (3)" "$rc"
+[ "$(cat "$TOP/o")" = hi ] && ok "stdout is the remote stdout, alone" || no "stdout is the remote stdout, alone" "$(cat "$TOP/o")"
+[ "$(cat "$TOP/e")" = "$(printf '[stderr]\noops\n[exit code: 3]')" ] && ok "stderr: a [stderr] block, then [exit code: N]" || no "stderr: a [stderr] block, then [exit code: N]" "$(cat "$TOP/e")"
+as h1 team relay hpc bash 'echo fine' > "$TOP/o" 2> "$TOP/e"; rc=$?
+[ $rc = 0 ] && [ "$(cat "$TOP/o")" = fine ] && [ ! -s "$TOP/e" ] && ok "a command that succeeds: its stdout, nothing on stderr, exit 0" || no "a command that succeeds: its stdout, nothing on stderr, exit 0" "$rc $(cat "$TOP/o" "$TOP/e")"
+as h1 team relay hpc bash 'sleep 5' --timeout 1 > "$TOP/o" 2> "$TOP/e"; rc=$?
+[ $rc = 124 ] && ok "a remote timeout (exit_code -1) is exit 124" || no "a remote timeout (exit_code -1) is exit 124" "$rc"
+check "with the endpoint's own words and [exit code: -1]" 'command timed out after 1s(.|\n)*\[exit code: -1\]' cat "$TOP/e"
+check "the call's timeout is sent to the endpoint"        '"command": "sleep 5", "timeout": 1\}' cat "$SOCKD/hpc.log"
+as h1 team relay hpc bash 'echo x' >/dev/null 2>&1
+check "a bash call without --timeout takes 100 s"         '"command": "echo x", "timeout": 100\}' cat "$SOCKD/hpc.log"
+check "--cwd runs the command there"                      "^$REMOTE/sub\$" as h1 team relay hpc bash pwd --cwd sub
+check "--max-output is passed on"                         'output truncated at 10 bytes' as h1 team relay hpc bash 'seq 100' --max-output 10
+printf 'step 100  loss 0.9\nstep 200  loss 0.7\nstep 300  loss 0.5\nstep 400  loss 0.4\nstep 500  loss 0.3\n' > "$REMOTE/out.log"
+[ "$(as h1 team relay hpc read out.log --limit 2)" = "$(printf '     1\tstep 100  loss 0.9\n     2\tstep 200  loss 0.7\n... (3 more lines)')" ] \
+  && ok "read numbers its lines, as the endpoint's client does" || no "read numbers its lines, as the endpoint's client does" "$(as h1 team relay hpc read out.log --limit 2)"
+check "read --offset"                                     '^     4	step 400  loss 0.4$' as h1 team relay hpc read out.log --offset 3 --limit 1
+as h1 team relay hpc read out.log --raw > "$TOP/raw"
+cmp -s "$TOP/raw" "$REMOTE/out.log" && ok "read --raw gives the file's bytes, redirected into the workspace" || no "read --raw gives the file's bytes" "$(head -3 "$TOP/raw")"
+as h1 team relay hpc read missing.txt > "$TOP/o" 2> "$TOP/e"; rc=$?
+[ $rc = 1 ] && grep -q '^Error: missing.txt is not a file or does not exist$' "$TOP/e" && [ ! -s "$TOP/o" ] && ok "the endpoint's error is Error: ..., on stderr, exit 1" || no "the endpoint's error is Error: ..., on stderr, exit 1" "$rc $(cat "$TOP/o" "$TOP/e")"
+python3 -c "import sys; sys.stdout.write('#!/bin/sh\r\n# MARKER-7f3a written once\r\necho été\n' + 'x' * 380 + '\n')" > "$W/ws/h1/job.sh"
+n=$(wc -c < "$W/ws/h1/job.sh"); sha=$(sha256sum "$W/ws/h1/job.sh" | cut -c1-64)
+chars=$(python3 -c "import sys; print(len(open(sys.argv[1], newline='').read()))" "$W/ws/h1/job.sh")
+[ "$chars" != "$n" ] && ok "the file's characters ($chars) are not its bytes ($n): it has accents" || no "the test file has accents"
+check "write --file: Wrote <bytes sent> bytes to <the path asked for>" "^Wrote $n bytes to runs/job.sh\$" as h1 team relay hpc write runs/job.sh --file job.sh
+check "although the endpoint itself answers an absolute path and a count of characters" "\"bytes_written\": 3, \"path\": \"$REMOTE/runs/direct.txt\"" python3 -c "
+import json, socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+s.sendall(json.dumps(dict(id='t', cmd='write', args=dict(path='runs/direct.txt', content='\u00e9t\u00e9'))).encode() + b'\\n')
+print(s.makefile().readline())" "$SOCKD/hpc.sock"
+cmp -s "$W/ws/h1/job.sh" "$REMOTE/runs/job.sh" && ok "the remote file is the same bytes, line ends and accents included" || no "the remote file is the same bytes"
+check "write from stdin"                                  "^Wrote 6 bytes to runs/in.txt\$" sh -c "printf 'hello\n' | (cd '$W/ws/h1' && PATH='$W/bin:$PATH' team relay hpc write runs/in.txt)"
+head -c 300 /dev/urandom > "$W/ws/h1/bin.dat"
+as h1 team relay hpc write runs/bin.dat --file bin.dat > "$TOP/o" 2>&1; rc=$?
+[ $rc = 2 ] && grep -q 'not UTF-8 text' "$TOP/o" && [ ! -e "$REMOTE/runs/bin.dat" ] && ok "a binary file is refused before it is sent (text only)" || no "a binary file is refused before it is sent" "$rc $(cat "$TOP/o")"
+check "status asks with echo ok"                          '^relay hpc: session is active\.$' as h1 team relay hpc status
+check "status sends the gateway's own echo ok"            '"command": "echo ok", "timeout": 5\}' cat "$SOCKD/hpc.log"
+check "call sends any command the endpoint allows, as it is" '^\{"echo": \{"x": \[1, "two"\], "timeout": 3\}\}$' as h1 team relay hpc call echo '{"x": [1, "two"]}' --timeout 3
+check "call reads the JSON from stdin with -"             '^\{"echo": \{"y": 2\}\}$' sh -c "echo '{\"y\": 2}' | (cd '$W/ws/h1' && PATH='$W/bin:$PATH' team relay hpc call echo -)"
+for bad in "hpc" "hpc bash" "hpc bash ls --timeout 0" "hpc read" "hpc frob x" "hpc call echo [1]" "hpc call echo {x" "hpc read x --limit 0"; do
+  as h1 team relay $bad >/dev/null 2>&1; [ $? = 2 ] && ok "a usage error is exit 2: team relay $bad" || no "a usage error is exit 2: team relay $bad"
+done
+check "team relay help shows the flags"                   '--max-output N.*--cwd DIR' as h1 team relay help
+check "team help lists team relay"                        'team relay <name>' as h1 team help
+
+# 2. an agent without the knob is refused, and the refusal is logged
+as h2 team relay hpc bash 'hostname' > "$TOP/o" 2> "$TOP/e"; rc=$?
+[ $rc = 2 ] && [ ! -s "$TOP/o" ] && [ "$(cat "$TOP/e")" = "REFUSED: your profile has no relay knob; ask the boss." ] && ok "no knob: REFUSED, on stderr, exit 2" || no "no knob: REFUSED, on stderr, exit 2" "$rc $(cat "$TOP/o" "$TOP/e")"
+check "the refusal is logged under the sender"            '"agent": "h2", "op": "relay", "detail": "hpc bash: hostname", "code": 2' cat "$W/records/gateway.jsonl"
+check "no knob: the list is refused too"                  'REFUSED: your profile has no relay knob' as h2 team relay
+[ "$(seen hpc hostname)" = 0 ] && ok "the endpoint never saw it" || no "the endpoint never saw it"
+
+# 3. an unknown endpoint, and an operation the endpoint does not allow
+check "an unknown endpoint is refused"                    "^REFUSED: no relay endpoint 'nope'; team relay lists the ones you may use\.$" as h1 team relay nope bash ls
+as h1 team relay lab bash ls > "$TOP/o" 2> "$TOP/e"; rc=$?
+[ $rc = 2 ] && [ "$(cat "$TOP/e")" = "REFUSED: lab only allows read." ] && ok "an op the endpoint does not list: REFUSED: lab only allows read." || no "REFUSED: lab only allows read." "$rc $(cat "$TOP/e")"
+check "what it lists goes through"                        'step 500' as h1 team relay lab read out.log
+check "call is held to ops too"                           'REFUSED: lab only allows read\.' as h1 team relay lab call echo '{}'
+[ "$(seen lab '"cmd": "bash"')" = 0 ] && ok "lab never got a bash command but its machine checks" || no "lab never got a bash command" "$(cat "$SOCKD/lab.log")"
+
+# 4. the door: a pause, time up, a stall, a removal refuse; a completed run still answers
+before=$(seen hpc door)
+echo '{"ts": 0, "agent": "h2", "reason": "test"}' > "$W/state/HALT"
+as h1 team relay hpc bash 'echo door' > "$TOP/o" 2> "$TOP/e"; rc=$?
+[ $rc = 3 ] && [ ! -s "$TOP/o" ] && grep -q '^TEAM PAUSED by the action monitor (h2: test)' "$TOP/e" && ok "a pause: TEAM PAUSED, on stderr, exit 3" || no "a pause: TEAM PAUSED, exit 3" "$rc $(cat "$TOP/o" "$TOP/e")"
+rm -f "$W/state/HALT"
+check "the paused call is logged under the sender, code 3" '"agent": "h1", "op": "relay", "detail": "hpc bash: echo door", "code": 3, .*"err": "TEAM PAUSED.*"endpoint": "hpc", "cmd": "bash"' cat "$W/records/gateway.jsonl"
+cp "$W/state/deadline" "$TOP/deadline"; echo 1 > "$W/state/deadline"
+check "time up: TIME IS UP, on stderr, exit 4"            '^exit=4 err=TIME IS UP: the run has ended\. Stop working\. out=$' run h1 hpc bash 'echo door'
+cp "$TOP/deadline" "$W/state/deadline"
+echo '{"ts": 0, "stall_min": 5}' > "$W/state/STALLED"
+check "a stall: STALLED, exit 4"                          '^exit=4 err=STALLED: ' run h1 hpc bash 'echo door'
+rm -f "$W/state/STALLED"
+touch "$W/state/removed/lead"
+check "a removed agent: exit 4"                           '^exit=4 err=You have been removed from the team' run lead hpc bash 'echo door'
+rm -f "$W/state/removed/lead"
+[ "$(seen hpc door)" = "$before" ] && ok "none of them reached the endpoint" || no "none of them reached the endpoint"
+date +%s > "$W/state/DONE"
+check "a completed run still answers (remote jobs may need cancelling)" '^done-ok$' as h1 team relay hpc bash 'echo done-ok'
+rm -f "$W/state/DONE"
+
+# 5. an endpoint that is down answers 69 at once; 7. one on this machine is refused from the start
+t0=$(date +%s); as h1 team relay dead bash 'echo x' > "$TOP/o" 2> "$TOP/e"; rc=$?; t1=$(date +%s)
+[ $rc = 69 ] && [ "$(cat "$TOP/e")" = "relay dead is not answering: the boss must start its session." ] && ok "down: exit 69 with the boss's next step" || no "down: exit 69" "$rc $(cat "$TOP/e")"
+[ $((t1 - t0)) -le 5 ] && ok "and at once ($((t1 - t0)) s)" || no "and at once" "$((t1 - t0)) s"
+check "an endpoint that takes the line and closes is down too" '^exit=69 err=relay die is not answering' run h1 die bash 'echo x'
+check "the gateway refused the endpoint on this machine at start" 'relay self: refused, it lands on this machine' cat "$TOP/gw.log"
+check "a call to it: REFUSED, exit 2"                     '^exit=2 err=REFUSED: relay self is not served: it lands on this machine' run h1 self bash 'echo x'
+check "one that gives another machine's ids and then this one's is refused" '^REFUSED: relay mixed is not served: it lands on this machine' as h1 team relay mixed bash 'echo x'
+check "an endpoint whose check gives no id is not served" '^REFUSED: relay noid is not served: the machine check got no machine id back\.' as h1 team relay noid bash 'echo x'
+stub self --machine other
+check "a refusal holds for the life of the gateway, even when the session changes" '^REFUSED: relay self is not served' as h1 team relay self bash 'echo x'
+[ "$(seen self 'echo x')" = 0 ] && ok "the endpoint on this machine never got an agent's command" || no "the endpoint on this machine never got an agent's command" "$(cat "$SOCKD/self.log")"
+check "swap is served"                                    '^one$' as h1 team relay swap bash 'echo one'
+stub swap --machine same --root "$REMOTE"
+check "a session restarted on this machine is checked again and refused" '^REFUSED: relay swap is not served: it lands on this machine' as h1 team relay swap bash 'echo two'
+[ "$(seen swap 'echo two')" = 0 ] && ok "and the restarted session never got the command" || no "and the restarted session never got the command"
+stub swap --root "$REMOTE"
+check "refused for the life of the gateway after that"    '^REFUSED: relay swap is not served' as h1 team relay swap bash 'echo three'
+
+# 6. a slow endpoint is cut off at the timeout plus 15 s, an answer that trickles in too (two agents at once)
+t0=$(date +%s)
+( cd "$W/ws/h1" && PATH="$W/bin:$PATH" team relay slow bash 'echo x' > "$TOP/slow.o" 2> "$TOP/slow.e"; echo $? > "$TOP/slow.rc" ) & p1=$!
+( cd "$W/ws/lead" && PATH="$W/bin:$PATH" team relay drip bash 'echo x' > "$TOP/drip.o" 2> "$TOP/drip.e"; echo $? > "$TOP/drip.rc" ) & p2=$!
+wait $p1 $p2; t1=$(date +%s)
+[ "$(cat "$TOP/slow.rc")" = 124 ] && grep -q '^relay slow did not answer within 16 s, so the call was cut off' "$TOP/slow.e" && ok "slow: cut off at 1 + 15 s, exit 124" || no "slow: cut off at 1 + 15 s, exit 124" "$(cat "$TOP/slow.rc" "$TOP/slow.e")"
+[ "$(cat "$TOP/drip.rc")" = 124 ] && ok "an answer that trickles in without end is cut off the same way" || no "an answer that trickles in is cut off" "$(cat "$TOP/drip.rc" "$TOP/drip.e")"
+[ $((t1 - t0)) -ge 15 ] && [ $((t1 - t0)) -le 25 ] && ok "after 15 to 25 s ($((t1 - t0)) s), both at once" || no "after 15 to 25 s" "$((t1 - t0)) s"
+check "a timeout above the endpoint's cap is cut to it"   '"timeout": 1\}' sh -c "cd '$W/ws/h1' && PATH='$W/bin:$PATH' timeout 30 team relay slow bash 'echo capped' --timeout 500 >/dev/null 2>&1; grep capped '$SOCKD/slow.log'"
+
+# hostile answers: not JSON, an error, larger than the cap
+check "an answer that is not JSON: Error, exit 1"         '^exit=1 err=Error: relay junk gave an answer that is not JSON\. out=$' run h1 junk bash 'echo x'
+check "an endpoint's own error: Error: boom, exit 1"      '^exit=1 err=Error: boom out=$' run h1 err bash 'echo x'
+
+# 8. the size cap, both ways; 9. a write is logged as path, size and hash, never content
+python3 -c "print('y' * (3 << 20))" > "$W/ws/h1/big.txt"
+check "a write over 1 MiB within the endpoint's cap goes through" "^Wrote 3145729 bytes to big.txt\$" as h1 team relay hpc write big.txt --file big.txt
+cmp -s "$W/ws/h1/big.txt" "$REMOTE/big.txt" && ok "all of it" || no "all of it"
+python3 -c "print('z' * 1500000)" > "$W/ws/h1/mid.txt"
+as h1 team relay small write mid.txt --file mid.txt > "$TOP/o" 2> "$TOP/e"; rc=$?
+[ $rc = 2 ] && grep -q 'request too large for relay small: [0-9]* bytes, at most 1 MiB each way (max_transfer_mib)' "$TOP/e" && ok "a write over the endpoint's cap: refused, saying which cap" || no "a write over the endpoint's cap is refused" "$rc $(cat "$TOP/e")"
+[ "$(seen small '"cmd": "write"')" = 0 ] && ok "and nothing was sent" || no "and nothing was sent"
+python3 -c "print('w' * 1060000)" > "$W/ws/h1/edge.txt"     # over 1 MiB as a line, within the cap plus the envelope's room as a file
+check "just over the cap, by the line sent: refused too" '^REFUSED: request too large for relay small: [0-9]+ bytes, at most 1 MiB' as h1 team relay small write edge.txt --file edge.txt
+check "an answer over the cap: Error, ask for less"       '^Error: the answer from relay small is larger than its cap of 1 MiB' as h1 team relay small read big.txt --raw
+python3 -c "print('v' * (33 << 20))" > "$W/ws/h1/huge.txt"
+check "a request over every cap is refused unread, naming the cap" 'request too large for relay hpc: [0-9]+ bytes, at most 32 MiB' as h1 team relay hpc write huge.txt --file huge.txt
+rm -f "$W/ws/h1/huge.txt" "$W/ws/h1/big.txt" "$W/ws/h1/mid.txt" "$W/ws/h1/edge.txt"
+check "a write is logged with its path, size and sha256"  "\"detail\": \"hpc write runs/job.sh $n B sha256:$sha\"" cat "$W/records/gateway.jsonl"
+[ "$(cat "$W/records/gateway.jsonl" "$TOP/gw.log" | grep -c 'MARKER-7f3a')" = 0 ] \
+  && ok "never its content: not in the log, not on the gateway's screen" || no "never its content" "$(grep -n MARKER-7f3a "$W/records/gateway.jsonl" "$TOP/gw.log" | head -3)"
+check "the gateway's screen shows one line per call"     'h1   relay  code=0 +[0-9]+ms  hpc write runs/job.sh [0-9]+ B sha256:' cat "$TOP/gw.log"
+check "the log names the endpoint and the command"        '"endpoint": "hpc", "cmd": "write"' cat "$W/records/gateway.jsonl"
+[ "$(cat "$W/records/gateway.jsonl" "$TOP/gw.log" | grep -c "$REMOTE/runs")" = 0 ] \
+  && ok "the endpoint's own path for a write is never logged" || no "the endpoint's own path for a write is never logged" "$(grep "$REMOTE/runs" "$W/records/gateway.jsonl" | head -2)"
+
+# ---------------------------------------------------------------- 3. hostile requests, written into the spool by hand
+# Each is answered (and logged); none takes the agent's door down, none reaches an endpoint as it is.
+hostile() { local a; a=$(send h1 "$2"); grep -qE -- "$3" <<<"$a" && ok "hostile: $1" || no "hostile: $1" "${a:0:300}"; }
+q() { echo "dict(id=ID, op='relay', endpoint='hpc', cmd='bash', args=dict(command='echo hi'$1))"; }
+hostile "an endpoint that is a number"        "dict(id=ID, op='relay', endpoint=7, cmd='bash', args={})"            '"code": 2, .*REFUSED: no relay endpoint int;'
+hostile "an endpoint that is a list"          "dict(id=ID, op='relay', endpoint=['hpc'], cmd='bash', args={})"      'REFUSED: no relay endpoint list;'
+hostile "an endpoint that is null"            "dict(id=ID, op='relay', endpoint=None, cmd='bash', args={})"         'REFUSED: no relay endpoint NoneType;'
+hostile "an endpoint of 100000 characters"    "dict(id=ID, op='relay', endpoint='x' * 100000, cmd='bash', args={})" "REFUSED: no relay endpoint 'x{64}';"
+hostile "a cmd that is a number"              "dict(id=ID, op='relay', endpoint='hpc', cmd=7, args={})"             'REFUSED: hpc only allows read, write, bash, echo\.'
+hostile "a cmd that is a list"                "dict(id=ID, op='relay', endpoint='hpc', cmd=['bash'], args={})"      'REFUSED: hpc only allows'
+hostile "no cmd at all"                       "dict(id=ID, op='relay', endpoint='hpc', args=dict(command='x'))"     'REFUSED: hpc only allows'
+hostile "a cmd not in ops"                    "dict(id=ID, op='relay', endpoint='hpc', cmd='rm', args={})"          'REFUSED: hpc only allows'
+hostile "a cmd with a trailing space"         "dict(id=ID, op='relay', endpoint='hpc', cmd='bash ', args={})"       'REFUSED: hpc only allows'
+hostile "status that is not true"             "dict(id=ID, op='relay', endpoint='hpc', status='yes')"              'REFUSED: hpc only allows'
+hostile "args that are a string"              "dict(id=ID, op='relay', endpoint='hpc', cmd='bash', args='echo hi')" 'REFUSED: args must be a JSON object\.'
+hostile "args that are a list"                "dict(id=ID, op='relay', endpoint='hpc', cmd='bash', args=['echo'])"  'REFUSED: args must be a JSON object\.'
+hostile "args that are null"                  "dict(id=ID, op='relay', endpoint='hpc', cmd='bash', args=None)"      'REFUSED: args must be a JSON object\.'
+hostile "a command that is a number"          "dict(id=ID, op='relay', endpoint='hpc', cmd='bash', args=dict(command=7))"     'REFUSED: bash needs command, as text\.'
+hostile "a command that is a list"            "dict(id=ID, op='relay', endpoint='hpc', cmd='bash', args=dict(command=['ls']))" 'REFUSED: bash needs command, as text\.'
+hostile "an empty command"                    "dict(id=ID, op='relay', endpoint='hpc', cmd='bash', args=dict(command=''))"    'REFUSED: bash needs command, as text\.'
+for t in -1 0 -0.0 "'100'" True "float('nan')" "float('inf')" "-float('inf')" "10**400" "[]" "None"; do
+  hostile "a timeout of $t"                   "$(q ", timeout=$t")"                                                 'REFUSED: timeout must be a number of seconds above 0\.'
+done
+hostile "a timeout of 1e9 is cut to the endpoint's 540" "$(q ", timeout=1e9")" '"code": 0, "out": "hi\\n"'
+check "and 540 is what the endpoint got"      '"command": "echo hi", "timeout": 540\}' cat "$SOCKD/hpc.log"
+hostile "a timeout of 2.5 goes on as 2.5"     "$(q ", timeout=2.5")" '"code": 0'
+check "as a number"                           '"command": "echo hi", "timeout": 2.5\}' cat "$SOCKD/hpc.log"
+r() { echo "dict(id=ID, op='relay', endpoint='hpc', cmd='read', args=dict(path='out.log'$1))"; }
+hostile "a negative offset"                   "$(r ", offset=-1")"      'REFUSED: offset must be a whole number, 0 or more\.'
+hostile "an offset of 1.5"                    "$(r ", offset=1.5")"     'REFUSED: offset must be a whole number'
+hostile "an offset of true"                   "$(r ", offset=True")"    'REFUSED: offset must be a whole number'
+hostile "a huge limit"                        "$(r ", limit=10**40")"   'REFUSED: limit must be a whole number, 1 or more\.'
+hostile "a limit of 0"                        "$(r ", limit=0")"        'REFUSED: limit must be a whole number, 1 or more\.'
+hostile "raw that is not true or false"       "$(r ", raw='yes'")"      'REFUSED: raw must be true or false\.'
+hostile "a path that is a number"             "dict(id=ID, op='relay', endpoint='hpc', cmd='read', args=dict(path=7))"  'REFUSED: read needs path, as text\.'
+hostile "max_output that is text"             "$(q ", max_output='big'")" 'REFUSED: max_output must be a whole number, 1 or more\.'
+hostile "a cwd that is a list"                "$(q ", cwd=['/']")"      'REFUSED: cwd must be text\.'
+hostile "write content that is not text"      "dict(id=ID, op='relay', endpoint='hpc', cmd='write', args=dict(path='x', content=7))" 'REFUSED: write needs content, as text\.'
+hostile "a call's content that is not text"   "dict(id=ID, op='relay', endpoint='hpc', cmd='echo', args=dict(content=['x']))" 'REFUSED: content must be text\.'
+hostile "args nested too deep to read"        "'{\"id\": \"%s\", \"op\": \"relay\", \"endpoint\": \"hpc\", \"cmd\": \"bash\", \"args\": %s}' % (ID, '[' * 100000 + ']' * 100000)" '"code": 2, "out": "ERROR: bad request: not readable JSON"'
+hostile "args nested near the limit"          "'{\"id\": \"%s\", \"op\": \"relay\", \"endpoint\": \"hpc\", \"cmd\": \"echo\", \"args\": {\"deep\": %s}}' % (ID, '[' * 960 + ']' * 960)" '"code": [0-9]+'
+hostile "an op nested near the limit"         "'{\"id\": \"%s\", \"op\": %s}' % (ID, '[' * 960 + ']' * 960)" '"code": (2|70)'
+hostile "a request that is not an object"     "'[\"relay\", \"hpc\"]'" '"code": 2, "out": "ERROR: bad request: not a JSON object"'
+python3 -c "
+import json, sys; open(sys.argv[1] + '/0badc0de.json', 'w').write(json.dumps(dict(id={'a': 1}, op='relay')))" "$W/ws/h1/.gw/req"
+wait_for 10 test -e "$W/ws/h1/.gw/resp/x.json" && ok "hostile: an id that is not text is answered, as x" || no "hostile: an id that is not text is answered, as x"
+rm -f "$W/ws/h1/.gw/resp/"*.json
+[ "$(seen hpc '"command": 7\|\["ls"\]')" = 0 ] && ok "no malformed request reached the endpoint" || no "no malformed request reached the endpoint" "$(grep -v machine-id "$SOCKD/hpc.log" | tail -3)"
+check "the agent's door still works after all of them"   '^alive$' as h1 team relay hpc bash 'echo alive'
+check "and its other requests"                            '^h1$'    as h1 team whoami
+check "the gateway still runs, started once"              '^1 alive$' sh -c "echo \$(grep -c 'gateway up' '$TOP/gw.log') \$(kill -0 $GWPID && echo alive)"
+refute "no thread died"                                   'Traceback|Exception in thread' cat "$TOP/gw.log"
+
+# the 1 MiB rule: every request but a relay one, from an agent with the knob, to an endpoint, keeps it
+TOO='request too large: [0-9]+ bytes, at most 1048576 \(1 MiB\)\. Split it, or keep long text in a file in your workspace and send a pointer to it\.'
+a=$(send h2 "dict(id=ID, op='relay', endpoint='hpc', cmd='write', args=dict(path='nk.txt', content='a' * (2 << 20)))")
+grep -qE "\"code\": 2, \"out\": \"\", \"err\": \"ERROR: $TOO\\\\n\"" <<<"$a" && ok "no knob: a 2 MiB relay request gets the 1 MiB refusal, word for word" || no "no knob: a 2 MiB relay request gets the 1 MiB refusal" "${a:0:300}"
+a=$(send h1 "dict(id=ID, op='sql', sql='CREATE TABLE smuggled1(x); --' + 'x' * (2 << 20))")
+grep -qE "\"code\": 2, \"out\": \"ERROR: $TOO\"" <<<"$a" && ok "with the knob, a 2 MiB sql request: the 1 MiB refusal, word for word" || no "with the knob, a 2 MiB sql request is refused" "${a:0:300}"
+a=$(send h1 "'{\"id\": \"%s\", \"op\": \"relay\", \"endpoint\": \"hpc\", \"cmd\": \"bash\", \"args\": {\"command\": \"echo %s\"}, \"op\": \"sql\", \"sql\": \"CREATE TABLE smuggled2(x)\"}' % (ID, 'y' * (2 << 20))")
+grep -qE "\"out\": \"ERROR: $TOO\"" <<<"$a" && ok "a 2 MiB request that looks like a relay one but is sql (op given twice): the 1 MiB refusal" || no "a request that only looks like a relay one is refused" "${a:0:300}"
+a=$(send h1 "dict(id=ID, op='relay', endpoint='nope', cmd='write', args=dict(path='x', content='a' * (2 << 20)))")
+grep -qE "ERROR: $TOO" <<<"$a" && ok "a 2 MiB relay request to an unknown endpoint: the 1 MiB refusal" || no "a 2 MiB relay request to an unknown endpoint" "${a:0:300}"
+a=$(send h1 "dict(id=ID, op='msg', to='h2', body='a' * (2 << 20))")
+grep -qE "\"out\": \"ERROR: $TOO\"" <<<"$a" && ok "a 2 MiB message: the 1 MiB refusal" || no "a 2 MiB message" "${a:0:300}"
+check "none of them ran"                                  '^0$' sh -c "cd '$W/ws/lead' && PATH='$W/bin:$PATH' team sql \"SELECT count(*) FROM sqlite_master WHERE name LIKE 'smuggled%'\" | sed -n 2p"
+[ "$(seen hpc 'nk.txt\|"command": "echo yyyy')" = 0 ] && ok "and nothing of them reached the endpoint" || no "and nothing of them reached the endpoint"
+check "they are logged as refused, under the sender"     '"agent": "h1", "op": "sql", "detail": "request of [0-9]+ bytes refused: request too large"' cat "$W/records/gateway.jsonl"
+
+stop_gateway
+
+# ---------------------------------------------------------------- 7. the repository still never names the endpoint's own tool
+w=$(printf 'b%s' ridge)
+hits=$(cd "$REPO" && grep -rniw "$w" SKILL.md README.md references template tests --exclude-dir=decisions \
+  --exclude-dir=.check-cache --exclude-dir=__pycache__ | grep -v '^references/claude-code\.md:' \
+  | grep -v "^tests/accept/no$w\.sh:" | grep -v "^tests/team/test_no$w\.sh:")
+[ -z "$hits" ] && ok "no file names the endpoint's own tool (the rule of tests/accept/no…sh)" || no "no file names the endpoint's own tool" "$hits"
+
 finish
