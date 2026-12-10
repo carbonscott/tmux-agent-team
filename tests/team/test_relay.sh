@@ -496,4 +496,21 @@ check "race: h2's check refuses the restarted session"   '^h2.s call: 2 refused$
 check "race: h1's call, held across it, is not sent: exit 69" '^h1.s call: exit 69: relay swap is not answering' echo "$out"
 check "race: the session on this machine got no command" '^the session on this machine got: nothing$' echo "$out"
 
+# ---------------------------------------------------------------- 11. the door is checked again right before the call is sent
+# (F5) A call can wait up to 20 s for its endpoint's machine check; a pause that comes meanwhile stops it.
+mk_workdir lead h1
+setcfg relays "{$(ep chk)}"; setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}}'
+setup_wd; start_gateway; wait_for 10 grep -q 'relay chk: down' "$TOP/gw.log"      # no session yet at start
+stub chk --probe-delay 6
+( cd "$W/ws/h1" && PATH="$W/bin:$PATH" team relay chk bash 'echo SENT-AFTER-PAUSE' > "$TOP/o" 2> "$TOP/e"; echo $? > "$TOP/rc" ) & c=$!
+sleep 2; echo '{"ts": 0, "agent": "h2", "reason": "paused while the call waited"}' > "$W/state/HALT"
+wait $c
+check "door: a pause while the machine check runs stops the call: exit 3" '^3$' cat "$TOP/rc"
+check "door: with TEAM PAUSED, on stderr"                '^TEAM PAUSED by the action monitor \(h2: paused while the call waited\)' cat "$TOP/e"
+[ "$(seen chk SENT-AFTER-PAUSE)" = 0 ] && ok "door: the endpoint never got the call" || no "door: the endpoint never got the call"
+check "door: logged under h1 with code 3"                '"agent": "h1", "op": "relay", "detail": "chk bash: echo SENT-AFTER-PAUSE", "code": 3' cat "$W/records/gateway.jsonl"
+rm -f "$W/state/HALT"
+check "door: once the pause is cleared the call goes through" '^exit=0 err=out=SENT-AFTER-PAUSE $' run h1 chk bash 'echo SENT-AFTER-PAUSE'
+stop_gateway
+
 finish

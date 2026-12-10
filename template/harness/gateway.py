@@ -1325,6 +1325,9 @@ def do_relay(agent, req):
     bad, ident = relay_ready(ep)
     if bad:
         return bad[0], "", detail, bad[1], extra
+    door = relay_door(agent)        # 1 again: a pause may have come while the machine check ran
+    if door:
+        return door[0], "", detail, door[1] + "\n", extra
     r, fail = forward(ep, rid, line, wait, ident)
     if fail:
         extra["why"] = fail[1]
@@ -1358,6 +1361,23 @@ def do_relay(agent, req):
         return 1, "", detail, "Error: relay %s gave an answer without the fields of %s.\n" % (name, cmd), extra
     # 6. serve() logs the call under the true sender and answers with stdout, stderr and the status
     return got[0], text(got[1]), detail, text(got[2]), extra
+
+
+def relay_door(agent):
+    """None while the door is open to a relay call, else (code, text): the rules handle() applies to
+    every request. Checked again right before a call is sent: its machine check may take 20 s."""
+    h = halted()
+    if h:
+        return PAUSED, ("TEAM PAUSED by the action monitor (%s: %s). Stop working and wait for the boss."
+                        % (h.get("agent"), h.get("reason")))
+    if is_removed(agent):
+        return OVER, "You have been removed from the team by the boss. Stop working."
+    if stalled() is not None:
+        return OVER, stall_msg()
+    left = time_left()
+    if left is not None and left <= 0:
+        return OVER, "TIME IS UP: the run has ended. Stop working."
+    return None
 
 
 def relay_room(agent):

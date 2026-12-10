@@ -4,7 +4,7 @@ and returns one, as the endpoint of a real run does. It reaches no other machine
 runs here, in --root.
 
   relay_endpoint.py SOCKET [--root DIR] [--mode MODE] [--sleep S] [--size N] [--machine M]
-                    [--probe-id wrong] [--log FILE] [--ttl S]
+                    [--probe-id wrong] [--probe-delay S] [--log FILE] [--ttl S]
 
   --mode answer   answer as an endpoint does (the default): read, write and bash in --root, echo
                   (its args back, for call); any other command gets {"ok": false, "error": ...}
@@ -23,6 +23,7 @@ runs here, in --root.
                   The machine check is answered at once in every mode: the modes are for the
                   agents' requests
   --probe-id wrong  answer the machine check under an id that is not its own
+  --probe-delay S answer the machine check only after S seconds
   --log FILE      append each request received, as one JSON line (a write's content cut short)
   --ttl S         exit after S seconds (default 600). It also exits once SOCKET is removed or replaced.
 
@@ -43,6 +44,7 @@ ap.add_argument("--root", default=".")
 ap.add_argument("--mode", default="answer", choices=["answer", "sleep", "die", "garbage", "huge", "drip", "error",
                                                     "wrongid", "lostid", "qok"])
 ap.add_argument("--probe-id", default="right", choices=["right", "wrong"])
+ap.add_argument("--probe-delay", type=float, default=0)
 ap.add_argument("--sleep", type=float, default=30)
 ap.add_argument("--size", type=int, default=2 << 20)
 ap.add_argument("--machine", default="other", choices=["other", "same", "mixed", "none"])
@@ -153,6 +155,7 @@ def serve(conn):
         probe = req.get("cmd") == "bash" and isinstance(args, dict) and "machine-id" in str(args.get("command"))
         with LOCK:
             if probe:
+                time.sleep(A.probe_delay)
                 pid = req.get("id", "?") if A.probe_id == "right" else "not-yours"
                 conn.sendall(json.dumps({"id": pid, "ok": True, "data": bash(args)}).encode() + b"\n")
                 return
