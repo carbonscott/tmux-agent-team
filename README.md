@@ -99,7 +99,10 @@ other than the example.
   commands; the agent processes themselves are outside it.
 - A test suite is a weaker check than a proof: wrong code can pass tests.
 - A machine reached through `team relay` has no walls of its own: what an agent runs there runs
-  with the account of the boss's session. The relay has been tested with stub endpoints only.
+  with the account of the boss's session, and the monitor does not judge it. What comes back,
+  paths and user names of that machine included, reaches the agent as it is, and its first 1,500
+  characters per call are kept in the records. The relay has been tested with stub endpoints and
+  run once in a live rehearsal, before its review fixes.
 - Linux only as written (it depends on bubblewrap), and Claude Code only.
 
 ## Credit
