@@ -445,4 +445,55 @@ check "and an agent's call to it is refused"            '^exit=2 err=REFUSED: re
 check "the id sent is a full uuid4, in hex"             '^\{"id": "[0-9a-f]{32}", "cmd": "bash"' grep -v machine-id "$SOCKD/wid.log"
 stop_gateway
 
+# ---------------------------------------------------------------- 10. a call goes only to the socket its own machine check saw
+# (F4) relay_ready hands the call the socket it validated, under the endpoint's lock. Here h1's thread is
+# held just after its check passed; meanwhile the session is restarted on this machine and h2's call has
+# it refused. h1's call must not reach the new session.
+mk_workdir lead h1 h2
+stub swap --root "$TOP"
+setcfg relays "{$(ep swap)}"
+setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}, "h2": {"base": "sealed", "relay": true}}'
+setup_wd
+out=$(cd "$W" && python3 - "$STUB" "$SOCKD" "${SPID[swap]}" <<'PY' 2>&1
+import os, signal, socket, subprocess, sys, threading, time
+STUB, D, pid = sys.argv[1:]
+sys.path.insert(0, "harness")
+import gateway as g
+ep = g.RELAYS["swap"]
+first = lambda r: r if r is None or isinstance(r[0], int) else r[0]     # (bad, socket) now; bad alone before F4
+print("first check:", first(g.relay_ready(ep)), ep["state"])
+try:
+    f = g.forward(ep, "x", b"{}\n", 5, None)
+except TypeError:
+    f = g.forward(ep, b"{}\n", 5, None)
+print("forward with no socket checked:", f[1][0] if f[1] else "sent")
+orig = g.relay_ready
+def held(e):
+    r = orig(e); time.sleep(3); return r
+g.relay_ready = held
+res = {}
+t = threading.Thread(target=lambda: res.update(a=g.do_relay("h1", {"op": "relay", "endpoint": "swap", "cmd": "bash",
+                                                                    "args": {"command": "echo SENT-TO-THIS-MACHINE"}})))
+t.start(); time.sleep(0.5)
+os.kill(int(pid), signal.SIGTERM); time.sleep(0.5)
+os.unlink(D + "/swap.sock")
+subprocess.Popen([sys.executable, STUB, D + "/swap.sock", "--machine", "same", "--log", D + "/same.log", "--ttl", "60"],
+                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+for _ in range(100):
+    try:
+        socket.socket(socket.AF_UNIX).connect(D + "/swap.sock"); break
+    except OSError:
+        time.sleep(0.1)
+print("h2's call:", first(orig(ep))[0], ep["state"])
+t.join()
+print("h1's call: exit %s: %s" % (res["a"][0], res["a"][3].strip()))
+print("the session on this machine got: %s" % ("".join(l for l in open(D + "/same.log") if "SENT-TO" in l).strip() or "nothing"))
+PY
+)
+check "race: the first check passes"                     '^first check: None up$' echo "$out"
+check "race: forward sends nothing when no socket was checked" '^forward with no socket checked: moved$' echo "$out"
+check "race: h2's check refuses the restarted session"   '^h2.s call: 2 refused$' echo "$out"
+check "race: h1's call, held across it, is not sent: exit 69" '^h1.s call: exit 69: relay swap is not answering' echo "$out"
+check "race: the session on this machine got no command" '^the session on this machine got: nothing$' echo "$out"
+
 finish

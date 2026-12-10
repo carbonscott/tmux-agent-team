@@ -1046,13 +1046,15 @@ def forward(ep, rid, line, wait, ident=None):
     more than the endpoint's cap. ident: the socket the machine check saw; nothing is sent when the
     path names another one by then. rid: the id the answer must carry. Returns (answer, None) or
     (None, (kind, why)), kind one of down, slow, big, bad, moved, astray."""
+    if ident is None:           # no socket was checked: nothing is sent
+        return None, ("moved", "no socket was checked at its path")
     end = time.monotonic() + wait
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     buf = bytearray()
     try:
         s.settimeout(max(0.01, end - time.monotonic()))
         s.connect(ep["socket"])
-        if ident is not None and sock_id(ep["socket"]) != ident:
+        if sock_id(ep["socket"]) != ident:
             return None, ("moved", "its socket was replaced after the machine check")
         s.settimeout(max(0.01, end - time.monotonic()))
         s.sendall(line)
@@ -1109,10 +1111,13 @@ def save_relays():
 def machine_check(ep):
     """Ask the endpoint for its machine's ids and compare them with this machine's; the caller holds
     ep's lock. The gateway sends this command itself, whatever the endpoint's ops: ops restrict the
-    agents. A check that cannot be completed leaves the endpoint unserved."""
+    agents. A check that cannot be completed leaves the endpoint unserved; "up" always comes with the
+    socket it saw, and a refusal is never undone."""
+    if ep["state"] == "refused":
+        return ep["state"]
     before = sock_id(ep["socket"])
     rid, line = wire("bash", dict(command=PROBE, timeout=PROBE_S))
-    r, fail = forward(ep, rid, line, PROBE_WAIT_S, before)
+    r, fail = forward(ep, rid, line, PROBE_WAIT_S, before) if before else (None, ("down", "no socket at its path"))
     d = (r or {}).get("data") if (r or {}).get("ok") is True else None
     got = ids_of(d["stdout"]) if isinstance(d, dict) and isinstance(d.get("stdout"), str) else {}
     same = [k for k in got if HERE.get(k, set()) & got[k]]
@@ -1144,20 +1149,22 @@ def unchecked(ep, why):
 
 
 def relay_ready(ep):
-    """None when ep may be served now, else (code, err). The machine check runs when it is due:
-    before the first call, after one that could not be completed, and when the socket is not the
-    one checked (its session was restarted). A refusal stays for the life of the gateway."""
+    """(None, socket) when ep may be served now, with the socket the machine check saw, taken under
+    the lock: the call is sent only to that socket. Else ((code, err), None). The machine check runs
+    when it is due: before the first call, after one that could not be completed, and when the
+    socket is not the one checked (its session was restarted). A refusal stays for the life of the
+    gateway."""
     with ep["lock"]:
         if ep["state"] == "up" and ep["ident"] is not None and sock_id(ep["socket"]) == ep["ident"]:
-            return None
+            return None, ep["ident"]
         if ep["state"] != "refused":
             machine_check(ep)
             print("%s relay %s: %s, %s" % (time.strftime("%H:%M:%S"), ep["name"], ep["state"], ep["why"]), flush=True)
         if ep["state"] == "up":
-            return None
+            return None, ep["ident"]
         if ep["state"] == "down":
-            return DOWN, NOT_ANSWERING % ep["name"]
-        return 2, "REFUSED: relay %s is not served: %s.\n" % (ep["name"], ep["why"])
+            return (DOWN, NOT_ANSWERING % ep["name"]), None
+        return (2, "REFUSED: relay %s is not served: %s.\n" % (ep["name"], ep["why"])), None
 
 
 def seconds(v):
@@ -1315,10 +1322,10 @@ def do_relay(agent, req):
     if len(line) > ep["cap"]:
         return 2, "", detail, "REFUSED: %s\n" % relay_too_large(ep, len(line)), extra
     # 5. the machine check when it is due, then one line out and one line back
-    bad = relay_ready(ep)
+    bad, ident = relay_ready(ep)
     if bad:
         return bad[0], "", detail, bad[1], extra
-    r, fail = forward(ep, rid, line, wait, ep["ident"])
+    r, fail = forward(ep, rid, line, wait, ident)
     if fail:
         extra["why"] = fail[1]
         if fail[0] == "astray":     # this call's own answer may come to the next caller: stop serving it
@@ -1326,8 +1333,8 @@ def do_relay(agent, req):
             return DOWN, "", detail, ("relay %s answers out of step: an answer to another request came back, so "
                                       "what this call did is not known. The boss must restart its session.\n"
                                       % name), extra
-        if fail[0] == "moved":
-            ep["state"] = "unchecked"        # a new session: checked again before the next call
+        if fail[0] == "moved":       # a new session: checked again before the next call
+            unchecked(ep, "its socket was replaced after the machine check")
         if fail[0] in ("down", "moved"):
             return DOWN, "", detail, NOT_ANSWERING % name, extra
         if fail[0] == "slow":
