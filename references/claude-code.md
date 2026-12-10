@@ -22,18 +22,22 @@ Check flags and settings against your own version.
 
 - **The door is a file relay because the sandbox blocks the alternatives.** Sandboxed
   commands could not reach localhost, and connecting to a Unix socket failed with
-  "Operation not permitted" (both tested). In a live session on 2026-12-10 the failure came
-  earlier still: `socket.socket(socket.AF_UNIX)` itself raised
-  `PermissionError: [Errno 1] Operation not permitted`.
+  "Operation not permitted" (both tested). In live sessions on Claude Code 2.1.345 the failure
+  came earlier still: `socket.socket(socket.AF_UNIX)` itself raised
+  `PermissionError: [Errno 1] Operation not permitted`, in `selftest.sh`'s relay step and when a
+  helper ran the same connect by hand during a live run.
 - **That same wall is what `team relay` rests on.** A relay endpoint listens on a Unix socket,
   and an agent's shell cannot open one, so its request crosses the sandbox as a file in its
   spool and only the gateway, outside the sandbox, connects to the endpoint. A Claude Code
   version or setting that let sandboxed shells open Unix sockets (`allowAllUnixSockets`, for
   one) would let an agent talk to an endpoint past the gateway's checks and log. So
   `selftest.sh`, in a walled run with endpoints, has the second session try to connect to every
-  endpoint's socket: it must print `0 connected` or an error. The step can only show something
-  while an endpoint is up, so with none up it reports `SKIP` instead of `PASS`. In an unwalled
-  run the shell can reach the sockets, and `setup.sh` and `launch.sh` say so.
+  endpoint's socket and write what happened to a file in the workspace: `0 connected`, or
+  `no connection: <the error>`. The PASS line quotes that file
+  (`... (step 14: no connection: [Errno 1] Operation not permitted)`); no file means the session
+  never ran the step, which is a `FAIL`, not a pass, since a session may skip a step it is asked
+  to run. The step can only show something while an endpoint is up, so with none up it reports
+  `SKIP`. In an unwalled run the shell can reach the sockets, and `setup.sh` and `launch.sh` say so.
 - **A Bash call ends after 2 minutes unless it asks for longer** (up to 10). So a relay call
   takes 100 s unless the agent passes `--timeout`, and the brief tells an agent that asks for
   more to give its shell command a longer timeout too.
