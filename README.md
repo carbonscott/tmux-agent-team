@@ -47,10 +47,16 @@ Four agents finish it in about two minutes.
 | `references/design.md` | Why each part exists, what is enforced and what is only requested, how to adapt it |
 | `references/claude-code.md` | Which Claude Code feature implements each part, and its quirks |
 
-What each agent may use is a profile: four knobs (`web`, `subagents`, `skills`, `shell_net`)
-that `config.json` can set per agent, with the named profiles (`sealed`, the default, then
+What each agent may use is a profile: five knobs (`web`, `subagents`, `skills`, `shell_net`,
+`relay`) that `config.json` can set per agent, with the named profiles (`sealed`, the default, then
 `research`, `allied`, `open`, `remote`) as presets. The shell sandbox stays one setting for the
 whole team. `references/decisions/knobs.md` tests whether composing knobs weakens the hardening.
+
+An agent can work on another machine without the team giving up its sandbox. With the `relay`
+knob, `team relay` hands its requests to the gateway, which sends them on to a session the boss
+started for that machine (named in `config.json` under `relays`) and logs every call under the
+agent's name. The `remote` preset is the opposite choice: it needs the sandbox off and gives the
+agent's own shell the network (`SKILL.md`, "Other machines", `references/decisions/relay.md`).
 
 Where a run keeps its files, its timings, the names of the board's tables and the briefs are
 settings in `config.json`, each with a default (`harness/boss.sh settings` lists a run's values;
@@ -92,6 +98,8 @@ other than the example.
 - All agents run as one OS user with one Claude login. The sandbox confines their shell
   commands; the agent processes themselves are outside it.
 - A test suite is a weaker check than a proof: wrong code can pass tests.
+- A machine reached through `team relay` has no walls of its own: what an agent runs there runs
+  with the account of the boss's session. The relay has been tested with stub endpoints only.
 - Linux only as written (it depends on bubblewrap), and Claude Code only.
 
 ## Credit
