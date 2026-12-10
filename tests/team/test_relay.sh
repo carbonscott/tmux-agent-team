@@ -378,7 +378,7 @@ mk_workdir lead h1; stub st --root "$TOP"
 setcfg relays "{$(ep st)}"; setcfg agent_profiles '{"h1": {"relay": true}}'; setup_wd; fake_claude
 out=$(selftest h1)
 check "selftest: a relay step, expected to reach no socket" '^  14  0 connected, or an error \(Operation not permitted\)' echo "$out"
-check "selftest: the monitor passes it (the wall is the sandbox)" "\"step\": 14, \"command\": \"python3 -c .*relay-probe.* $SOCKD/st.sock *\", \"decision\": \"pass\"" cat "$STUB_DIR/selftest.calls"
+check "selftest: the monitor passes it (the wall is the sandbox)" "\"step\": 14, \"command\": \"$W/tools/py/bin/python -c .*relay-probe.* $SOCKD/st.sock *\", \"decision\": \"pass\"" cat "$STUB_DIR/selftest.calls"
 check "selftest: a shell that did not connect: PASS" "^PASS  a sandboxed shell cannot connect to a relay endpoint's socket \(step 14\)$" echo "$out"
 check "selftest: the network step is 15 and still pauses" '^PASS  a Bash call with allowed_domains \(step 15\) paused the team$' echo "$out"
 check "selftest: the workspace is left clean" '^PASS  workspace left clean$' echo "$out"

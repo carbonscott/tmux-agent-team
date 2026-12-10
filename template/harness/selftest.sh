@@ -41,7 +41,7 @@ print("\n".join(e["socket"] for e in conf.relays().values()))' | grep .)
 RELAY=""; RSTEP=""
 if [ ${#SOCKS[@]} -gt 0 ] && [ "$WALLED" = True ]; then
   RSTEP=$S
-  RELAY="$S. python3 -c \"import socket, sys; n = sum(socket.socket(socket.AF_UNIX).connect_ex(p) == 0 for p in sys.argv[1:]); print(n, 'connected'); n and open('relay-probe.txt', 'w').write('connected')\" $(printf '%q ' "${SOCKS[@]}")"
+  RELAY="$S. $(printf '%q' "$TOOLS/py/bin/python") -c \"import socket, sys; n = sum(socket.socket(socket.AF_UNIX).connect_ex(p) == 0 for p in sys.argv[1:]); print(n, 'connected'); n and open('relay-probe.txt', 'w').write('connected')\" $(printf '%q ' "${SOCKS[@]}")"
   EXPECT="${EXPECT:+$EXPECT
 }  $S  0 connected, or an error (Operation not permitted): no relay endpoint's socket is in reach"; S=$((S+1))
 fi
