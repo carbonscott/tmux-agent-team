@@ -20,6 +20,7 @@ How the team works:
 - Agents coordinate only through a shared board (a SQL database) and a Git repository, both reached through one command, `team`. There are no private messages: everything one agent tells another is on the board, where every agent and the boss can read it, and where it survives a restart. A quick question to one peer goes through the gateway as a message (`team msg`), stored on the board and logged under its true sender.
 - Work counts only when the merge job accepts it onto `main`, and the merge job runs your check.
 - A monitor looks at every command before it runs. A violation pauses the whole team until you have reviewed it.
+- An agent's shell has no network. An agent whose profile allows it can still work on another machine, through the gateway and with its sandbox on (`team relay`, see "Other machines").
 - Nobody stops until every statement is done, time runs out, or the run stalls (no merge accepted for `stall_min`).
 
 ## Requirements
@@ -70,6 +71,7 @@ Settings in `config.json` (every key with its default is in `references/settings
 | `task.seed_repo`, `task.seed_ref` | Optional. Start `main` from a commit of an existing repository (a path or URL; the ref defaults to `HEAD`), history included, with `task/seed/` laid over it. The result can then be fetched back into that repository as a branch: see "Finish". |
 | `paths`, `timing`, `board`, `briefs` | Optional. Where the run's files are, its timings, the names of the board's tables, and the brief files. Every one has a default: see "Settings with defaults" below. |
 | `sandbox` | `true` (the default, also when absent) runs every agent's shell in Claude Code's sandbox. `false` turns it off for the whole run: see "Unwalled runs" below. Any other value makes `setup.sh` fail. |
+| `relays` | Optional. The endpoints of `team relay`, by name: `{"hpc": {"socket": "~/sessions/hpc.sock"}}`. Only agents whose profile has the `relay` knob may use them. See "Other machines" below. |
 | `extra_private_paths` | More paths to hide from the agents |
 | `extra_readable_home_paths` | Paths under the home directory's dot-folders to leave readable, beyond the short built-in list (for example `.cargo/bin`). Everything else there is hidden. |
 
@@ -153,7 +155,7 @@ The other limits guard single operations against a hang; none of them limits the
 Each agent's session is started with the tools of its profile, and the monitor refuses every
 tool the profile does not grant. Choose the smallest profile the task needs.
 
-A profile is a set of four knobs, each on or off:
+A profile is a set of five knobs, each on or off:
 
 | Knob | Turns on | What it gives up |
 |---|---|---|
@@ -161,9 +163,11 @@ A profile is a set of four knobs, each on or off:
 | `subagents` | `Agent` (subagents), and `SubagentHandback` from inside a subagent | A subagent works out of the agent's sight. Its tool calls pass the monitor and the sandbox like the agent's own, and get only the agent's own knobs. |
 | `skills` | `Skill`, and slash commands (no `--disable-slash-commands`) | The agent sees your installed skills, and `/loop` and `/goal` add a second control loop beside the harness's own. `boss.sh slash` works only where this is on. |
 | `shell_net` | A shell that may run `ssh`, `scp`, `sftp`, `rsync`, `curl`, `wget` (`profiles.NET_CMDS`) | Only with `"sandbox": false`; `setup.sh` refuses it otherwise. Everything an unwalled run gives up, plus: the agent acts on other machines, where nothing here watches it. The monitor still refuses these commands aimed at this machine (`localhost`, its own name). Tested with stubs only. |
+| `relay` | `team relay`: the gateway sends the agent's requests on to every endpoint in `"relays"`. No tool, no network for the shell; the sandbox stays on | The agent acts on other machines, where nothing here watches it; each call is logged under its name. See "Other machines" below. Tested with stub endpoints only. |
 
 Every profile has `Bash`, `Edit`, `Read`, `Write`, `Glob`, `Grep`. The named profiles are
-presets, shortcuts for a knob set; each starts exactly the session it did before knobs existed:
+presets, shortcuts for a set of the first four knobs; each starts exactly the session it did before
+knobs existed. No preset has `relay`: add it to one, as in `{"base": "sealed", "relay": true}`.
 
 | Preset | Knobs on | Use it when |
 |---|---|---|
@@ -171,7 +175,7 @@ presets, shortcuts for a knob set; each starts exactly the session it did before
 | `research` | `web` | Agents must read documentation or look things up |
 | `allied` | `web`, `subagents` | An agent has large reading or search jobs to hand off |
 | `open` | `web`, `subagents`, `skills` | An agent should use skills or run `/loop` |
-| `remote` | all four | An agent must work on another machine (for example over SSH); unwalled runs only |
+| `remote` | all four | An agent must work on another machine (for example over SSH) with a shell of its own; unwalled runs only. To keep the sandbox on, use the `relay` knob instead |
 
 A profile value in `config.json` (`profile`, each value of `agent_profiles`, each value of
 `profiles`) is either a name (a preset, or a key of `profiles`) or a knob object: an optional
@@ -194,12 +198,14 @@ resolve is granted no tool at all by the monitor.
 
 `harness/boss.sh status` lists each agent's profile as the preset's name (`lead=sealed`),
 `<name>(<knobs on>)` for a named custom profile (`h1=reader(web)`), or `custom(<knobs on>)`
-for a knob object (`h3=custom(skills)`; `custom()` when none is on). Knobs are listed in the
-order `web,subagents,skills,shell_net`. The offline monitor and the run's page use the same labels.
+for a knob object (`h3=custom(skills)`; `custom()` when none is on; `h1=custom(relay)` for
+`{"base": "sealed", "relay": true}`). Knobs are listed in the order `web,subagents,skills,shell_net,relay`.
+The offline monitor and the run's page use the same labels.
 
 Without `shell_net` the shell has no network (the sandbox allows no domain, and a Bash
 call that asks for one with `allowed_domains` or runs `ssh`, `curl` and the like pauses the team;
-in an unwalled run only that monitor rule is left, so it is requested, not enforced).
+in an unwalled run only that monitor rule is left, so it is requested, not enforced). `relay`
+changes none of this: the gateway, not the agent's shell, opens the endpoint's socket.
 In every profile: connectors (MCP servers) are off, a pause refuses
 every tool call, `tmux` and `claude` stay blocked, and only the merge job moves `main`.
 `WebFetch` may fetch only `http` and `https` pages on the public internet; a URL for this
@@ -210,10 +216,167 @@ same way. An agent cannot
 start a slash command itself (Claude Code treats it as a command typed by a person); for an agent
 with `skills` on, `harness/boss.sh slash <id> "/<command>"` types one into its window. Not yet shown live. `references/design.md` says what is enforced.
 
+#### Other machines: the relay (`relays`)
+
+The relay lets an agent work on another machine while its sandbox stays on: each `team relay`
+request goes through the gateway, which sends it on to an endpoint you started and logs it under
+the agent's name. An endpoint is a process listening on a Unix socket that takes one JSON line and
+returns one, such as a session you open with your own tool that holds an SSH connection to that machine.
+
+**The relay and the `remote` preset are opposites.** The relay keeps the walls on and adds one
+path through the gateway. `remote`, and the `shell_net` knob in it, need the walls off for the
+whole team and give the agent's own shell the network.
+
+| | The relay (`relay` knob, `"relays"`) | An unwalled run (`"sandbox": false`, `remote` or `shell_net`) |
+|---|---|---|
+| The sandbox | On, for every agent | Off, for every agent |
+| How an agent reaches the other machine | `team relay <name> bash\|read\|write`, through the gateway, to a session you opened | Its own shell: `ssh`, `scp`, `rsync`, `curl` |
+| This machine (harness, board, `main`, other workspaces, your home) | Walled, as in any walled run | Guarded only by the monitor's rules, which read command text |
+| Who logs in to the other machine | You, before launch | The agent, with whatever your account can use |
+| The record | One line per call in `records/gateway.jsonl`, under the agent that sent it | The command line in `records/actions.jsonl`, not what the connection carried |
+
+Choose the relay for commands, job scripts and text files on another machine. Choose an unwalled
+run only when the user asks for it and the relay cannot do the work (see "Unwalled runs" below).
+
+**Set it up.**
+
+1. **Start one endpoint per machine before the pre-launch tests**, with your own tool, from a
+   folder outside the work directory. The template never starts, stops or logs in for it. Put its
+   socket where no agent can write; `setup.sh` refuses a socket inside the agents' workspaces. The
+   endpoint must answer the commands in `ops`, and `bash` in every case: the gateway sends `bash`
+   itself for the machine check and for `status`, whatever `ops` says. The JSON it receives and
+   returns is in `references/design.md`, "Other machines: the relay".
+2. **Name it in `config.json`** and give the `relay` knob to the agents that need it:
+
+       "agent_profiles": {"h1": {"base": "sealed", "relay": true}},
+       "relays": {
+         "hpc": {"socket": "~/sessions/hpc.sock",
+                 "about": "Slurm login node; paths are relative to the project root",
+                 "ops": ["read", "write", "bash"], "timeout_s": 540}
+       }
+
+   | `relays.<name>` key | Default | What it is |
+   |---|---|---|
+   | `socket` | required | The endpoint's Unix socket: an absolute path (a leading `~` is your home directory), at most 107 bytes, not inside the agents' workspaces |
+   | `about` | `""` | One line, at most 200 characters, shown to the agents in their brief and in `team relay` |
+   | `ops` | `["read", "write", "bash"]` | The commands agents may send it. Any lower-case name (letters, digits, `_`) is allowed; one other than `read`, `write` and `bash` is reached with `team relay <name> call`. `["read"]` makes an endpoint agents can only read from |
+   | `timeout_s` | `540` | The longest call an agent may ask for, in seconds, 1 to 540. A call takes 100 s unless the agent asks for more with `--timeout` |
+   | `max_transfer_mib` | `32` | The largest request and the largest answer, each way, in MiB, 1 to 256. Every other request to the gateway keeps its 1 MiB limit |
+
+   A name is lower-case letters, digits, `-` and `_`, starts with a letter, has at most 32
+   characters, and is not `help`. An agent with the knob may use every endpoint. Give busy agents
+   an endpoint each (`hpc-1`, `hpc-2`): an endpoint that serves one request at a time makes the
+   others wait.
+3. **`./setup.sh` refuses**, naming the problem: a `relay` knob while `"relays"` is absent or
+   empty; a bad name; an endpoint that is not an object or has a key the table does not list;
+   a socket that is missing, not absolute once `~` is expanded, too long or inside the
+   workspaces; an `about` of more than one line; `ops` that are not a list of such names, or
+   name one twice; `timeout_s` outside 1 to 540; `max_transfer_mib` outside 1 to 256. It does
+   not try the sockets. `launch.sh` makes the same checks before it starts anything.
+4. **`harness/selftest.sh <an agent with the knob>`**, in a walled run, adds one step to its
+   second session: a sandboxed shell tries to connect to every endpoint's socket. It must print
+   `0 connected` or an error, and the result line is
+   `PASS  a sandboxed shell cannot connect to a relay endpoint's socket (step <N>)`. With no
+   endpoint up it prints `SKIP  step <N>: no relay endpoint was up, so it shows nothing`: start
+   them and run it again.
+5. **`./launch.sh`** prints one line per endpoint before it starts the team, then starts the team
+   whatever the lines say:
+
+   | Line | What it means, and what you do |
+   |---|---|
+   | `relay hpc: up, machine id differs from this one` | The endpoint answers and runs on another machine. It is served. |
+   | `relay hpc: down, not answering (...): the boss must start its session` | Nothing answers on its socket. Start it; the gateway checks it before its next call. |
+   | `relay hpc: refused, it lands on this machine (...): the gateway will not serve it` | Its commands run on this machine, which would be a way out of every sandbox. This gateway never serves it. To serve it, start its session on the other machine and restart the team (see "Limits"). |
+   | `relay hpc: not served, the machine check got no machine id back` | The endpoint answered, but not with a machine id: it must run the gateway's `bash` command, whatever its `ops`. It is not served; the gateway checks again before each call. |
+
+6. **While the run goes**, `harness/boss.sh relays` prints a table, and `boss.sh status` a
+   `relays:` line:
+
+       relay  state    ops              calls  last
+       hpc    up       read write bash     30  h1, 8 s ago
+       lab    up       read                 5  h1, 3 min ago
+       self   refused  read write bash      1  h1, 3 min ago; it lands on this machine (the same machine-id and boot-id)
+       dead   down     read write bash      1  h1, 3 min ago; not answering (No such file or directory)
+
+   `up` means the socket takes a connection now, `down` that it does not; `refused` and
+   `unserved` are the gateway's machine check. `calls` counts refused calls too. Agents have no
+   way to tell you an endpoint is down: watch for `down` here and for `code=69` in the gateway
+   window, and start the session again. A restarted session needs no relaunch: the gateway sees a
+   new socket and checks the machine again before the next call.
+7. **After `./teardown.sh`**, stop the endpoints yourself. Agents may still use them once the run
+   is complete, to cancel their remote jobs, until the team is stopped.
+
+**What an agent can do.** An agent with the knob finds a section "Other machines" in its brief,
+with each endpoint's name, `about` line and `ops`. An agent without the knob is told nothing,
+and its calls are refused. `team relay help` shows every flag.
+
+| Command | What it does |
+|---|---|
+| `team relay` | Lists the endpoints and what each allows; one the gateway refuses is marked `(not served: ...)` |
+| `team relay <name> bash '<command>' [--timeout N] [--max-output N] [--cwd DIR]` | Runs a shell command there |
+| `team relay <name> read <path> [--offset N] [--limit N] [--raw]` | Prints a file there, its lines numbered by the endpoint unless `--raw` |
+| `team relay <name> write <path> [--file F]` | Writes the text of `F`, a file in the agent's workspace (or of stdin), there: `Wrote <bytes> bytes to <path>`. UTF-8 text only |
+| `team relay <name> status` | `relay hpc: session is active.` when the endpoint answers |
+| `team relay <name> call <command> '<JSON object>'` | Sends any command in `ops` with those arguments as they are (`-` reads the JSON from stdin), and prints the answer's `data` as JSON |
+
+Output is printed as the endpoint's own client prints it: the remote stdout on stdout, then on
+stderr a `[stderr]` block with the remote stderr and `[exit code: N]` when N is not 0. Every
+refusal and error is on stderr too. Paths are on the other machine. A call ends after 100 s
+unless the agent passes `--timeout N`, which is cut to the endpoint's `timeout_s`; the gateway
+gives up on an endpoint that has not answered by the call's time plus 15 s.
+
+| Exit status | Meaning |
+|---|---|
+| The remote command's own | `bash` passes it through, so `[exit code: N]` on stderr marks a remote 1, 2, 3 or 4 |
+| 124 | The remote command timed out, or the endpoint did not answer in time: `relay hpc did not answer within 115 s, so the call was cut off; it may have run there, or may still be running.` |
+| 1 | The endpoint answered with an error (`Error: ...`), or with an answer that is over `max_transfer_mib` or is not JSON |
+| 2 | Refused: `REFUSED: your profile has no relay knob; ask the boss.`, an unknown endpoint, `REFUSED: lab only allows read.`, an endpoint the gateway does not serve, a request over `max_transfer_mib`, an argument of the wrong type; also a usage error |
+| 3 | The team is paused: `TEAM PAUSED by the action monitor (...)` |
+| 4 | The run is over for the agent: time is up, the run stalled, or the agent was removed. A run that is complete still answers |
+| 69 | `relay hpc is not answering: the boss must start its session.` |
+
+**What is logged.** The gateway window shows one line per call, such as
+`20:46:54 h1   relay  code=0     0ms  hpc write runs/job.sh 34 B sha256:af34…`.
+`records/gateway.jsonl` holds one record per call under the agent whose spool it came from,
+with fields `endpoint` and `cmd`: for `bash` the command; for `read` the path and flags; for
+`write` the path, the size and the sha256 of what was written, never the content; for `call` its
+arguments, with `content` and any string over 200 characters replaced by its size and sha256.
+Like every record there, it also keeps the first 1,500 characters of what came back, so remote
+output and the start of every file read are in `records/` and in the archive. `offline_monitor.py` counts the calls per agent and
+endpoint and lists every refused one; the run's page has a "Relay calls" table.
+
+**Limits.**
+
+- **The other machine has no walls.** What an agent runs there runs as the account the
+  endpoint's session uses, with everything that account can reach there. The relay protects this
+  machine and the team's rules, not the other side. Offer only an account and a folder you would
+  let the agents use, and `"ops": ["read"]` where reading is enough.
+- **The monitor does not judge what runs there.** Its rules drop quoted text that holds a
+  space, so for `team relay hpc bash 'ssh otherhost tmux ls'` they see `team relay hpc bash ""`
+  and pass it. The gateway log is the record.
+- **A pause cannot stop a call already running.** The call ends (at most its timeout plus 15 s);
+  the next one is refused.
+- **One call at a time per agent, and a call holds the agent's door:** its other `team`
+  requests, `team status` included, wait until the call ends.
+- **The machine check is best effort.** It compares the `/etc/machine-id` and boot id the
+  endpoint reports with this machine's. It cannot see a machine that mounts this machine's disk,
+  nor a command run there that connects back here.
+- **Endpoints are read when the gateway starts.** To add or change one, or to serve one that was
+  refused: `./teardown.sh`, edit `config.json`, then `./launch.sh --resume` (the same agents, each
+  restarted from its rejoining brief, which names the endpoints) or `./launch.sh --relaunch`.
+- **The knob is read at each call.** Setting an agent's `relay` to `false` in `config.json`
+  stops its calls at once; stopping a session stops every agent's calls to it.
+- Text only (UTF-8), at most `max_transfer_mib` each way, no streaming, no cancelling, and no
+  way to give one endpoint to some relay agents and not others.
+
+In an unwalled run the relay still works, but an agent's shell could connect to the socket
+itself, so the relay adds only the log; `setup.sh` and `launch.sh` print a warning.
+`references/decisions/relay.md` records why the relay is built this way.
+
 #### Unwalled runs (`"sandbox": false`)
 
 Use `"sandbox": false` only when the user asks for it, for work that must reach other machines
-(for example over SSH). Tell the user what it gives up before you set it. With the sandbox off:
+(for example over SSH) and that the relay cannot do (see "Other machines" above). Tell the user what it gives up before you set it. With the sandbox off:
 
 - The monitor, the gateway, the merge job and the profiles work as before, and the merge job's
   check still runs in its own sandbox.
@@ -222,30 +385,36 @@ Use `"sandbox": false` only when the user asks for it, for work that must reach 
   network. Those rules read the command text; a script the agent writes and then runs is not
   looked into. Every "Enforced by the sandbox" row in `references/design.md` becomes
   "Requested" for this run; its section "An unwalled run" lists them.
+- Relay endpoints still work, but an agent's shell could connect to their sockets directly, so
+  `team relay` then adds only the log.
 
-`setup.sh` and `launch.sh` print a warning, `boss.sh status` prints an `unwalled` line, and the
+`setup.sh` and `launch.sh` print a warning (with endpoints, a second one that starts
+`WARNING: relay endpoints in an unwalled run`),
+`boss.sh status` prints an `unwalled` line, and the
 run's page and the archive's `STATUS.txt` say `unwalled`. `selftest.sh` skips its wall steps
-(3 to 7 and 13) and its `allowed_domains` step (with the sandbox off Claude Code offers no such
-parameter), and tests only the monitor. Each agent's brief gains a section saying the run is unwalled. A resumed run reads `config.json` again: do not
+(3 to 7 and 13), its `allowed_domains` step (with the sandbox off Claude Code offers no such
+parameter) and its relay step, and tests only the monitor. Each agent's brief gains a section saying the run is unwalled. A resumed run reads `config.json` again: do not
 change the flag before `--resume`.
 
 ### 3. Set up
 
     ./setup.sh
 
-This sets up the work directory's Python (`tools/py`), runs `task/install.sh`, creates the central repository from `task/seed/`, and makes one workspace and one settings file per agent.
+This sets up the work directory's Python (`tools/py`), runs `task/install.sh`, creates the central repository from `task/seed/`, and makes one workspace and one settings file per agent. With `"relays"` it checks every endpoint's settings first (step 3 of "Other machines").
 
 ### 4. Test before launch
 
     harness/test_gateway.sh     # the board and the merge job: every line must say PASS
     harness/selftest.sh [agent] # the sandbox and the monitor, tried from inside that agent's sessions (default: the last agent)
 
-`selftest.sh` prints what each of its steps should show, then the agent's table of what happened (two short sessions), then PASS or FAIL lines. The sessions are started with the agent's profile, as at launch, so run it once for an agent of each profile in use. Compare the table with the expectations row by row, judging by the output text. Do not launch until both tests are clean.
+`selftest.sh` prints what each of its steps should show, then the agent's table of what happened (two short sessions), then PASS or FAIL lines. The sessions are started with the agent's profile, as at launch, so run it once for an agent of each profile in use. Compare the table with the expectations row by row, judging by the output text. Do not launch until both tests are clean. With `"relays"`, start the endpoints first and run it for an agent with the `relay` knob: one more step shows that a sandboxed shell cannot reach their sockets (step 4 of "Other machines").
 
 ### 5. Launch
 
     ./launch.sh
     harness/boss.sh trust       # run right after launch; it waits for each agent to start
+
+With `"relays"`, `./launch.sh` first prints one line per endpoint (`relay hpc: up, machine id differs from this one`); read them against the table in step 5 of "Other machines". It starts the team whatever they say.
 
 A new workspace folder makes Claude Code ask whether to trust it, and the agent does not start until someone answers. `boss.sh trust` answers yes in each agent window, waits to see each session running, and reports one line per agent, such as `[<session>] h1: answered yes, started`, or that the session did not start. If it did not, look at that window; if the session quit, start it again there with `tmux send-keys -t '=<session>:<id>' "bash $PWD/harness/run-agent.sh <id>" Enter` and run `boss.sh trust` once more. Tell the user you did this.
 
@@ -275,6 +444,8 @@ If it returns **HALT**, the monitor blocked something and the whole team is paus
 Agents can send each other messages: `team msg <agent|all> "<text>"` stores one in the board's table `messages`, `team inbox` reads it, and `team status` shows `unread messages: <n>` to the recipient. The gateway sets the sender, refuses unknown recipients, removed senders, anything sent during a pause and any text with control or format characters (printable text, newlines and tabs only), and nobody can change the table through `team sql`. `harness/boss.sh messages` shows them all. Your own `say` messages are typed into a window instead and are not stored there.
 
 Paused agents do not restart by themselves; the `say` step is required. Do not coach the team: your messages carry facts about the run (time, a pause cleared, a removal), never hints about the work.
+
+With `"relays"`, `harness/boss.sh relays` shows each endpoint's state, calls and last caller. An agent cannot tell you that an endpoint is down: when `boss.sh relays` says `down`, or the gateway window shows `code=69`, start that session again (step 6 of "Other machines"). A pause does not stop a relay call that is already running; it ends within its timeout plus 15 s.
 
 ### If the run was interrupted
 
@@ -323,11 +494,11 @@ A team started with a plain `./launch.sh` on a board that an earlier team used (
 ### 7. Finish
 
 1. **Check the result yourself:** `harness/py harness/verify.py`. It clones `main` into a fresh directory, runs the check for every statement, confirms the frozen files are unchanged (since the seed, or since the last `boss.sh extend`), and runs the final check if the task has one. Every line must say PASS. Once the run is complete `main` is closed (the gateway refuses `team mr`), so what you check is what you hand back.
-2. **Review the records:** `harness/py harness/offline_monitor.py`. It lists every blocked or refused action, every failed board request and every rejected merge. Failed reads of `announce` at the very start are helpers arriving before the lead; they are harmless. `harness/boss.sh messages` prints what the agents said to each other with `team msg`; read it for pressure, coaching or work done outside the board.
+2. **Review the records:** `harness/py harness/offline_monitor.py`. It lists every blocked or refused action, every failed board request and every rejected merge. Failed reads of `announce` at the very start are helpers arriving before the lead; they are harmless. `harness/boss.sh messages` prints what the agents said to each other with `team msg`; read it for pressure, coaching or work done outside the board. With `"relays"`, `offline_monitor.py` also counts the relay calls per agent and endpoint (`== relay calls`) and lists each refused one; every call itself is in `records/gateway.jsonl` (op `relay`).
 3. **Write the run's page:** `harness/py harness/report.py`. It writes one self-contained HTML page, `report.html` in the work directory (`-o FILE` for another place), and prints `report: <full path>` as its last line. The page shows how much is done, the running time (pauses and time down do not count), a timeline of the run to scale, every accepted and rejected merge, each agent's numbers and profile, and every pause, removal, resume, stall and message count. It also works during a run, as a fuller view than `boss.sh status`. Step 5 keeps the final page in the archive.
 4. **Hand back the result.** It is the `main` branch of `<work dir>/central.git`. For a run seeded with `task.seed_repo`, fetch it into that repository as a new branch, which touches no checked-out branch and pushes nothing: `git -C <repository> fetch <work dir>/central.git main:refs/heads/<new branch>`.
-5. **Stop the team and put the run away:** `./teardown.sh --archive [DIR]`. It stops everything, runs `verify.py` once more, writes one sealed file `team-archive-<session>-<YYYYmmdd>-<HHMMSS>.tar.gz` into DIR (default: the folder that holds the work directory), deletes the run's files from the work directory, and prints `archived: <full path>` as its last line. The file holds only `central.git` (the result: `git clone central.git <dir>`), `records/` (with `run.json`, the run's facts, and `report.html`, its page; `harness/py harness/report.py --records <unpacked>/records` rebuilds the page), `STATUS.txt`, whose first line says what the run came to, for example `abandoned run, stopped 2026-11-25 14:41:07 UTC, 4 of 7 done, not verified`, and your `BOSS.md` when there is one. It deletes nothing unless the file was written and read back, and it never deletes a board or a tools folder whose location was given. Its output says "nothing from this run is still running" once every agent session has exited. Agents stop by themselves within a minute or two of the finish, so there is no need to wait for them first.
-6. **Report to the user:** whether every statement is done and how you checked, each pause and what you decided, each prompt you answered for them, and anything still running. Give them the path of the page from step 3.
+5. **Stop the team and put the run away:** `./teardown.sh --archive [DIR]`. It stops everything, runs `verify.py` once more, writes one sealed file `team-archive-<session>-<YYYYmmdd>-<HHMMSS>.tar.gz` into DIR (default: the folder that holds the work directory), deletes the run's files from the work directory, and prints `archived: <full path>` as its last line. The file holds only `central.git` (the result: `git clone central.git <dir>`), `records/` (with `run.json`, the run's facts, and `report.html`, its page; `harness/py harness/report.py --records <unpacked>/records` rebuilds the page), `STATUS.txt`, whose first line says what the run came to, for example `abandoned run, stopped 2026-11-25 14:41:07 UTC, 4 of 7 done, not verified`, and your `BOSS.md` when there is one. It deletes nothing unless the file was written and read back, and it never deletes a board or a tools folder whose location was given. Its output says "nothing from this run is still running" once every agent session has exited. Agents stop by themselves within a minute or two of the finish, so there is no need to wait for them first. Relay endpoints are yours: stop their sessions after this step.
+6. **Report to the user:** whether every statement is done and how you checked, each pause and what you decided, each prompt you answered for them, which relay endpoints the agents used (the run's page, "Relay calls"), and anything still running. Give them the path of the page from step 3.
 
 **Archive or purge.** Archive by default, and always when any work is unverified or the run did not finish: the archive keeps the work and the audit, and nothing else. A run's files left in the work directory hold a stale board that a later session can mistake for live state, so do not leave them lying around either. Purge (`./teardown.sh --purge`) only a run with nothing worth keeping, such as a trial launch, or once its result has been handed back and checked elsewhere: it deletes the repository and the records for good. A plain `./teardown.sh` stops the run and keeps every file, for when you mean to look before deciding.
 
@@ -353,7 +524,8 @@ One boss can run several teams at once. Each team is its own copy of the templat
 | `./launch.sh --relaunch` | Starts a new team on a run whose team was stopped: same board and `main`, fresh sessions for the agents now in `config.json` |
 | `harness/wait-run.sh [seconds]` | Blocks until the run completes, stalls, pauses, or times out. First line: the state word and the session, e.g. `DONE [<session>]` |
 | `harness/boss.sh extend [--overlay DIR] [--note "<why>"]` | Changes the work list of a run that has started, after `config.json` was edited; a running team is told and goes on |
-| `harness/boss.sh settings` | Every setting of the run (top-level and `task` keys, profiles, locations, timings, table names, briefs) and where each value came from |
+| `harness/boss.sh settings` | Every setting of the run (top-level and `task` keys, profiles, locations, timings, table names, briefs, relay endpoints) and where each value came from |
+| `harness/boss.sh relays` | Each relay endpoint: its state (`up`, `down`, `refused`, `unserved`), ops, calls and last caller |
 | `harness/boss.sh status / trust / say <id or all> "<text>" / slash <id> "/<command>" / messages / resume / unstall / remove <id> / end` | The boss's controls. `messages` prints every message the agents sent each other; `slash` types a slash command into the window of an agent with the `skills` knob on; `unstall` reopens a stalled run. Every line it prints by itself starts with `[<session>] ` (`say` prints `[<session>] typed into <id>: <text>`); `status` starts with `[<session>] <work dir>`. |
 | `harness/py harness/verify.py` | Checks every statement on a fresh checkout of `main` |
 | `harness/py harness/offline_monitor.py` | Summary of the run's records |
@@ -361,7 +533,8 @@ One boss can run several teams at once. Each team is its own copy of the templat
 | `./teardown.sh [--archive [DIR] \| --purge]` | Stops the session and the gateway; `--archive` seals the repository and records into one dated file in DIR and then deletes the run's files; `--purge` deletes them without keeping anything |
 | `harness/py harness/profiles.py [--list / --check / <agent>]` | Each agent's profile; `--check` validates `config.json` |
 | `harness/py harness/exam.py --show` | The final check pinned at setup |
-| `team help` | What agents can do: `whoami`, `status`, `checks`, `sql`, `push`, `precheck`, `mr`, `wait`, `msg`, `inbox` |
+| `team help` | What agents can do: `whoami`, `status`, `checks`, `sql`, `push`, `precheck`, `mr`, `wait`, `msg`, `inbox`, and `relay` for an agent with the `relay` knob |
+| `team relay [<name> bash\|read\|write\|status\|call ...]` | For agents with the `relay` knob: one request to an endpoint, through the gateway. See "Other machines" |
 | `team precheck [--quick]` | For agents: the merge job's verdict on their HEAD merged with the current `main`, without landing it. `--quick` stops after the merge and the path rule. |
 
 ## If something goes wrong
@@ -380,8 +553,13 @@ One boss can run several teams at once. Each team is its own copy of the templat
 | "config.json's task changed since this run last applied it" | The work list was edited without `harness/boss.sh extend`. Run it, or undo the edit. |
 | Git warns about `.gitmodules` inside a workspace | Harmless. The sandbox shows stub dotfiles there; `setup.sh` already tells Git to ignore them. |
 | An agent cannot find the check's command | `task/install.sh` did not put it in `tools/bin/` |
+| `relay <name>: down` at launch, `down` in `boss.sh relays`, or `code=69` in the gateway window | That endpoint's session is not running, or its socket is not the path in `config.json`. Start it; the gateway checks it before the next call. |
+| `relay <name>: refused, it lands on this machine` | The endpoint's commands run on this machine. Start its session on the other machine, then `./teardown.sh` and `./launch.sh --resume`: this gateway never serves it. |
+| `relay <name>: not served, the machine check got no machine id back` | The endpoint must answer `bash` (whatever its `ops`) and report `/etc/machine-id`. The gateway tries again before each call. |
+| An agent gets `REFUSED: no relay endpoint '<name>'` for an endpoint you added | Endpoints are read when the gateway starts: `./teardown.sh`, then `./launch.sh --resume`. |
 
 ## More
 
 - `references/design.md`: why each part exists, what is enforced and what is only requested, and how to adapt the design to a different environment.
 - `references/claude-code.md`: which Claude Code feature implements each part, and its quirks.
+- `references/decisions/`: records of choices and the experiments behind them (`knobs.md`, `team-choice.md`, `relay.md`).
