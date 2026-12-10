@@ -1455,16 +1455,33 @@ def serve(agent):
     req_dir, resp_dir = base + "/req", base + "/resp"
     stuck = set()        # request names that cannot be removed: answered once, then skipped
 
-    def answer(rid, code, out, err=""):
-        if os.path.realpath(resp_dir) != resp_dir:
-            return
-        tmp = os.path.join(resp_dir, rid + ".tmp")
+    def spool(name):
+        """The agent's .gw/<name> folder as an fd, each step opened without following a link: the
+        agent can put links in place of .gw, of .gw/<name> and of any file in them."""
+        fds = []
         try:
-            with open(tmp, "w") as f:
+            for part in (WSDIR + "/" + agent, ".gw", name):
+                fds.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fds[-1] if fds else None))
+            return fds.pop()
+        finally:
+            for fd in fds:
+                os.close(fd)
+
+    def answer(rid, code, out, err=""):
+        # A new file of a random name, renamed within the folder: a link the agent planted under
+        # the answer's name (or any other) is replaced, never followed.
+        d, tmp = None, ".%s.%s.tmp" % (rid, uuid.uuid4().hex)
+        try:
+            d = spool("resp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=d)
+            with os.fdopen(fd, "w") as f:
                 json.dump(dict(code=code, out=out, err=err), f)
-            os.rename(tmp, os.path.join(resp_dir, rid + ".json"))
+            os.rename(tmp, rid + ".json", src_dir_fd=d, dst_dir_fd=d)
         except OSError as e:     # the agent's own spool is broken; keep serving the others
             print("%s %s: answer not written: %s" % (time.strftime("%H:%M:%S"), agent, e), flush=True)
+        finally:
+            if d is not None:
+                os.close(d)
 
     for attempt in range(50):          # a locked board at start-up must not cost an agent its door
         try:

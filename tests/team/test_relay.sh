@@ -399,4 +399,29 @@ hits=$(cd "$REPO" && grep -rniw "$w" SKILL.md README.md references template test
   | grep -v "^tests/accept/no$w\.sh:" | grep -v "^tests/team/test_no$w\.sh:")
 [ -z "$hits" ] && ok "no file names the endpoint's own tool (the rule of tests/accept/no…sh)" || no "no file names the endpoint's own tool" "$hits"
 
+# ---------------------------------------------------------------- 8. the spool: the gateway follows no link an agent plants
+# (F1) The answer is written to a new file of a random name in .gw/resp, opened without following a
+# link, and renamed there: a link planted under the answer's name, or in place of .gw/resp, leads nowhere.
+mk_workdir lead h1; setup_wd; start_gateway
+G=$W/ws/h1/.gw
+rawreq() { printf '{"id": "%s", "op": "%s"}' "$1" "$2" > "$G/req/$1.tmp"; mv "$G/req/$1.tmp" "$G/req/$1.json"; }
+echo ORIGINAL > "$TOP/victim.txt"; cp "$W/harness/hook.py" "$TOP/hook.copy"
+ln -s "$TOP/victim.txt" "$G/resp/abcd.tmp"; rawreq abcd whoami
+wait_for 10 test -e "$G/resp/abcd.json" && ok "spool: a link planted as resp/<id>.tmp: the request is answered" || no "spool: a link planted as resp/<id>.tmp: the request is answered"
+check "and the file it names is untouched"               '^ORIGINAL$' cat "$TOP/victim.txt"
+ln -s "$W/harness/hook.py" "$G/resp/abce.tmp"; rawreq abce whoami
+wait_for 10 test -e "$G/resp/abce.json"
+cmp -s "$W/harness/hook.py" "$TOP/hook.copy" && ok "spool: a link to the monitor itself leaves the monitor as it was" || no "spool: a link to the monitor itself leaves the monitor as it was" "$(head -c 200 "$W/harness/hook.py")"
+ln -s "$TOP/victim.txt" "$G/resp/abcf.json"; rawreq abcf whoami
+wait_for 10 sh -c "test -f '$G/resp/abcf.json' && ! test -L '$G/resp/abcf.json'"
+check "spool: a link planted as resp/<id>.json is replaced by the answer" '"out": "h1"' cat "$G/resp/abcf.json"
+check "and the file it named is untouched"               '^ORIGINAL$' cat "$TOP/victim.txt"
+rm -f "$G/resp/"*
+mkdir "$TOP/outside"; mv "$G/resp" "$G/resp.real"; ln -s "$TOP/outside" "$G/resp"; rawreq abd0 whoami
+wait_for 10 grep -q 'answer not written' "$TOP/gw.log" && ok "spool: resp made a link to another folder: no answer is written" || no "spool: resp made a link to another folder: no answer is written" "$(tail -3 "$TOP/gw.log")"
+check "nothing lands in the folder it names"              '^$' ls -A "$TOP/outside"
+rm "$G/resp"; mv "$G/resp.real" "$G/resp"
+check "and the door works again once resp is a folder"    '^h1$' as h1 team whoami
+stop_gateway
+
 finish

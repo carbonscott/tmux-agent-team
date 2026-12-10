@@ -118,16 +118,18 @@ def answer(req):
 
 def serve(conn):
     try:
-        data = b""
-        while b"\n" not in data:
+        data = bytearray()          # linear in the request's size: a large write is not slowed here
+        while True:
             chunk = conn.recv(1 << 16)
             if not chunk:
                 break
             data += chunk
-        line = data.split(b"\n", 1)[0]
+            if b"\n" in chunk:
+                break
+        line = bytes(data).split(b"\n", 1)[0]
         try:
             req = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             req = None
         if not isinstance(req, dict):
             req = {"unreadable": line[:200].decode(errors="replace")}
