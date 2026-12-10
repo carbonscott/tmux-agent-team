@@ -1046,12 +1046,13 @@ def forward(ep, rid, line, wait, ident=None):
     """Send one line to the endpoint and read one line back, all within wait seconds, reading no
     more than the endpoint's cap. ident: the socket the machine check saw; nothing is sent when the
     path names another one by then. rid: the id the answer must carry. Returns (answer, None) or
-    (None, (kind, why)), kind one of down, slow, big, bad, moved, astray."""
+    (None, (kind, why)), kind one of down, lost (down once the line was sent), slow, big, bad,
+    moved, astray."""
     if ident is None:           # no socket was checked: nothing is sent
         return None, ("moved", "no socket was checked at its path")
     end = time.monotonic() + wait
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    buf = bytearray()
+    buf, sent = bytearray(), False
     try:
         s.settimeout(max(0.01, end - time.monotonic()))
         s.connect(ep["socket"])
@@ -1059,6 +1060,7 @@ def forward(ep, rid, line, wait, ident=None):
             return None, ("moved", "its socket was replaced after the machine check")
         s.settimeout(max(0.01, end - time.monotonic()))
         s.sendall(line)
+        sent = True
         try:
             s.shutdown(socket.SHUT_WR)
         except OSError:
@@ -1080,11 +1082,11 @@ def forward(ep, rid, line, wait, ident=None):
     except socket.timeout:
         return None, ("slow", "no answer within %d s" % wait)
     except (OSError, ValueError) as e:
-        return None, ("down", str(e) or type(e).__name__)
+        return None, ("lost" if sent else "down", str(e) or type(e).__name__)
     finally:
         s.close()
     if not buf:
-        return None, ("down", "it closed the connection without an answer")
+        return None, ("lost" if sent else "down", "it closed the connection without an answer")
     data, buf = bytes(buf), None
     if len(data) > MAX_REQUEST and not lean(data):      # parsing it could cost many times its size
         return None, ("bad", "an answer over 1 MiB that is not mostly text in JSON strings")
@@ -1125,7 +1127,7 @@ def machine_check(ep):
     d = (r or {}).get("data") if (r or {}).get("ok") is True else None
     got = ids_of(d["stdout"]) if isinstance(d, dict) and isinstance(d.get("stdout"), str) else {}
     same = [k for k in got if HERE.get(k, set()) & got[k]]
-    if fail and fail[0] in ("down", "slow", "moved"):
+    if fail and fail[0] in ("down", "lost", "slow", "moved"):
         state, why = "down", "not answering (%s)" % fail[1]
     elif fail and fail[0] == "astray":
         state, why = "unchecked", OUT_OF_STEP
@@ -1344,6 +1346,10 @@ def do_relay(agent, req):
             unchecked(ep, "its socket was replaced after the machine check")
         if fail[0] in ("down", "moved"):
             return DOWN, "", detail, NOT_ANSWERING % name, extra
+        if fail[0] == "lost":       # the line was sent: what it asked for may have been done
+            return DOWN, "", detail, ("relay %s is not answering: it closed the connection after the call was sent, "
+                                      "so the command may have run there. The boss must start its session "
+                                      "again.\n" % name), extra
         if fail[0] == "slow":
             return CUT, "", detail, ("relay %s did not answer within %d s, so the call was cut off; it may have run "
                                      "there, or may still be running.\n" % (name, wait)), extra

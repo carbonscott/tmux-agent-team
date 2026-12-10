@@ -578,4 +578,15 @@ setup_wd; start_gateway; wait_for 10 grep -q 'relay zero: up' "$TOP/gw.log"
 check "ok: an answer with ok 0 is an error, exit 1, and nothing of it is printed" '^exit=1 err=Error: relay zero gave an answer without ok true or false\. out=$' run h1 zero bash 'make'
 stop_gateway
 
+# ---------------------------------------------------------------- 14. an endpoint that dies after it took the call
+# (F9) Still exit 69, but the message says the call was sent and may have run.
+mk_workdir lead h1
+stub die --mode die
+setcfg relays "{$(ep die), $(ep gone)}"; setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}}'
+setup_wd; start_gateway; wait_for 10 grep -q 'relay die: up' "$TOP/gw.log"
+check "died: an endpoint that takes the call and closes: exit 69, the command may have run" \
+  '^exit=69 err=relay die is not answering: it closed the connection after the call was sent, so the command may have run there\. The boss must start its session again\. out=$' run h1 die bash 'echo x'
+check "died: one that was never reached keeps the plain message" '^exit=69 err=relay gone is not answering: the boss must start its session\. out=$' run h1 gone bash 'echo x'
+stop_gateway
+
 finish
