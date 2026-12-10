@@ -62,7 +62,7 @@ work directory, where the agents' sandbox and the merge job's sandbox can both r
 | Reading the owner's files in the home directory (`~/.claude/history.jsonl`, `~/.claude/projects/`, credentials, any dot-folder) | Enforced for shell commands by the sandbox: every entry of `~/.claude` but `shell-snapshots/` and every dot-entry of `~` but the shell's own files, user-installed programs under `.local` and the uv and pip caches are hidden (`mk_settings.py`, run again at every launch). `~/.gitconfig` is hidden too, so the agents' environment sets `GIT_CONFIG_GLOBAL=/dev/null`. The monitor also pauses the team on the bare words `.claude` and `.ssh`, which a quoted or built path can get past. |
 | The three rows above, in an unwalled run (`"sandbox": false`) | Requested for that run, not enforced: the sandbox is off, so only the monitor's fixed rules stand between the shell and those places, and they judge the command text. See "An unwalled run" below for every guarantee that changes. |
 | Board permissions, statement time limit, atomic claims, one transaction per request | Enforced by the gateway (tested) |
-| Every request answered | A request file the gateway cannot serve (over 1 MiB, not JSON, a link) is answered with an error and logged, never dropped (tested with stubs) |
+| Every request answered | A request file the gateway cannot serve (over 1 MiB, or over an endpoint's `max_transfer_mib` for a relay request; not JSON; a link) is answered with an error and logged, never dropped (tested with stubs) |
 | Only checked work reaches `main`; frozen paths; no direct pushes | Enforced by the merge job (tested) |
 | `main` is closed once the run is complete | Enforced by the gateway: after `state/DONE`, `team mr` and `team precheck` are refused, also for a request that was waiting for the merge lock when the run completed; `status`, `sql`, `msg` and `push` (to the agent's own branch) still answer. Chosen after the live proof run, where a merge was accepted three minutes after completion: a late merge could only land if every statement still passed, but it would move `main` under the boss's `verify.py` and hand-back. Tested with stubs. |
 | A statement's own check (`task.checks`) | Enforced by the merge job and `verify.py` exactly like `task.check`; shown only by stub-based tests |
@@ -92,6 +92,11 @@ work directory, where the agents' sandbox and the merge job's sandbox can both r
 | Tool calls made inside a subagent (`subagents` on) | Shown live (the profiles proof run, Claude Code 2.1.331 and 2.1.332): the `PreToolUse` hook fires for them and the shell sandbox applies to them. A subagent's `head -1 harness/gateway.py` and its `Write` outside the workspace were blocked and paused the team, the pause named the parent agent, and the records tag each such call with a `subagent` field (19 recorded; `offline_monitor.py` counts them). |
 | Skills and slash commands (`skills` on) | Each skill call passes the monitor and is recorded; the team skill itself is refused. What a skill then asks for goes through the monitor call by call. `/loop` and `/goal` are a second loop beside the Stop hook: they can keep an agent busy, never let it past a pause, a removal or the merge job. |
 | Connectors (MCP servers) | Off in every profile (`--strict-mcp-config`, no server given). A connector acts outside the shell sandbox with its own credentials, and the monitor cannot judge what it does. Live sessions were still offered `EndConversation` and a plugin's tool (`mcp__easel__chart`) in every profile; the monitor refuses both, as it refuses every tool a profile does not grant. |
+| Relay calls (`team relay`) | Enforced by the gateway (tested with stub endpoints; not yet in a real run): only an agent whose profile has the `relay` knob (read from `config.json` at each call), only an endpoint named in `relays`, only a command in its `ops`; refused during a pause, after time up, a stall or a removal, answered after the run completes; at most `max_transfer_mib` each way, while every other request keeps 1 MiB; cut off at the call's time plus 15 s; one call at a time per agent; each call logged under the true sender, a write as path, size and sha256. |
+| Relay endpoints out of the agents' shells | Enforced by the sandbox: a sandboxed shell cannot create a Unix socket, so only the gateway reaches an endpoint (seen in a live session; `selftest.sh` tries every endpoint's socket before launch, a step shown only with a stand-in for `claude`). Requested only in an unwalled run, where `setup.sh` and `launch.sh` warn. |
+| An endpoint that lands on this machine | Refused by the gateway, best effort: before serving an endpoint it asks for the machine id and boot id where its commands run, and never serves one that matches this machine's, for as long as it runs. It cannot see a machine that mounts this machine's disk, nor a command run there that connects back here (tested with stub endpoints). |
+| What runs on the other machine | Not enforced. The other machine has no walls; what an agent runs there runs as the account of the boss's session. The monitor's rules drop quoted text, so they do not judge the remote command. The gateway log is the record. |
+| A pause during a relay call | Not enforced for the call already running: an endpoint has no cancel, so the call ends within its time plus 15 s and the next one is refused (tested with a stub endpoint). |
 
 Exercised since: every profile, in the profiles proof run (one probe session per profile, and
 one live team of the example task with a `sealed` lead and `research`, `allied` and `open`
@@ -100,7 +105,8 @@ the monitor then refused; fixed since, not yet re-shown). Not yet exercised in a
 splitting a task, moving a helper between crews, the
 five-minute reminder, a slow check, a helper dying mid-task, a stalled run, teams larger than four,
 resuming a run after a real crash (`launch.sh --resume` has run only against stub tmux and
-claude), and archiving a real run (`teardown.sh --archive`). The run report (`report.py`) has been
+claude), archiving a real run (`teardown.sh --archive`), and `team relay` to a real endpoint
+(tested with stub endpoints only). The run report (`report.py`) has been
 rendered from a real run's records (seven agents, 33 minutes) and from a real archive older than
 `run.json` (through its `STATUS.txt`); an archive with `run.json` has been written only in
 stub-based tests.
@@ -133,6 +139,7 @@ and 9 leaned on it:
 | Only the merge job moves `main` | Enforced | Requested. The pre-receive hook refuses pushes, but `central.git` can be written directly. The merge job's checks can be edited. |
 | A pause holds | Enforced | Requested. `state/HALT` can be deleted. |
 | Records out of reach | Enforced | Requested. `records/` can be rewritten. |
+| Only the gateway reaches a relay endpoint | Enforced (sandbox) | Requested. An agent's shell can connect to the endpoint's socket and go past the gateway's checks and log, so the relay adds only the log. `setup.sh` and `launch.sh` warn. |
 
 An unwalled run says so wherever the boss looks: `setup.sh` and `launch.sh` print a warning,
 `boss.sh status` and `offline_monitor.py` print a line, the run's page and the archive's
@@ -182,11 +189,12 @@ one: the shell sandbox is identical in the first four (no network domains, and t
 team on a Bash call that asks for one with `allowed_domains`), and the monitor
 refuses whatever the profile does not grant. `remote`, below, is the exception.
 
-A profile is a set of four knobs: `web` (`WebSearch`, `WebFetch`), `subagents` (`Agent`, and
-`SubagentHandback` from inside a subagent), `skills` (`Skill` and slash commands) and
-`shell_net` (the shell's `profiles.NET_CMDS`, unwalled runs only). The five named profiles are
-presets for knob sets (`sealed` none, `research` `web`, `allied` adds `subagents`, `open` adds
-`skills`, `remote` all four), and each starts exactly the session it did when they were a fixed
+A profile is a set of five knobs: `web` (`WebSearch`, `WebFetch`), `subagents` (`Agent`, and
+`SubagentHandback` from inside a subagent), `skills` (`Skill` and slash commands),
+`shell_net` (the shell's `profiles.NET_CMDS`, unwalled runs only) and `relay` (`team relay`,
+below). The five named profiles are presets for sets of the first four knobs (`sealed` none,
+`research` `web`, `allied` adds `subagents`, `open` adds `skills`, `remote` all four of them; no
+preset has `relay`), and each starts exactly the session it did when they were a fixed
 list. `config.json` may also give a knob object (`{"base": "open", "web": false}`) or a
 name from its `"profiles"` map. One function in `harness/profiles.py` resolves every one of
 them; the monitor, `run-agent.sh`, `selftest.sh`, `boss.sh`, `offline_monitor.py`, `report.py`
@@ -220,6 +228,103 @@ an address the rule does not list): it guards against mistakes, as everything do
 unwalled run. `allowed_domains` means nothing with the sandbox off, so with `shell_net` it is
 refused without a pause. What the agent does on the other machine is out of the monitor's
 sight: it sees the command line, not what runs there. Tested with stubs only.
+
+`relay` is the other way to another machine, and the opposite of `shell_net`: it adds no tool
+and opens nothing in the shell, so it is allowed with the sandbox on and keeps every wall. It
+only lets the gateway carry the agent's requests to the endpoints the boss named. See the next
+section.
+
+## Other machines: the relay
+
+An unwalled run was the only way for an agent to reach another machine, and it gives up every
+wall for every agent. The relay adds one gateway operation instead. An agent whose profile has
+the `relay` knob runs `team relay <name> ...`; `team` writes a request file in the agent's own
+spool (`.gw/req`), the one channel the sandbox already allows; the gateway, outside the
+sandboxes, checks it, sends one JSON line to the endpoint's Unix socket, reads one line back,
+logs the call and writes the answer file. An endpoint is a process listening on a Unix socket
+that takes one JSON line and returns one. The boss starts it, typically as a session holding
+an SSH connection to the other machine, and names its socket in `config.json` under `relays`.
+The request crosses as a file because a sandboxed shell cannot open a Unix socket
+(`claude-code.md`, "Quirks"); for the same reason only the gateway can reach an endpoint.
+
+The gateway makes six checks, in this order:
+
+1. **The door is open.** The rules every request meets: a pause, a removal, a stall and the
+   end of the time refuse. A run that is complete still answers, because an agent may need to
+   cancel the jobs it started there.
+2. **The sender's profile has the `relay` knob.** The sender is the spool the request came
+   in by, as for every request; the knob is read from `config.json` at each call.
+3. **The endpoint is known, not refused by the machine check, and allows the command** (its
+   `ops`).
+4. **The request is within the endpoint's limits:** its size within `max_transfer_mib`, its
+   time within `timeout_s` (a call takes 100 s unless it asks for more, and asking for more than
+   `timeout_s` gets `timeout_s`), and its arguments of the right types.
+5. **Forward and wait.** The machine check first, when it is due; then connect, send one line
+   and read one line back, all within the call's time plus 15 s, reading no more than
+   `max_transfer_mib`.
+6. **Log and answer.** One line in `records/gateway.jsonl` under the true sender, with the
+   endpoint and the command; the answer file carries stdout (`out`), stderr (`err`) and the exit
+   status (`code`).
+
+The wire format, for anyone who brings an endpoint of their own:
+
+    agent -> gateway, .gw/req/<id>.json:
+      {"id": "7c1e...", "op": "relay", "endpoint": "hpc", "cmd": "bash", "args": {"command": "squeue -u $USER"}}
+    gateway -> endpoint, one line:
+      {"id": "a41f09c2", "cmd": "bash", "args": {"command": "squeue -u $USER", "timeout": 100}}
+    endpoint -> gateway, one line:
+      {"id": "a41f09c2", "ok": true, "data": {"stdout": "...", "stderr": "", "exit_code": 0}}
+    gateway -> agent, .gw/resp/<id>.json:
+      {"code": 0, "out": "...", "err": ""}
+
+The endpoint answers `bash` (`args`: `command`, `timeout`, and `max_output`, `cwd` when the
+agent gives them) with `stdout`, `stderr` and an integer `exit_code`, -1 for a command that
+timed out; `read` (`path`, and `offset`, `limit`, `raw`, `timeout` when given) with `content`;
+`write` (`path`, `content`, and `timeout` when given) with any object; any other command in `ops` with any `data`, which `team
+relay ... call` prints as JSON. A failure is `{"ok": false, "error": "..."}`, printed as
+`Error: ...`. The gateway checks every field of an answer before it uses it: an answer without
+the fields its command needs, over the cap, or not JSON is an error for the agent, never a crash.
+A write is reported with the path the agent asked for and the bytes the gateway sent, never the
+endpoint's own path, which would name the remote account and its home.
+
+**The machine check.** A session that landed on this machine would be a way out of every
+sandbox, to the board, `main` and the owner's home. So before it serves an endpoint the gateway
+sends it one `bash` command of its own (whatever `ops` says: `ops` limits the agents, not the
+gateway) that prints the machine id (`/etc/machine-id`) and boot id
+(`/proc/sys/kernel/random/boot_id`) where it runs, and compares them with this machine's. The
+boot id also catches a container on this machine's kernel. An endpoint is served only after a
+check that succeeded and found other ids. The check runs at launch (`launch.sh` prints one line
+per endpoint), when the gateway starts, before each call while the endpoint is not served, and
+again whenever the socket's path names a new file (a restarted session). A match is refused for
+as long as that gateway runs; a check that gets no id back leaves the endpoint unserved until
+one succeeds. It is best effort: it cannot see a machine that mounts this machine's disk, nor
+a command run there that connects back here.
+
+**Sizes.** Every request file keeps the 1 MiB limit, except a relay request from an agent with
+the knob to a known endpoint, which may be as large as that endpoint's `max_transfer_mib` (32
+MiB by default, 1 to 256). That is decided on the request as parsed, never on its first bytes,
+so no other request can borrow the relay's limit. Answers are read up to the same limit. Content
+travels inside JSON, whole, at three hops (the request file, one line through the endpoint, the
+agent's terminal), so the relay carries text only and no file larger than the limit.
+
+**The client.** `bin/team` does not read `config.json`. The harness puts the longest call any
+endpoint allows in each agent's environment (`TEAM_RELAY_MAX_S`), as it does for `team wait`, and
+the client waits for an answer for the call's time plus the gateway's 15 s and a margin.
+
+**What it keeps and what it does not.** Identity comes from the spool (rule 3), there is still
+one door (rule 4), the walls are unchanged (rule 5), and every call is in the records (rule 9).
+The other machine is outside all of them: it has no walls, what an agent runs there runs as the
+account of the boss's session, and the monitor's rules, which drop quoted text, do not judge the
+remote command. A pause refuses the next call but cannot stop one already running, and an
+agent's calls run one at a time, holding its other requests until each ends. Endpoints are read
+when the gateway starts, so adding one needs a new gateway (`./teardown.sh`, then
+`./launch.sh --resume` or `--relaunch`). In an unwalled run the relay adds only the log.
+
+Not in this design: messages over `max_transfer_mib`, binary files, streaming output, cancelling
+a call on a pause, per-endpoint lists of agents, and large-file transfers (`get` and `put`, run by
+the gateway with `rsync`, are left for a later change). `references/decisions/relay.md` records
+the decisions and the options not taken. Tested with stub endpoints only
+(`tests/team/test_relay.sh`); no team has used it in a real run yet.
 
 ## Adapting it
 
