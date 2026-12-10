@@ -44,14 +44,15 @@ agent and the boss can read them. Orders, claims and plans still belong in the b
 RELAY_USAGE = """usage:
   team relay                  the machines you may use, and what each allows
   team relay <name> bash '<command>' [--timeout N] [--max-output N] [--cwd DIR]
-  team relay <name> read <path> [--offset N] [--limit N] [--raw]
-  team relay <name> write <path> [--file F]       the text of F, or of stdin
+  team relay <name> read <path> [--offset N] [--limit N] [--raw] [--timeout N]
+  team relay <name> write <path> [--file F] [--timeout N]     the text of F, or of stdin
   team relay <name> status                        whether its session answers
-  team relay <name> call <command> '<JSON object>'   any command it allows, sent as it is (- : stdin)
+  team relay <name> call <command> '<JSON object>' [--timeout N]   any command it allows, as it is (- : stdin)
 A call ends after 100 s; --timeout N asks for more, up to the machine's limit. Paths are on that
 machine. read numbers its lines (2000 at most) unless --raw. Output is that machine's: stdout,
-then stderr, then [exit code: N]. Exit status: the remote command's own; 124 when it timed out,
-69 when the machine is not answering, 2 refused, 3 the team is paused, 4 the run is over for you.
+then stderr, then [exit code: N]. Exit status: the remote command's own; 1 when the machine
+answered with an error (Error: ...); 124 when the call timed out; 69 when the machine is not
+answering; 2 refused; 3 the team is paused; 4 the run is over for you.
 """
 
 

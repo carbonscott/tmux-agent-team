@@ -16,7 +16,8 @@
 #                               (task.statements, task.checks, ...): DIR holds the files to add to main.
 #                               A running team is told and goes on; see harness/extend.py
 #   boss.sh settings            every setting of this run (locations, timings, table names, briefs)
-#   boss.sh relays              each relay endpoint (config.json "relays"): up, down or refused, its ops, calls, last caller
+#   boss.sh relays              each relay endpoint (config.json "relays"): up, down, refused or unchecked, as the gateway
+#                               last found it, and its ops, calls and last caller
 R=$(cd "$(dirname "$0")/.." && pwd); cfg() { "$R/harness/py" "$R/harness/cfg.py" "$1"; }
 eval "$("$R/harness/py" "$R/harness/conf.py" --sh-pinned)"; S=$SESSION
 p() { printf '[%s] %s\n' "$S" "$*"; }    # every line boss.sh prints by itself names its team
@@ -101,5 +102,5 @@ for f, need in (('deadline', True), ('stall_from', False)):
           else p "no team is running: ./launch.sh --relaunch starts a new one on this work list"; fi;;
   settings) "$R/harness/py" "$R/harness/conf.py" --show;;
   relays) "$R/harness/py" "$R/harness/relays.py" table;;
-  *)      sed -n 2,19p "$0";;
+  *)      sed -n 2,20p "$0";;
 esac

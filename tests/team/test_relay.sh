@@ -170,6 +170,9 @@ for bad in "hpc" "hpc bash" "hpc bash ls --timeout 0" "hpc read" "hpc frob x" "h
   as h1 team relay $bad >/dev/null 2>&1; [ $? = 2 ] && ok "a usage error is exit 2: team relay $bad" || no "a usage error is exit 2: team relay $bad"
 done
 check "team relay help shows the flags"                   '--max-output N.*--cwd DIR' as h1 team relay help
+check "help: --timeout N for read, write and call too (D2)" '^3$' sh -c "cd '$W/ws/h1' && PATH='$W/bin:$PATH' team relay help | grep -cE '(read|write|call) .*\[--timeout N\]'"
+check "help: and exit status 1, an error from the machine (D2)" '1 when the machine' as h1 team relay help
+check "boss.sh's usage names the four states (D2)"        'up, down, refused or unchecked' sh -c "cd '$W' && harness/boss.sh help"
 check "team help lists team relay"                        'team relay <name>' as h1 team help
 
 # 2. an agent without the knob is refused, and the refusal is logged
