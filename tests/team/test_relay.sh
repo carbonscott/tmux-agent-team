@@ -632,4 +632,17 @@ start_gateway; wait_for 10 grep -q 'relay up1: up' "$TOP/gw.log"
 check "view: once the gateway has checked it: up"       '^up1 +up +read write bash +0 +-$' sh -c "cd '$W' && harness/boss.sh relays"
 stop_gateway
 
+# ---------------------------------------------------------------- 17. the socket's path must be a socket itself, not a link to one
+# (N4) The gateway connects only to a path that is itself a socket: a link (here to a live endpoint) is
+# never followed, at the machine check or at a call.
+mk_workdir lead h1
+stub real --root "$TOP"; ln -s "$SOCKD/real.sock" "$SOCKD/link.sock"
+setcfg relays "{$(ep link)}"; setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}}'; setup_wd
+n0=$(cat "$SOCKD/real.log" 2>/dev/null | wc -l)
+check "link: launch.sh does not serve a socket path that is a link" '^relay link: not served, its path is not a socket but a link or another file' sh -c "cd '$W' && python3 harness/gateway.py --relays check"
+start_gateway; wait_for 10 grep -q 'relay link: ' "$TOP/gw.log"
+check "link: an agent's call is refused"                '^exit=2 err=REFUSED: relay link is not served: its path is not a socket but a link' run h1 link bash 'echo x'
+[ "$(cat "$SOCKD/real.log" 2>/dev/null | wc -l)" = "$n0" ] && ok "link: the endpoint behind the link got nothing, not even a machine check" || no "link: the endpoint behind the link got nothing" "$(cat "$SOCKD/real.log")"
+stop_gateway
+
 finish

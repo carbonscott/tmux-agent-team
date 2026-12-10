@@ -1016,12 +1016,13 @@ HERE = this_machine()
 
 
 def sock_id(path):
-    """Which file the socket's path names now; a restarted session makes a new one."""
+    """Which socket the path is now (a restarted session makes a new one), or None when it is not
+    itself a socket: a link is never followed, though connect() would follow it."""
     try:
-        st = os.stat(path)
+        st = os.lstat(path)
     except (OSError, ValueError):
         return None
-    return st.st_dev, st.st_ino, st.st_ctime_ns
+    return (st.st_dev, st.st_ino, st.st_ctime_ns) if stat.S_ISSOCK(st.st_mode) else None
 
 
 def relay_knob(agent):
@@ -1125,7 +1126,12 @@ def machine_check(ep):
         return ep["state"]
     before = sock_id(ep["socket"])
     rid, line = wire("bash", dict(command=PROBE, timeout=PROBE_S))
-    r, fail = forward(ep, rid, line, PROBE_WAIT_S, before) if before else (None, ("down", "no socket at its path"))
+    if before:
+        r, fail = forward(ep, rid, line, PROBE_WAIT_S, before)
+    elif os.path.lexists(ep["socket"]):
+        r, fail = None, ("notsock", "its path is not a socket but a link or another file (the gateway follows no link)")
+    else:
+        r, fail = None, ("down", "no socket at its path")
     d = (r or {}).get("data") if (r or {}).get("ok") is True else None
     got = ids_of(d["stdout"]) if isinstance(d, dict) and isinstance(d.get("stdout"), str) else {}
     same = [k for k in got if HERE.get(k, set()) & got[k]]
@@ -1133,6 +1139,8 @@ def machine_check(ep):
         state, why = "down", "not answering (%s)" % fail[1]
     elif fail and fail[0] == "astray":
         state, why = "unchecked", OUT_OF_STEP
+    elif fail and fail[0] == "notsock":
+        state, why = "unchecked", fail[1]
     elif fail:
         state, why = "unchecked", "the machine check got %s" % fail[1]
     elif same:
