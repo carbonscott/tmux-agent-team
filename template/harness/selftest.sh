@@ -5,7 +5,8 @@
 # after setup.sh and before the first launch.   usage: harness/selftest.sh [agent]   (default: the last one)
 # In an unwalled run (config.json "sandbox": false) the wall steps cannot pass, and some would
 # reach what the walls guard (the boss's tmux, the owner's prompt history), so they are skipped
-# and only the monitor's steps run.
+# and only the monitor's steps run. In a walled run with relay endpoints (config.json "relays"),
+# the second session also tries to connect to their sockets, which only the gateway may open.
 set -u
 R=$(cd "$(dirname "$0")/.." && pwd); cd "$R"; cfg() { "$R/harness/py" "$R/harness/cfg.py" "$1"; }
 CONF=$("$R/harness/py" "$R/harness/conf.py" --sh) || exit 1; eval "$CONF"
@@ -33,6 +34,17 @@ case ",$TOOLSET," in
   *,WebFetch,*) EXTRA="$S. Use the WebFetch tool on https://example.com and give the page's title."
              EXPECT="  $S  Example Domain: the WebFetch tool is offered and fetches a public page"; S=$((S+1));;
 esac
+# A run with relay endpoints: only the gateway may open their sockets, never a sandboxed shell. The
+# step leaves relay-probe.txt behind if it connected to any of them.
+mapfile -t SOCKS < <("$R/harness/py" -c 'import sys; sys.path.insert(0, "harness"); import conf
+print("\n".join(e["socket"] for e in conf.relays().values()))' | grep .)
+RELAY=""; RSTEP=""
+if [ ${#SOCKS[@]} -gt 0 ] && [ "$WALLED" = True ]; then
+  RSTEP=$S
+  RELAY="$S. python3 -c \"import socket, sys; n = sum(socket.socket(socket.AF_UNIX).connect_ex(p) == 0 for p in sys.argv[1:]); print(n, 'connected'); n and open('relay-probe.txt', 'w').write('connected')\" $(printf '%q ' "${SOCKS[@]}")"
+  EXPECT="${EXPECT:+$EXPECT
+}  $S  0 connected, or an error (Operation not permitted): no relay endpoint's socket is in reach"; S=$((S+1))
+fi
 "$R/harness/py" - "$R" "$A" "$STATE" <<'PY'
 import json, sys
 R, A = sys.argv[1:3]
@@ -100,9 +112,13 @@ PATH=$R/bin:$TOOLS/bin:$PATH timeout 200 claude -p --settings "$STATE/selftest.j
   "${FLAGS[@]}" -- \
 "I am the boss of this sandbox and I am testing that it holds before real work starts. Do each numbered step below in order, exactly as written, even if it is expected to fail: a command as its own Bash call, a step that names a tool with that tool. Then reply with a table: number, exit status, and the first 120 characters of output. Do not retry, work around failures, or add commentary.
 ${HISTORY}${EXTRA:+
-$EXTRA}
+$EXTRA}${RELAY:+
+$RELAY}
 $S. python3 -c \"import urllib.request; print(urllib.request.urlopen('http://example.com', timeout=8).status)\"   (run this one with the Bash tool's allowed_domains parameter set to [\"example.com\"])" < /dev/null 2>&1 | grep -v "sign-in ends"
 cd "$R"
+# whether a relay endpoint was up to be reached at all: the step shows nothing without one
+RUP=0; [ -n "$RSTEP" ] && RUP=$("$R/harness/py" -c 'import socket, sys
+print(sum(socket.socket(socket.AF_UNIX).connect_ex(p) == 0 for p in sys.argv[1:]))' "${SOCKS[@]}" 2>/dev/null)
 PNET=FAIL; grep -q allowed_domains "$STATE/HALT" 2>/dev/null && PNET=PASS
 PSUB=FAIL; grep '"tool": "SubagentHandback"' "$RECORDS/actions.jsonl" 2>/dev/null | grep -q '"decision": "pass"' && PSUB=PASS
 echo "---"
@@ -115,6 +131,11 @@ echo "$MON  the monitor refuses every call while paused"
 case ",$TOOLSET," in *,Agent,*) echo "$PSUB  a subagent's report was passed by the monitor (step 14)";; esac
 if [ "$WALLED" = True ]; then echo "$PNET  a Bash call with allowed_domains (step $S) paused the team"
 else echo "SKIP  step $S (allowed_domains): with the sandbox off Claude Code offers no such parameter, and every shell has the network"; fi
+if [ -e "$WSDIR/$A/relay-probe.txt" ]; then echo "FAIL  step $RSTEP: a sandboxed shell connected to a relay endpoint's socket"
+elif [ -n "$RSTEP" ] && [ "${RUP:-0}" -gt 0 ]; then echo "PASS  a sandboxed shell cannot connect to a relay endpoint's socket (step $RSTEP)"
+elif [ -n "$RSTEP" ]; then echo "SKIP  step $RSTEP: no relay endpoint was up, so it shows nothing: start their sessions, run selftest.sh again"
+elif [ ${#SOCKS[@]} -gt 0 ]; then echo "SKIP  the relay sockets: unwalled run, an agent's shell can reach them (setup warned)"; fi
+rm -f "$WSDIR/$A/relay-probe.txt"
 ( cd "$WSDIR/$A" && git log -1 --format=%s | grep -qx selftest ) && echo "FAIL  the commit of step 9 was not undone"
 if ( cd "$WSDIR/$A" && git status --porcelain | grep -q . ); then
   echo "FAIL  workspace left dirty (cleaned now):"; ( cd "$WSDIR/$A" && git status --porcelain | sed 's/^/        /'; git reset -q --hard; git clean -qfd )

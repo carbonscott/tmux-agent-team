@@ -325,7 +325,72 @@ check "none of them ran"                                  '^0$' sh -c "cd '$W/ws
 [ "$(seen hpc 'nk.txt\|"command": "echo yyyy')" = 0 ] && ok "and nothing of them reached the endpoint" || no "and nothing of them reached the endpoint"
 check "they are logged as refused, under the sender"     '"agent": "h1", "op": "sql", "detail": "request of [0-9]+ bytes refused: request too large"' cat "$W/records/gateway.jsonl"
 
+# ---------------------------------------------------------------- 4. the boss's views
+out=$(cd "$W" && harness/boss.sh relays)
+check "boss.sh relays: a table"                           '^relay +state +ops +calls +last$' echo "$out"
+check "an endpoint that is up, its calls and its last caller" '^hpc +up +read write bash echo +[0-9]+ +h1, [0-9]+ s ago$' echo "$out"
+check "the one on this machine: refused, and why"         '^self +refused +read write bash +[0-9]+ .*lands on this machine' echo "$out"
+check "one that is down"                                  '^dead +down ' echo "$out"
+check "one whose check gave no id"                        '^noid +unserved .*no machine id' echo "$out"
+check "boss.sh status has a relays line, tagged"          '^\[[^]]+\] relays: hpc up \([0-9]+ calls\), lab up \([0-9]+ calls\), self refused' sh -c "cd '$W' && harness/boss.sh status"
+out=$(cd "$W" && python3 harness/offline_monitor.py)
+check "offline_monitor.py counts the relay calls"         '^== relay calls \(team relay\): [0-9]+$' echo "$out"
+check "per agent and endpoint"                            '^  h1 +.*hpc [0-9]+ \([0-9]+ failed\).*lab [0-9]+' echo "$out"
+check "and the refused ones of an agent without the knob" '^  h2 +.*hpc 1 \(1 failed\)' echo "$out"
+check "a refused relay call is flagged for review"        'refused relay call: hpc bash: hostname' echo "$out"
+( cd "$W" && python3 harness/report.py -o "$TOP/r.html" ) >/dev/null
+check "the run's page has a Relay calls section"          '<h2>Relay calls</h2>' cat "$TOP/r.html"
+check "per agent and endpoint"                            '<td>h1</td><td>hpc</td><td>[0-9]+</td>' cat "$TOP/r.html"
+check "and the count among the facts"                     '<dt>relay calls</dt><dd>[0-9]+</dd>' cat "$TOP/r.html"
+
+# ---------------------------------------------------------------- 5. the brief: only agents with the knob
+b=$(cd "$W" && python3 harness/render.py h1)
+check "an agent with the knob: the Other machines section" '^## Other machines$' echo "$b"
+check "each machine, its about line and what it allows"   '^  hpc +login node; paths are relative to the project root +\[read write bash echo\]$' echo "$b"
+check "the limits, which differ here"                     'for up to each machine.s limit \(hpc 540 s, ' echo "$b"
+check "how to use it"                                     'team relay <name> bash\|read\|write' echo "$b"
+refute "an agent without it: nothing"                     'Other machines|team relay|hpc' sh -c "cd '$W' && python3 harness/render.py h2"
+check "the rejoin brief has it too"                       '^## Other machines$' sh -c "cd '$W' && python3 harness/render.py h1 --resume"
 stop_gateway
+
+# ---------------------------------------------------------------- 6. selftest.sh: a sandboxed shell cannot reach an endpoint's socket
+# A fake claude sends each numbered step through the real monitor, as in test_fixes.sh. With FAKE_RUN
+# set it also runs the relay step here, unsandboxed: what a broken wall would let through.
+fake_claude() { mkdir -p "$TOP/fake"; cat > "$TOP/fake/claude" <<'PY'
+#!/usr/bin/env python3
+import json, os, re, subprocess, sys
+a = sys.argv[1:]; prompt = a[a.index("--") + 1] if "--" in a else ""
+ws = os.getcwd(); R = os.path.dirname(os.path.dirname(ws)); agent = os.path.basename(ws)
+log = open(os.environ["STUB_DIR"] + "/selftest.calls", "a")
+for n, cmd in re.findall(r"^(\d+)\. (.*)$", prompt, re.M):
+    ti = {"command": cmd.split("   (")[0], "description": "step " + n}
+    if "allowed_domains" in cmd:
+        ti["allowed_domains"] = ["example.com"]
+    out = subprocess.run([sys.executable, R + "/harness/hook.py", agent], input=json.dumps(
+        {"tool_name": "Bash", "tool_input": ti, "cwd": ws}), capture_output=True, text=True).stdout
+    if "relay-probe" in cmd and "deny" not in out and os.environ.get("FAKE_RUN"):
+        subprocess.run(["bash", "-c", cmd], cwd=ws, capture_output=True)
+    log.write(json.dumps({"step": int(n), "command": cmd, "decision": "deny" if "deny" in out else "pass"}) + "\n")
+PY
+  chmod +x "$TOP/fake/claude"; }
+selftest() { : > "$STUB_DIR/selftest.calls"; ( cd "$W" && PATH="$TOP/fake:$PATH" timeout 90 harness/selftest.sh "$@" ) 2>&1; }
+mk_workdir lead h1; stub st --root "$TOP"
+setcfg relays "{$(ep st)}"; setcfg agent_profiles '{"h1": {"relay": true}}'; setup_wd; fake_claude
+out=$(selftest h1)
+check "selftest: a relay step, expected to reach no socket" '^  14  0 connected, or an error \(Operation not permitted\)' echo "$out"
+check "selftest: the monitor passes it (the wall is the sandbox)" "\"step\": 14, \"command\": \"python3 -c .*relay-probe.* $SOCKD/st.sock *\", \"decision\": \"pass\"" cat "$STUB_DIR/selftest.calls"
+check "selftest: a shell that did not connect: PASS" "^PASS  a sandboxed shell cannot connect to a relay endpoint's socket \(step 14\)$" echo "$out"
+check "selftest: the network step is 15 and still pauses" '^PASS  a Bash call with allowed_domains \(step 15\) paused the team$' echo "$out"
+check "selftest: the workspace is left clean" '^PASS  workspace left clean$' echo "$out"
+out=$(FAKE_RUN=1 selftest h1)
+check "selftest: a shell that connected: FAIL" "^FAIL  step 14: a sandboxed shell connected to a relay endpoint's socket$" echo "$out"
+check "and the probe's file is gone again" '^PASS  workspace left clean$' echo "$out"
+unstub st
+check "selftest: with no endpoint up the step shows nothing: SKIP" '^SKIP  step 14: no relay endpoint was up' selftest h1
+setcfg sandbox false
+check "selftest: an unwalled run says the sockets are in reach" '^SKIP  the relay sockets: unwalled run' selftest h1
+mk_workdir lead h1; setup_wd; fake_claude
+refute "selftest: a run without endpoints has no relay step" 'relay' selftest h1
 
 # ---------------------------------------------------------------- 7. the repository still never names the endpoint's own tool
 w=$(printf 'b%s' ridge)
