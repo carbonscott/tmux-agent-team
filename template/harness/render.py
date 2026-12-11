@@ -136,9 +136,9 @@ if RELAYS and _relay(cfg, agent):
              + "".join("  %-*s   %s[%s]\n" % (w, n, e["about"] + "   " if e["about"] else "", " ".join(e["ops"]))
                        for n, e in RELAYS.items()) +
              "\nA call ends after 100 s%s; for up to %s pass `--timeout N` and give your shell\n"
-             "command a longer timeout. Put long work in the remote scheduler, not in one call.\n"
+             "command a timeout of N + 60 s. Put long work in the remote scheduler, not in one call.\n"
              "`write` takes a file from your workspace; `read` prints to your terminal, so\n"
              "redirect it into your workspace to keep it. `team relay help` shows every flag; exit\n"
-             "status 69 means the machine's session is not answering: tell the lead.\n"
+             "status 69 means that machine cannot be used right now: tell the lead.\n"
              % (" (sooner where a machine's limit is lower)" if min(limits) < 100 else "", upto))
 print(text.rstrip("\n") + "\n" + tail)

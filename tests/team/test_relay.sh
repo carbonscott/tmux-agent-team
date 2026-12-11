@@ -175,6 +175,9 @@ done
 check "team relay help shows the flags"                   '--max-output N.*--cwd DIR' as h1 team relay help
 check "help: --timeout N for read, write and call too (D2)" '^3$' sh -c "cd '$W/ws/h1' && PATH='$W/bin:$PATH' team relay help | grep -cE '(read|write|call) .*\[--timeout N\]'"
 check "help: and exit status 1, an error from the machine (D2)" '1 when the machine' as h1 team relay help
+check "help: 69 means the machine cannot be used right now, three causes, tell the lead (DD3)" \
+  '69 when that machine cannot be used right now \(its session is not answering, its answers are out of step, or it dropped a call it had taken\): tell the lead' \
+  sh -c "cd '$W/ws/h1' && PATH='$W/bin:$PATH' team relay help | tr '\n' ' ' | tr -s ' '"
 check "boss.sh's usage names the four states (D2)"        'up, down, refused or unchecked' sh -c "cd '$W' && harness/boss.sh help"
 check "team help lists team relay"                        'team relay <name>' as h1 team help
 
@@ -373,6 +376,8 @@ check "an agent with the knob: the Other machines section" '^## Other machines$'
 check "each machine, its about line and what it allows"   '^  hpc +login node; paths are relative to the project root +\[read write bash echo\]$' echo "$b"
 check "the limits, which differ here"                     'for up to each machine.s limit \(hpc 540 s, ' echo "$b"
 check "how to use it"                                     'team relay <name> bash\|read\|write' echo "$b"
+check "69 means the machine cannot be used right now: tell the lead (DD3)" 'status 69 means that machine cannot be used right now: tell the lead\.' sh -c 'echo "$1" | tr "\n" " "' sh "$b"
+check "and the shell command's timeout to give a long call (R10)" 'give your shell command a timeout of N \+ 60 s' sh -c 'echo "$1" | tr "\n" " "' sh "$b"
 refute "an agent without it: nothing"                     'Other machines|team relay|hpc' sh -c "cd '$W' && python3 harness/render.py h2"
 check "the rejoin brief has it too"                       '^## Other machines$' sh -c "cd '$W' && python3 harness/render.py h1 --resume"
 stop_gateway

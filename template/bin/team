@@ -51,8 +51,10 @@ RELAY_USAGE = """usage:
 A call ends after 100 s; --timeout N asks for more, up to the machine's limit. Paths are on that
 machine. read numbers its lines (2000 at most) unless --raw. Output is that machine's: stdout,
 then stderr, then [exit code: N]. Exit status: the remote command's own; 1 when the machine
-answered with an error (Error: ...); 124 when the call timed out; 69 when the machine is not
-answering; 2 refused; 3 the team is paused; 4 the run is over for you.
+answered with an error (Error: ...); 124 when the call timed out; 69 when that machine cannot be
+used right now (its session is not answering, its answers are out of step, or it dropped a call it
+had taken): tell the lead; 2 refused; 3 the team is paused; 4 the run is over for you; 75 when the
+gateway did not answer in time or was busy with another large message: try again.
 """
 
 
