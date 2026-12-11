@@ -176,8 +176,8 @@ done
 check "team relay help shows the flags"                   '--max-output N.*--cwd DIR' as h1 team relay help
 check "help: --timeout N for read, write and call too (D2)" '^3$' sh -c "cd '$W/ws/h1' && PATH='$W/bin:$PATH' team relay help | grep -cE '(read|write|call) .*\[--timeout N\]'"
 check "help: and exit status 1, an error from the machine (D2)" '1 when the machine' as h1 team relay help
-check "help: 69 means the machine cannot be used right now, three causes, tell the lead (DD3)" \
-  '69 when that machine cannot be used right now \(its session is not answering, its answers are out of step, or it dropped a call it had taken\): tell the lead' \
+check "help: 69 means the machine cannot be used right now, four causes, an unchecked one too, tell the lead (DD3, DE2)" \
+  '69 when that machine cannot be used right now \(its session is not answering, its answers are out of step, it dropped a call it had taken, or it is unchecked: it has not passed its machine check\): tell the lead' \
   sh -c "cd '$W/ws/h1' && PATH='$W/bin:$PATH' team relay help | tr '\n' ' ' | tr -s ' '"
 check "boss.sh's usage names the four states (D2)"        'up, down, refused or unchecked' sh -c "cd '$W' && harness/boss.sh help"
 check "team help lists team relay"                        'team relay <name>' as h1 team help
