@@ -1780,6 +1780,15 @@ def rid_of(v):
 
 
 def serve(agent):
+    """One agent's requests, for the life of the gateway. BIG goes with this thread however it ends:
+    one that died holding it would keep every large message out."""
+    try:
+        serve_requests(agent)
+    finally:
+        big_give()
+
+
+def serve_requests(agent):
     stuck = set()        # request names that cannot be removed: answered once, then skipped
     spool_ok = True      # whether .gw/req could be opened on the last pass: the window says when that changes
 

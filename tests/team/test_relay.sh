@@ -903,6 +903,24 @@ print("waited %d s, state %s" % (time.monotonic() - t0, ep["state"]))
 PY
 )
 check "down: a failed call does not wait for a machine check in progress (S4)" '^waited [01] s, state up$' echo "$out"
+# (S5) a serving thread that dies holding BIG gives it back
+out=$(cd "$W" && python3 - <<'PY' 2>&1
+import json, os, sys, threading
+sys.path.insert(0, "harness")
+import gateway as g
+def boom(data):
+    raise RuntimeError("a serving thread dies")
+g.parse_request = boom
+t = threading.Thread(target=g.serve, args=("h1",), daemon=True); t.start()
+open("ws/h1/.gw/req/b3.tmp", "w").write(json.dumps(dict(id="b3", op="relay", endpoint="hpc", cmd="write",
+                                                        args=dict(path="x", content="y" * (2 << 20)))))
+os.rename("ws/h1/.gw/req/b3.tmp", "ws/h1/.gw/req/b3.json")
+t.join(20)
+print("thread ended:", not t.is_alive(), "BIG free:", g.BIG.acquire(timeout=1))
+PY
+)
+check "big: a serving thread that dies holding BIG gives it back (S5)" '^thread ended: True BIG free: True$' echo "$out"
+rm -f "$W/ws/h1/.gw/req/"*
 
 # ---------------------------------------------------------------- 22. a session that died shows as down, and is checked again
 # (DD1) A call that finds no one at the socket (a session killed, its socket file left behind) or that
