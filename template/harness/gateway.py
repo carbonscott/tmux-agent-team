@@ -1179,8 +1179,11 @@ def forward(ep, rid, line, wait, ident=None):
         return None, ("bad", "an answer without ok true or false")
     # A session answers with the next line of one pipe that every caller shares: a remote command
     # that writes a line there puts every later answer out of step. An answer is this call's only
-    # when it carries this call's id, or the session's own "?" with ok false (its own failure).
-    if r.get("id") != rid and not (r.get("id") == "?" and r["ok"] is False):
+    # when it carries this call's id. The session's own "?" (a failure of its own, and as easily
+    # forged by a remote command) is never shown to the agent: it only goes in the record.
+    if r.get("id") == "?" and r["ok"] is False:
+        return None, ("session", "its session reported a failure of its own: %s" % str(r.get("error"))[:500])
+    if r.get("id") != rid:
         return None, ("astray", "an answer to another request")
     return r, None
 
@@ -1215,8 +1218,8 @@ def machine_check(ep):
     same = [k for k in got if HERE.get(k, set()) & got[k]]
     if fail and fail[0] in ("down", "lost", "slow", "moved"):
         state, why = "down", "not answering (%s)" % fail[1]
-    elif fail and fail[0] == "astray":
-        state, why = "unchecked", OUT_OF_STEP
+    elif fail and fail[0] in ("astray", "session"):
+        state, why = "unchecked", OUT_OF_STEP if fail[0] == "astray" else "its session reported a failure of its own"
     elif fail and fail[0] == "notsock":
         state, why = "unchecked", fail[1]
     elif fail:
@@ -1442,6 +1445,10 @@ def do_relay(agent, req):
     r, fail = forward(ep, rid, line, wait, ident)
     if fail:
         extra["why"] = fail[1]
+        if fail[0] == "session":    # its text stays in the record (extra why): it may be forged
+            unchecked(ep, "its session reported a failure of its own: the boss must restart it")
+            return DOWN, "", detail, ("relay %s cannot be used now: its session reports a failure of its own. The "
+                                      "boss must restart it.\n" % name), extra
         if fail[0] == "astray":     # this call's own answer may come to the next caller: stop serving it
             unchecked(ep, OUT_OF_STEP)
             return DOWN, "", detail, ("relay %s answers out of step: an answer to another request came back, so "

@@ -468,7 +468,9 @@ setup_wd; start_gateway; wait_for 10 grep -q 'relay pid: ' "$TOP/gw.log"
 check "ids: an answer under another id: exit 69, out of step, the boss must restart the session" \
   '^exit=69 err=relay wid answers out of step: an answer to another request came back, so what this call did is not known\. The boss must restart its session\. out=$' run h1 wid bash 'echo x'
 check "and the endpoint is unchecked until a machine check passes again" '"wid": \{"state": "unchecked", "why": "its answers are out of step' cat "$W/state/relays.json"
-check "the session's own failure (id ?, ok false) is still the call's answer" '^exit=1 err=Error: Server process is dead out=$' run h1 lost bash 'echo x'
+check "the session's own failure (id ?, ok false): exit 69, a fixed text (R3)" '^exit=69 err=relay lost cannot be used now: its session reports a failure of its own\. The boss must restart it\. out=$' run h1 lost bash 'echo x'
+check "its own text only in the record"                 '"err": "relay lost cannot be used now.*"why": "its session reported a failure of its own: Server process is dead"' cat "$W/records/gateway.jsonl"
+check "and the endpoint is unchecked"                   '"lost": \{"state": "unchecked", "why": "its session reported a failure of its own: the boss must restart it"' cat "$W/state/relays.json"
 check "a success under the id ? is out of step"         '^exit=69 err=relay qok answers out of step' run h1 qok bash 'echo x'
 check "a machine check answered under another id leaves the endpoint unchecked" 'relay pid: unchecked, its answers are out of step' cat "$TOP/gw.log"
 check "and an agent's call to it is refused"            '^exit=2 err=REFUSED: relay pid is not served: its answers are out of step' run h1 pid bash 'echo x'
