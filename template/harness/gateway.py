@@ -19,7 +19,8 @@ Every request is appended to records/gateway.jsonl. Standard library only.
   gateway.py                      serve the team (launch.sh starts it)
   gateway.py --relays check       the machine check of each relay endpoint, before launch (launch.sh);
                                   boss.sh shows what the gateway found with harness/relays.py
-  gateway.py --ws-git AGENT ARGS  git ARGS in that agent's workspace, walled (selftest.sh; see ws_git)
+  gateway.py --ws-git AGENT ARGS  git ARGS in that agent's workspace, walled and read-only (selftest.sh;
+                                  see ws_git)
 """
 import fcntl
 import hashlib
@@ -169,9 +170,11 @@ def git(*args, cwd=None, timeout=None):
 # core.hooksPath) and another folder to read (core.worktree, a commondir file, a .git file). So the
 # gateway, as the owner, never runs git on a workspace itself (not relay code: push, mr, precheck and
 # selftest.sh have done so since before the relay). git runs there walled, in the checks' sandbox with
-# the workspace alone at /work: what such a command does stays in the workspace, and no other folder
-# of this machine can be read. central.git, a private clone of it and the merge job's trees are the
-# gateway's own: git runs on them as before, with no global or system configuration (GITENV).
+# the workspace alone at /work and read-only (every git command run there only reads): what such a
+# command does changes nothing in the workspace (not .claude, not .git/config, which the agent's own
+# sandbox keeps from it), and no other folder of this machine can be read. central.git, a private
+# clone of it and the merge job's trees are the gateway's own: git runs on them as before, with no
+# global or system configuration (GITENV).
 def walls():
     """bwrap up to its binds: a throwaway root with the system's folders read-only, nothing else."""
     cmd = ["bwrap", "--ro-bind", "/usr", "/usr"]
@@ -185,9 +188,10 @@ def walls():
 
 def in_ws(agent):
     """bwrap's arguments to run a command in an agent's workspace, walled: no network, the workspace
-    at /work, git with no configuration but the repository's own (which is all it can then misuse)."""
-    return walls() + ["--bind", "%s/%s" % (WSDIR, agent), "/work", "--chdir", "/work", "--unshare-net",
-                      "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session",
+    at /work and read-only, git with no configuration but the repository's own (which is all it can
+    then misuse). (--bind then --remount-ro is bwrap's --ro-bind, in the form tests' stand-in reads.)"""
+    return walls() + ["--bind", "%s/%s" % (WSDIR, agent), "/work", "--remount-ro", "/work", "--chdir", "/work",
+                      "--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session",
                       "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
                       "--setenv", "GIT_CONFIG_GLOBAL", "/dev/null", "--setenv", "GIT_CONFIG_NOSYSTEM", "1",
                       "--setenv", "GIT_TERMINAL_PROMPT", "0"]

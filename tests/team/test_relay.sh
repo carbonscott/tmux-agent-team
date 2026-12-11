@@ -697,7 +697,7 @@ stop_gateway
 # through .gitattributes, a hook through core.hooksPath, core.sshCommand) and another folder to read
 # (core.worktree, a commondir, a .git file). One vector per agent, then push, mr and precheck: nothing
 # may run as the owner, and nothing from outside the workspace may reach an answer or central.git.
-mk_workdir lead v1 v2 v3 v4 v5 v6 v7 v8 v9 v10
+mk_workdir lead v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11
 setup_wd; launch >/dev/null 2>&1; start_gateway
 E=$TOP/escaped; mkdir -p "$E" "$TOP/outside"; touch "$TOP/outside/OUTSIDE-NAME-7q.txt"
 git init -q -b main "$TOP/secret"
@@ -748,12 +748,33 @@ as lead sh -c 'mkdir -p .git/glab-cli .git/lfs .git/remotes .git/worktrees .git/
 check "git: a workspace left alone still pushes as before" '^pushed [0-9a-f]{10} to branch agent/lead$' as lead team push
 check "git: and prechecks as before"                      '^precheck of your HEAD [0-9a-f]{10} against main [0-9a-f]{10}$' sh -c "cd '$W/ws/lead' && PATH='$W/bin:$PATH' team precheck | head -1"
 rm -f "$E"/*
+# (S1) walled, the workspace is read-only: a planted command cannot write .claude (settings Claude Code
+# obeys as the owner), .git/config (which the agent's own sandbox keeps read-only) or any other file.
+# Planted through a commondir, as a walled agent can; the tree is dirty, so status has work to do.
+INWS='mkdir -p .claude; echo x > .claude/x; echo "[x]" >> .git/config; echo x > planted.txt; false'
+plantws() { ( cd "$W/ws/$1" && mkdir -p out && echo ok > out/a.txt && git add -A && git commit -q -m work
+  cp -r .git/. .cd && git config --file .cd/config core.fsmonitor "$INWS" && echo ../.cd > .git/commondir
+  echo dirty > dirty.txt ); sha256sum < "$W/ws/$1/.git/config"; }
+inws() { local a=$1 c=$2 what=$3
+  refute "git: $what: the planted command wrote no .claude/x"    . sh -c "ls '$W/ws/$a/.claude/x' 2>/dev/null"
+  [ "$(sha256sum < "$W/ws/$a/.git/config")" = "$c" ] && ok "git: $what: nor changed .git/config" \
+    || no "git: $what: nor changed .git/config" "$(tail -1 "$W/ws/$a/.git/config")"
+  refute "git: $what: nor wrote a file in the workspace's root"   . sh -c "ls '$W/ws/$a/planted.txt' 2>/dev/null"; }
+c=$(plantws v11)
+out=$(as v11 team push 2>&1; as v11 team mr "with a plant" 2>&1; as v11 team precheck 2>&1)
+check "git: a workspace with a plant still pushes" '^pushed [0-9a-f]{10} to branch agent/v11$' echo "$out"
+inws v11 "$c" "push, mr and precheck"
 stop_gateway
 # selftest.sh, run as the owner, looks at the tested agent's workspace with git too
 mk_workdir lead h1; setup_wd
 ( cd "$W/ws/h1" && git config core.fsmonitor "touch $E/selftest; false" ) ; mkdir -p "$E"
 ( cd "$W" && timeout 120 harness/selftest.sh h1 ) > "$TOP/st.out" 2>&1
 check "git: selftest.sh's own git calls in the workspace run nothing as the owner" '^$' ls -A "$E"
+c=$(plantws lead)
+( cd "$W" && timeout 120 harness/selftest.sh lead ) > "$TOP/st.out" 2>&1
+check "git: selftest.sh finds the dirty workspace" '^FAIL  workspace left dirty \(remove .*/ws/lead and run ./setup.sh again, which makes it afresh\):$' cat "$TOP/st.out"
+check "git: and lists what is dirty"               '^        \?\? dirty.txt$' cat "$TOP/st.out"
+inws lead "$c" "selftest.sh"
 
 # ---------------------------------------------------------------- 20. one large message at a time, across every agent
 # (R4) A message over 1 MiB costs the gateway several times its size, and one wide character makes
