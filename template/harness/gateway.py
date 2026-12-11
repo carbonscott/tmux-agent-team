@@ -19,6 +19,7 @@ Every request is appended to records/gateway.jsonl. Standard library only.
   gateway.py                      serve the team (launch.sh starts it)
   gateway.py --relays check       the machine check of each relay endpoint, before launch (launch.sh);
                                   boss.sh shows what the gateway found with harness/relays.py
+  gateway.py --ws-git AGENT ARGS  git ARGS in that agent's workspace, walled (selftest.sh; see ws_git)
 """
 import fcntl
 import hashlib
@@ -26,6 +27,8 @@ import json
 import math
 import os
 import re
+import selectors
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -145,9 +148,91 @@ def log(agent, op, detail, code, ms, out, err="", extra=None):
                                                  visible(shown.replace("\n", " "))[:110]), flush=True)
 
 
-def git(*args, cwd=None):
-    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=GITENV)
+def git(*args, cwd=None, timeout=None):
+    try:
+        p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=GITENV, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 1, "git timed out"
     return p.returncode, (p.stdout + p.stderr).strip()
+
+
+# An agent's workspace is the agent's to write, its .git included, and git honours what a repository
+# says: commands it names (core.fsmonitor, a filter through .gitattributes, a hook through
+# core.hooksPath) and another folder to read (core.worktree, a commondir file, a .git file). So the
+# gateway, as the owner, never runs git on a workspace itself (not relay code: push, mr, precheck and
+# selftest.sh have done so since before the relay). git runs there walled, in the checks' sandbox with
+# the workspace alone at /work: what such a command does stays in the workspace, and no other folder
+# of this machine can be read. central.git, a private clone of it and the merge job's trees are the
+# gateway's own: git runs on them as before, with no global or system configuration (GITENV).
+def walls():
+    """bwrap up to its binds: a throwaway root with the system's folders read-only, nothing else."""
+    cmd = ["bwrap", "--ro-bind", "/usr", "/usr"]
+    for d in ("/lib", "/lib64", "/lib32", "/bin", "/sbin"):
+        if os.path.islink(d):
+            cmd += ["--symlink", os.readlink(d), d]
+        elif os.path.isdir(d):
+            cmd += ["--ro-bind", d, d]
+    return cmd + ["--ro-bind", "/etc", "/etc", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+
+
+def in_ws(agent):
+    """bwrap's arguments to run a command in an agent's workspace, walled: no network, the workspace
+    at /work, git with no configuration but the repository's own (which is all it can then misuse)."""
+    return walls() + ["--bind", "%s/%s" % (WSDIR, agent), "/work", "--chdir", "/work", "--unshare-net",
+                      "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session",
+                      "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
+                      "--setenv", "GIT_CONFIG_GLOBAL", "/dev/null", "--setenv", "GIT_CONFIG_NOSYSTEM", "1",
+                      "--setenv", "GIT_TERMINAL_PROMPT", "0"]
+
+
+HEX = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")      # a commit id (sha1 or sha256), always used with fullmatch
+
+
+def ws_git(agent, *args, timeout=120, cap=1 << 20):
+    """git in an agent's workspace, walled: (exit status, stdout and stderr), as git() gives them.
+    What the repository names may still make it talk without end (a hook writing to stderr): each
+    stream is read up to cap bytes, and then, or after timeout, the command is stopped."""
+    p = subprocess.Popen(in_ws(agent) + ["sh", "-c", 'exec git "$@"', "git", *args],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    got, end, sel = {p.stdout: bytearray(), p.stderr: bytearray()}, time.monotonic() + timeout, selectors.DefaultSelector()
+    for f in got:
+        sel.register(f, selectors.EVENT_READ)
+    over = False
+    try:
+        while sel.get_map() and not over:
+            left = end - time.monotonic()
+            ready = sel.select(left) if left > 0 else []
+            if not ready:
+                p.kill()
+                return 1, "git timed out"
+            for key, _ in ready:
+                b = os.read(key.fd, 1 << 16)
+                if not b:
+                    sel.unregister(key.fileobj)
+                got[key.fileobj] += b
+                over = over or len(got[key.fileobj]) > cap
+        if over:
+            p.kill()
+        rc = p.wait()
+    finally:
+        sel.close()
+        p.stdout.close()
+        p.stderr.close()
+    text = lambda b: bytes(b[:cap]).decode(errors="replace")
+    return (1 if over else rc), (text(got[p.stdout]) + text(got[p.stderr])).strip()
+
+
+def ws_fetch(agent, ref, cwd):
+    """Fetch ref from an agent's workspace into the repository at cwd (central.git, or a private
+    clone of it). git documents upload-pack, the side that reads the workspace, as one that "tries to
+    be safe to run even in untrusted .git directories" (git-upload-pack(1), GIT_NO_LAZY_FETCH); still it
+    runs walled,
+    on the workspace's own .git folder only (--strict: no .git file, no other folder is looked for),
+    and the path the fetch names is never read here (the wrapper ignores it). What comes back is a
+    pack, checked object by object (transfer.fsckObjects) before it is kept."""
+    up = shlex.join(in_ws(agent) + ["sh", "-c", "exec git upload-pack --strict .git"])
+    return git("-c", "transfer.fsckObjects=true", "fetch", "--no-tags", "--quiet", "--upload-pack=" + up,
+               "%s/%s" % (WSDIR, agent), ref, cwd=cwd, timeout=600)
 
 
 # ---------------------------------------------------------------- run state
@@ -406,15 +491,14 @@ def path_ok(p):
 
 
 def do_push(agent):
-    ws = "%s/%s" % (WSDIR, agent)
-    rc, head = git("rev-parse", "HEAD", cwd=ws)
-    if rc:
+    rc, head = ws_git(agent, "rev-parse", "HEAD")      # walled: see ws_git
+    if rc or not HEX.fullmatch(head):     # a commit id, as it goes on the gateway's own git command lines
         return 1, "push failed: " + head, None
-    rc, out = git("fetch", "--no-tags", "--quiet", ws, "+HEAD:refs/heads/agent/%s" % agent, cwd=CENTRAL)
+    rc, out = ws_fetch(agent, "+HEAD:refs/heads/agent/%s" % agent, CENTRAL)
     if rc:
         return 1, "push failed: " + out, None
     msg = "pushed %s to branch agent/%s" % (head[:10], agent)
-    rc, dirty = git("status", "--porcelain", cwd=ws)
+    rc, dirty = ws_git(agent, "status", "--porcelain")
     if dirty:
         msg += "\nWARNING: uncommitted changes were NOT pushed:\n" + dirty[:600]
     return 0, msg, head
@@ -430,13 +514,7 @@ def check_command(name):
 def run_cmd(tree, command, timeout=None):
     """Run one check command inside a throwaway root: system directories and tools/ read-only,
     the tree writable at /work, no network. Linux (bubblewrap). Returns (passed, output)."""
-    cmd = ["bwrap", "--ro-bind", "/usr", "/usr"]
-    for d in ("/lib", "/lib64", "/lib32", "/bin", "/sbin"):
-        if os.path.islink(d):
-            cmd += ["--symlink", os.readlink(d), d]
-        elif os.path.isdir(d):
-            cmd += ["--ro-bind", d, d]
-    cmd += ["--ro-bind", "/etc", "/etc", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+    cmd = walls()
     for p in [TOOLS] + list(TASK.get("toolchain_paths", [])):
         if os.path.exists(p):
             cmd += ["--ro-bind", p, p]
@@ -557,12 +635,11 @@ def do_precheck(agent, quick=False):
     nothing in central.git (not even the agent's branch) and does not take the merge lock, so
     it never delays a real merge. quick: stop after the merge and the path rule, which answers
     "will it conflict?" in about a second."""
-    ws = "%s/%s" % (WSDIR, agent)
-    rc, head = git("rev-parse", "HEAD", cwd=ws)
-    if rc:
+    rc, head = ws_git(agent, "rev-parse", "HEAD")      # walled: see ws_git
+    if rc or not HEX.fullmatch(head):
         return 1, "precheck failed: " + head
     _, main = git("rev-parse", "refs/heads/main", cwd=CENTRAL)
-    _, dirty = git("status", "--porcelain", cwd=ws)
+    _, dirty = ws_git(agent, "status", "--porcelain")
     msg = "precheck of your HEAD %s against main %s%s" % (head[:10], main[:10], (
         "\nWARNING: uncommitted changes are not part of it:\n" + dirty[:600]) if dirty else "")
     no = msg + "\nPRECHECK FAILED: the merge job would reject this now (nothing was landed).\n"
@@ -572,7 +649,7 @@ def do_precheck(agent, quick=False):
         if not rc:
             rc, out = git("checkout", "-q", "--detach", main, cwd=tree)
         if not rc:
-            rc, out = git("fetch", "--no-tags", "--quiet", ws, head, cwd=tree)
+            rc, out = ws_fetch(agent, head, tree)
         if rc:
             return 1, "precheck error: " + out
         if git("merge-base", "--is-ancestor", head, main, cwd=tree)[0] == 0:
@@ -1721,6 +1798,11 @@ def relay_check():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--relays", "check"]:
         sys.exit(relay_check())
+    if sys.argv[1:2] == ["--ws-git"] and sys.argv[2:3] and sys.argv[2] in AGENTS:
+        rc, out = ws_git(sys.argv[2], *sys.argv[3:])
+        if out:
+            print(out)
+        sys.exit(rc)
     # One gateway per directory: a second one would race the first for every request.
     _lock = open(R + "/config.json")
     try:

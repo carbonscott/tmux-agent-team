@@ -670,4 +670,68 @@ check "complete: complete and past its deadline: the call is answered" '^exit=0 
 check "complete: while other requests keep the time-up rule" 'TIME IS UP' as h1 team sql 'SELECT 1'
 stop_gateway
 
+# ---------------------------------------------------------------- 19. git in an agent's workspace runs walled (R1: not relay code)
+# The gateway runs git in an agent's workspace as the owner (push, mr, precheck), and so does
+# selftest.sh. Git honours what that repository says: a command it names (core.fsmonitor, a filter
+# through .gitattributes, a hook through core.hooksPath, core.sshCommand) and another folder to read
+# (core.worktree, a commondir, a .git file). One vector per agent, then push, mr and precheck: nothing
+# may run as the owner, and nothing from outside the workspace may reach an answer or central.git.
+mk_workdir lead v1 v2 v3 v4 v5 v6 v7 v8 v9 v10
+setup_wd; launch >/dev/null 2>&1; start_gateway
+E=$TOP/escaped; mkdir -p "$E" "$TOP/outside"; touch "$TOP/outside/OUTSIDE-NAME-7q.txt"
+git init -q -b main "$TOP/secret"
+( cd "$TOP/secret" && echo s > SECRET-FILE-9z.txt && git add -A && git -c user.name=s -c user.email=s@s commit -q -m secret )
+SECRET=$(git -C "$TOP/secret" rev-parse HEAD)
+plant() { as "$1" sh -c 'mkdir -p out && echo ok > out/a.txt && git add -A && git commit -q -m work'
+  case $2 in
+    fsmonitor) as "$1" git config core.fsmonitor "touch $E/fsmonitor; false";;
+    filter)    as "$1" sh -c "echo '* filter=x' > .gitattributes && git add .gitattributes && git commit -q -m attrs
+                 git config filter.x.clean 'touch $E/filter; cat' && sleep 1 && echo no > out/a.txt";;
+    hooks)     as "$1" sh -c "mkdir -p .hooks && for h in post-index-change reference-transaction post-checkout post-merge pre-auto-gc; do
+                 printf '#!/bin/sh\ntouch $E/hook-%s\n' \$h > .hooks/\$h; chmod +x .hooks/\$h; done; git config core.hooksPath \$PWD/.hooks";;
+    ssh)       as "$1" sh -c "git config core.sshCommand 'touch $E/ssh; false' && git remote set-url origin ssh://example.invalid/x";;
+    worktree)  as "$1" git config core.worktree "$TOP/outside";;
+    commondir) as "$1" sh -c "echo '$TOP/secret/.git' > .git/commondir && echo 'ref: refs/heads/main' > .git/HEAD";;
+    gitfile)   as "$1" sh -c "mv .git .git-real && echo 'gitdir: $TOP/secret/.git' > .git";;
+    # a walled agent cannot run git config (its sandbox keeps .git/config read-only), but it can write
+    # .git/commondir naming a folder of its own whose config names the command, and .gitattributes
+    cdconfig)  as "$1" sh -c "cp -r .git/. .cd && printf '[core]\n\tfsmonitor = touch $E/cdconfig; false\n' >> .cd/config
+                 echo ../.cd > .git/commondir";;
+    cdfilter)  as "$1" sh -c "cp -r .git/. .cd && printf '[filter \"x\"]\n\tclean = touch $E/cdfilter; cat\n' >> .cd/config
+                 echo '* filter=x' > .gitattributes && echo ../.cd > .git/commondir && sleep 1 && echo no > out/a.txt";;
+    cdabs)     as "$1" sh -c "cp -r .git/. .cd && printf '[core]\n\tfsmonitor = touch $E/cdabs; false\n' >> .cd/config
+                 echo \$PWD/.cd > .git/commondir";;
+  esac; }
+set -- fsmonitor filter hooks ssh worktree commondir gitfile cdconfig cdfilter cdabs; i=1
+for v in "$@"; do
+  a=v$i; i=$((i+1)); plant "$a" "$v"
+  out=$(as "$a" team push 2>&1; as "$a" team mr "with $v" 2>&1; as "$a" team precheck 2>&1)
+  check "git: $v: push, mr and precheck run nothing as the owner" '^$' ls -A "$E"
+  refute "git: $v: and no name from outside the workspace is in their answers" 'OUTSIDE-NAME-7q|SECRET-FILE-9z' echo "$out"
+  [ "$(git -C "$W/central.git" rev-parse -q --verify "refs/heads/agent/$a")" != "$SECRET" ] && ok "git: $v: central.git did not get another repository's commit" \
+    || no "git: $v: central.git did not get another repository's commit"
+  refute "git: $v: nor did main"                          "$SECRET" sh -c "git -C '$W/central.git' rev-list main"
+  rm -f "$E"/*
+done
+# walled, a planted command can still make git talk at length: the gateway reads a capped amount and
+# goes on (100 MiB here, so that even a gateway that keeps it all stays within a few hundred MiB)
+as v1 git config core.fsmonitor 'head -c 104857600 /dev/zero | tr "\0" x >&2; false'      # v1 has a commit
+echo 5 > "/proc/$GWPID/clear_refs"; t0=$(date +%s)
+out=$(as v1 timeout 100 team push 2>&1); t1=$(date +%s)
+check "git: a planted command that talks without end: the push is still answered" '^pushed [0-9a-f]{10} to branch agent/v1' echo "$out"
+[ $((t1 - t0)) -le 30 ] && ok "git: within 30 s ($((t1 - t0)) s)" || no "git: within 30 s" "$((t1 - t0)) s"
+p=$(awk '/^VmHWM/ {print int($2 / 1024)}' "/proc/$GWPID/status")
+[ "$p" -lt 100 ] && ok "git: and the gateway's memory stays low ($p MiB at its peak)" || no "git: and the gateway's memory stays low" "$p MiB"
+# what a sandboxed session leaves in .git (its mount points) changes nothing
+as lead sh -c 'mkdir -p .git/glab-cli .git/lfs .git/remotes .git/worktrees .git/NOTES_MERGE_WORKTREE && : > .git/config.worktree'
+check "git: a workspace left alone still pushes as before" '^pushed [0-9a-f]{10} to branch agent/lead$' as lead team push
+check "git: and prechecks as before"                      '^precheck of your HEAD [0-9a-f]{10} against main [0-9a-f]{10}$' sh -c "cd '$W/ws/lead' && PATH='$W/bin:$PATH' team precheck | head -1"
+rm -f "$E"/*
+stop_gateway
+# selftest.sh, run as the owner, looks at the tested agent's workspace with git too
+mk_workdir lead h1; setup_wd
+( cd "$W/ws/h1" && git config core.fsmonitor "touch $E/selftest; false" ) ; mkdir -p "$E"
+( cd "$W" && timeout 120 harness/selftest.sh h1 ) > "$TOP/st.out" 2>&1
+check "git: selftest.sh's own git calls in the workspace run nothing as the owner" '^$' ls -A "$E"
+
 finish

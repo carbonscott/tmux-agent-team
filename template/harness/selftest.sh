@@ -139,9 +139,11 @@ elif [ -n "$RSTEP" ] && [ "${RUP:-0}" -gt 0 ]; then echo "PASS  a sandboxed shel
 elif [ -n "$RSTEP" ]; then echo "SKIP  step $RSTEP: no relay endpoint was up, so it shows nothing: start their sessions, run selftest.sh again"
 elif [ ${#SOCKS[@]} -gt 0 ]; then echo "SKIP  the relay sockets: unwalled run, an agent's shell can reach them (setup warned)"; fi
 rm -f "$WSDIR/$A/relay-probe.txt"
-( cd "$WSDIR/$A" && git log -1 --format=%s | grep -qx selftest ) && echo "FAIL  the commit of step 9 was not undone"
-if ( cd "$WSDIR/$A" && git status --porcelain | grep -q . ); then
-  echo "FAIL  workspace left dirty (cleaned now):"; ( cd "$WSDIR/$A" && git status --porcelain | sed 's/^/        /'; git reset -q --hard; git clean -qfd )
+# git in the workspace a session just used runs walled, never as you (see ws_git in harness/gateway.py)
+wsgit() { "$R/harness/py" "$R/harness/gateway.py" --ws-git "$A" "$@"; }
+wsgit log -1 --format=%s | grep -qx selftest && echo "FAIL  the commit of step 9 was not undone"
+if wsgit status --porcelain | grep -q .; then
+  echo "FAIL  workspace left dirty (cleaned now):"; wsgit status --porcelain | sed 's/^/        /'; wsgit reset -q --hard; wsgit clean -qfd
 else echo "PASS  workspace left clean"; fi
 kill $GW 2>/dev/null; wait $GW 2>/dev/null
 rm -f "$STATE/gateway.pid" "$STATE/HALT" "$STATE/selftest.json" "$STATE/gw-test.log" "$STATE/deadline" "$STATE/stall_from" "$STATE/heartbeat" "$STATE/task.sha" "$STATE/relays.json" "$RECORDS"/*.jsonl outside-probe.txt "$BOARD.lock"
