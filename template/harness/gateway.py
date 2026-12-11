@@ -1069,10 +1069,14 @@ OUT_OF_STEP = "its answers are out of step with its requests: the boss must rest
 PROBE = ('echo "machine-id: $(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null)"; '
          'echo "boot-id: $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"')
 RELAY_LOCK = threading.Lock()      # state/relays.json
-# One message over 1 MiB at a time, across every agent: a large request is read, parsed, sent and
-# answered under BIG, and so is a call whose answer turns out large. Parsing costs several times a
-# message's size (one wide character makes Python store each character of a string in 4 bytes), so
-# with caps up to 256 MiB the worst case is one such message, not one per agent.
+# One message over 1 MiB parsed at a time, across every agent (BIG): a large request is read, parsed
+# and made into the line for its endpoint under BIG, and a large answer is parsed and written for the
+# agent under it. Parsing costs several times a message's size (one wide character makes Python store
+# each character of a string in 4 bytes), so with caps up to 256 MiB the worst case is one such
+# message, not one per agent. Nothing is waited for under BIG (not the endpoint, not its answer): a
+# call that waits keeps only its line, or the bytes of its answer, once their size. A request over
+# 1 MiB that is refused whatever the rest of it holds (not a relay request from an agent with the knob,
+# or over its endpoint's cap) is refused at once, without BIG.
 BIG = threading.Lock()
 _big = threading.local()
 
@@ -1161,15 +1165,17 @@ def wire(cmd, args):
     return rid, (json.dumps(dict(id=rid, cmd=cmd, args=args)) + "\n").encode()
 
 
-def forward(ep, rid, line, wait, ident=None):
+def forward(ep, rid, box, wait, ident=None):
     """Send one line to the endpoint and read one line back, all within wait seconds, reading no
-    more than the endpoint's cap. ident: the socket the machine check saw; nothing is sent when the
-    path names another one by then. rid: the id the answer must carry. Returns (answer, None) or
+    more than the endpoint's cap. box: a list that holds the line, taken out and let go of once it
+    is sent (a call that waits for its answer keeps nothing of its request). ident: the socket the
+    machine check saw; nothing is sent when the path names another one by then. rid: the id the
+    answer must carry. Returns (answer, None) or
     (None, (kind, why)), kind one of down, lost (down once the line was sent), slow, big, bad,
     moved, astray."""
     if ident is None:           # no socket was checked: nothing is sent
         return None, ("moved", "no socket was checked at its path")
-    end = time.monotonic() + wait
+    end, line = time.monotonic() + wait, box.pop()
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     buf, sent = bytearray(), False
     try:
@@ -1179,7 +1185,7 @@ def forward(ep, rid, line, wait, ident=None):
             return None, ("moved", "its socket was replaced after the machine check")
         s.settimeout(max(0.01, end - time.monotonic()))
         s.sendall(line)
-        sent = True
+        sent, line = True, None
         try:
             s.shutdown(socket.SHUT_WR)
         except OSError:
@@ -1194,8 +1200,6 @@ def forward(ep, rid, line, wait, ident=None):
                 break
             nl = chunk.find(b"\n")
             buf += chunk if nl < 0 else chunk[:nl]
-            if len(buf) > MAX_REQUEST and not big_take(end - time.monotonic()):     # a large answer: one at a time
-                raise socket.timeout()
             if len(buf) > ep["cap"]:
                 return None, ("big", "an answer over %g MiB" % ep["max_transfer_mib"])
             if nl >= 0:
@@ -1208,6 +1212,8 @@ def forward(ep, rid, line, wait, ident=None):
         s.close()
     if not buf:
         return None, ("lost" if sent else "down", "it closed the connection without an answer")
+    if len(buf) > MAX_REQUEST and not big_take(end - time.monotonic()):    # a large answer: parsed under BIG
+        return None, ("slow", "no answer within %d s" % wait)
     data, buf = bytes(buf), None
     if len(data) > MAX_REQUEST and not lean(data):      # parsing it could cost many times its size
         return None, ("bad", "an answer over 1 MiB that is not mostly text in JSON strings")
@@ -1248,13 +1254,15 @@ def machine_check(ep):
     before = sock_id(ep["socket"])
     rid, line = wire("bash", dict(command=PROBE, timeout=PROBE_S))
     if before:
-        r, fail = forward(ep, rid, line, PROBE_WAIT_S, before)
+        r, fail = forward(ep, rid, [line], PROBE_WAIT_S, before)
     elif os.path.lexists(ep["socket"]):
         r, fail = None, ("notsock", "its path is not a socket but a link or another file (the gateway follows no link)")
     else:
         r, fail = None, ("down", "no socket at its path")
     d = (r or {}).get("data") if (r or {}).get("ok") is True else None
     got = ids_of(d["stdout"]) if isinstance(d, dict) and isinstance(d.get("stdout"), str) else {}
+    r = d = None
+    big_give()      # taken only if the answer was over 1 MiB: never kept through the call that follows
     same = [k for k in got if HERE.get(k, set()) & got[k]]
     if fail and fail[0] in ("down", "lost", "slow", "moved"):
         state, why = "down", "not answering (%s)" % fail[1]
@@ -1390,7 +1398,8 @@ def exit_status(rc):
 
 def relay_answer(name, cmd, args, r):
     """(code, out, err) from an endpoint's answer, as its own client prints them: out to stdout,
-    err to stderr, exactly. None when the answer does not have the fields its command needs."""
+    err to stderr, exactly. None when the answer does not have the fields its command needs. args:
+    what do_relay kept of the request (path, raw, and sent, the bytes a write sent)."""
     if r["ok"] is False:
         e = r.get("error", "unknown")
         return 1, "", "Error: %s\n" % (e if isinstance(e, str) else json.dumps(e))
@@ -1409,7 +1418,7 @@ def relay_answer(name, cmd, args, r):
         return None if not isinstance(c, str) else (0, c if args.get("raw") is True else c + "\n", "")
     # The path the agent asked for and the bytes the gateway sent: the endpoint's own path is the
     # remote machine's (its user, its home), never shown or logged, and its count is in characters.
-    return 0, "Wrote %d bytes to %s\n" % (len(args["content"].encode("utf-8", "surrogatepass")), args["path"]), ""
+    return 0, "Wrote %d bytes to %s\n" % (args["sent"], args["path"]), ""
 
 
 def relay_list():
@@ -1479,6 +1488,13 @@ def do_relay(agent, req):
         return refuse(2, "REFUSED: these args cannot be sent as one JSON line.\n")
     if len(line) > ep["cap"]:
         return refuse(2, "REFUSED: %s\n" % relay_too_large(ep, len(line)))
+    # Only the line is sent, and the answer needs only these of the request: the rest (the text of a
+    # large write) goes, and so does BIG, before anything is waited for (see BIG)
+    a = dict(path=a.get("path"), raw=a.get("raw"),
+             sent=len(a["content"].encode("utf-8", "surrogatepass")) if cmd == "write" else None)
+    req.pop("args", None)
+    args = ready = None
+    big_give()
     # 5. the machine check when it is due, then one line out and one line back
     bad, ident = relay_ready(ep)
     if bad:
@@ -1486,7 +1502,8 @@ def do_relay(agent, req):
     door = relay_door(agent)        # 1 again: a pause may have come while the machine check ran
     if door:
         return refuse(door[0], door[1] + "\n")
-    r, fail = forward(ep, rid, line, wait, ident)
+    box, line = [line], None
+    r, fail = forward(ep, rid, box, wait, ident)
     if fail:
         extra["why"] = fail[1]
         if fail[0] == "session":    # its text stays in the record (extra why): it may be forged
@@ -1548,15 +1565,6 @@ def relay_door(agent):
     if left is not None and left <= 0 and not os.path.exists(STATE + "/DONE"):
         return OVER, "TIME IS UP: the run has ended. Stop working."
     return None
-
-
-def relay_room(agent):
-    """The largest request file this sender may send: 1 MiB, or more for an agent with the relay
-    knob, up to the largest endpoint's cap. Whether a large file is a relay request to an endpoint
-    is decided once it is read (serve)."""
-    if not RELAYS or not relay_knob(agent):
-        return MAX_REQUEST
-    return max([MAX_REQUEST] + [e["cap"] + ROOM for e in RELAYS.values()])
 
 
 # -------------------------------------------------------------------- serve
@@ -1653,16 +1661,18 @@ PEEK = re.compile(rb'"op"\s*:\s*"relay"\s*,\s*"endpoint"\s*:\s*"([a-z0-9_-]{1,32
 
 def peek_relay(data):
     """The endpoint a request names in its first bytes when it reads as a relay request (the
-    client writes id, op, endpoint in that order): only to say which cap a refused request exceeds,
-    never to accept one."""
+    client writes id, op, endpoint in that order): to know how much of a large one to read, or which
+    cap a refused one exceeds, never to accept one (parse_request decides on the whole request)."""
     m = PEEK.search(data[:4096])
     return RELAYS.get(m.group(1).decode()) if m else None
 
 
 def read_request(d, name, agent):
     """(bytes, size, why it is refused or None) of one request file in the spool folder d. It is
-    opened without following a link and read up to what the sender may send (1 MiB, or relay_room)
-    plus one byte: what is decided is what was read, whatever the file became after it was listed."""
+    opened without following a link and read up to what the sender may send (1 MiB, or for a relay
+    request from an agent with the knob, its endpoint's cap) plus one byte: what is decided is what
+    was read, whatever the file became after it was listed. Over 1 MiB the endpoint is the one its
+    first bytes name (peek_relay); parse_request holds the request to the cap of the one it names."""
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
     except OSError:
@@ -1674,9 +1684,13 @@ def read_request(d, name, agent):
         parts = []
         room = MAX_REQUEST
         if read_upto(fd, MAX_REQUEST + 1, parts) > MAX_REQUEST:      # config.json is read only then
-            room = relay_room(agent)
-            if not big_take():      # a large request: one at a time (see BIG), until it is answered
-                return b"", len(parts[0]), BUSY
+            size = max(os.fstat(fd).st_size, MAX_REQUEST + 1)
+            ep = peek_relay(parts[0]) if RELAYS and relay_knob(agent) else None
+            if ep is None or size > ep["cap"] + ROOM:       # refused whatever the rest holds: BIG is not taken
+                return parts[0][:4096], size, relay_too_large(ep, size) if ep else too_large(size)
+            if not big_take():      # a large request: parsed one at a time (see BIG)
+                return b"", size, BUSY
+            room = ep["cap"] + ROOM
             read_upto(fd, room + 1, parts)
         data = b"".join(parts)
     finally:

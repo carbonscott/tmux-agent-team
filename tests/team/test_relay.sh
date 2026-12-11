@@ -843,4 +843,43 @@ check "died: once it runs again the next call is checked and served" '^exit=0 er
 check "died: and the record says up"                     '^dies +up ' sh -c "cd '$W' && harness/boss.sh relays"
 stop_gateway
 
+# ---------------------------------------------------------------- 23. a large message holds BIG only while it is read and parsed
+# (S2) h1's 3 MiB write waits 25 s for a slow endpoint. Meanwhile, all at once: h2's 3 MiB write to
+# another endpoint goes through; h4's, over its endpoint's cap, and h5's 2 MiB board request are refused;
+# so is h3's 2 MiB request (no knob), with the 1 MiB text word for word and its true size in the log;
+# and h3's next small request is not held up. None of them waits for h1's call to be done.
+mk_workdir lead h1 h2 h3 h4 h5
+stub hpc --root "$TOP"; stub slow --root "$TOP" --mode sleep --sleep 25; stub tiny --root "$TOP"
+setcfg relays "{$(ep hpc), $(ep slow), $(ep tiny '"max_transfer_mib": 1')}"
+setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}, "h2": {"base": "sealed", "relay": true}, "h4": {"base": "sealed", "relay": true}, "h5": {"base": "sealed", "relay": true}}'
+setup_wd; start_gateway
+for e in hpc slow tiny; do wait_for 10 grep -q "relay $e: up" "$TOP/gw.log"; done
+for a in h1 h2 h4; do python3 -c "import sys; open(sys.argv[1], 'w').write('b' * (3 << 20))" "$W/ws/$a/big.txt"; done
+secs() { python3 -c "import sys; print('%.1f' % (float(sys.argv[2]) - float(sys.argv[1])))" "$@"; }
+# bg <tag> <command...>: in the background; its output in $TOP/<tag>.o, then its status and seconds in $TOP/<tag>.rc
+bg() { local t=$1; shift; ( t0=$EPOCHREALTIME; "$@" > "$TOP/$t.o" 2>&1; echo "$? $(secs "$t0" "$EPOCHREALTIME")" > "$TOP/$t.rc" ) & }
+bg h1 as h1 team relay slow write w1.txt --file big.txt
+wait_for 10 grep -q '"cmd": "write"' "$SOCKD/slow.log"       # h1's call is with its endpoint now
+bg h2 as h2 team relay hpc write w2.txt --file big.txt
+bg h4 as h4 team relay tiny write w3.txt --file big.txt
+bg h5 send h5 'dict(id=ID, op="msg", to="all", body="m" * (2 << 20))'
+bg h3 send h3 'dict(id=ID, op="sql", sql="select 1 -- " + "s" * (2 << 20))'
+sleep 0.5; bg h3who as h3 team whoami
+for t in h2 h4 h5 h3 h3who; do wait_for 60 test -s "$TOP/$t.rc"; done
+check "big: while a large call waits for its endpoint, another agent's goes through (S2)" '^Wrote 3145728 bytes to w2.txt$' cat "$TOP/h2.o"
+check "big: at once, not once that call is done"         '^0 [0-7]\.' cat "$TOP/h2.rc"
+check "big: one over its endpoint's cap is refused"       '^ERROR: request too large for relay tiny: 314[0-9]{4} bytes, at most 1 MiB each way' cat "$TOP/h4.o"
+check "big: at once"                                      '^2 [0-2]\.' cat "$TOP/h4.rc"
+check "big: a board request over 1 MiB from an agent with the knob: the 1 MiB refusal" '^ERROR: request too large: 2097[0-9]{3} bytes, at most 1048576 \(1 MiB\)' field out < "$TOP/h5.o"
+check "big: at once"                                      '^0 [0-2]\.' cat "$TOP/h5.rc"
+check "big: one from an agent without the knob: the 1 MiB refusal, word for word" '^ERROR: request too large: 2097[0-9]{3} bytes, at most 1048576 \(1 MiB\)\. Split it, or keep long text in a file in your workspace and send a pointer to it\.$' field out < "$TOP/h3.o"
+check "big: at once"                                      '^0 [0-2]\.' cat "$TOP/h3.rc"
+check "big: and the log gives its true size"             'h3 +sql +code=2 .*request of 2097[0-9]{3} bytes refused: request too large$' cat "$TOP/gw.log"
+check "big: h3's next small request is answered"         '^h3$' cat "$TOP/h3who.o"
+check "big: at once"                                      '^0 [0-2]\.' cat "$TOP/h3who.rc"
+refute "big: and h1's call is still with its endpoint"   . sh -c "cat '$TOP/h1.rc' 2>/dev/null"
+wait_for 60 test -s "$TOP/h1.rc"
+check "big: until its endpoint answers it"               '^Wrote 3145728 bytes to w1.txt$' cat "$TOP/h1.o"
+stop_gateway
+
 finish
