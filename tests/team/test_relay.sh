@@ -118,6 +118,7 @@ check "launch.sh: one that is down"                       '^relay dead: down, no
 check "launch.sh: one that lands on this machine"         '^relay self: refused, it lands on this machine' echo "$out"
 check "launch.sh: one whose check gives no id: unchecked (D1)" '^relay noid: unchecked, the machine check got no machine id back$' echo "$out"
 check "launch.sh: one line per endpoint"                  '^13$' sh -c 'echo "$1" | grep -c "^relay "' sh "$out"
+check "launch.sh's own comment names the four states (DD4)" 'up, down .*, refused .* or unchecked' sh -c "grep -A1 '^# each relay endpoint' '$REPO/template/launch.sh' | tr '\n' ' '"
 start_gateway
 wait_for 10 grep -q 'relay swap: up' "$TOP/gw.log"
 

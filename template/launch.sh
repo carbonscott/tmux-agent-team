@@ -43,7 +43,8 @@ else
   "$R/harness/py" "$R/harness/runstate.py" "$MODE"
   rm -f "$STATE"/stops.* 2>/dev/null || true
 fi
-# each relay endpoint, one line: up, down (its session is not started) or refused (it lands on this machine)
+# each relay endpoint, one line: up, down (its session is not started), refused (it lands on this machine)
+# or unchecked (its machine check could not be completed, and why)
 "$R/harness/py" "$R/harness/gateway.py" --relays check || true
 # the sandbox can hide only what exists, so name the home directory's entries again now
 OUT=$("$R/harness/py" "$R/harness/mk_settings.py")
