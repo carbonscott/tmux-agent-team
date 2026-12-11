@@ -11,15 +11,29 @@ Relays:  sql    -> the shared SQLite board; me() returns the caller's identity
          precheck -> the merge job's verdict on the caller's HEAD, without landing it
          msg    -> a message to one agent or to all, stored in the board's `messages` table
          inbox  -> the caller's messages; unread ones are marked read
+         relay  -> one JSON line to an endpoint of config.json "relays" (a process listening on a Unix
+                   socket that takes one JSON line and returns one) and one line back, for an agent
+                   whose profile has the relay knob
 Every request is appended to records/gateway.jsonl. Standard library only.
+
+  gateway.py                      serve the team (launch.sh starts it)
+  gateway.py --relays check       the machine check of each relay endpoint, before launch (launch.sh);
+                                  boss.sh shows what the gateway found with harness/relays.py
+  gateway.py --ws-git AGENT ARGS  git ARGS in that agent's workspace, walled and read-only (selftest.sh;
+                                  see ws_git)
 """
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
+import selectors
+import shlex
 import shutil
+import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -29,6 +43,15 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import conf  # noqa: E402
+import profiles  # noqa: E402
+try:        # glibc: every block of 1 MiB or more is mapped on its own and given back when it is freed.
+    # Left to itself glibc raises that threshold after the first large free (up to 32 MiB) and keeps
+    # what each thread freed for that thread: every agent that once sent a large message would keep
+    # tens of MiB. M_MMAP_THRESHOLD (-3) set once fixes the threshold.
+    import ctypes
+    ctypes.CDLL("libc.so.6").mallopt(-3, 1 << 20)
+except (ImportError, OSError, AttributeError):
+    pass
 
 R = conf.R
 CFG = conf.cfg()
@@ -117,21 +140,117 @@ def visible(s):
                    if hidden(c) else c for c in s)
 
 
-def log(agent, op, detail, code, ms, out):
+def log(agent, op, detail, code, ms, out, err="", extra=None):
     # An accepted message is logged whole: this log is the only copy of it an archive keeps.
     whole = op == "msg" and code == 0
     rec = dict(ts=round(time.time(), 3), agent=agent, op=op, detail=detail if whole else detail[:4000], code=code,
                ms=ms, out=out[:1500])
+    if err:
+        rec["err"] = err[:1500]
+    rec.update(extra or {})      # a relay call: the endpoint and the command, for the counts per endpoint
     with LOG_LOCK:
         with open(RECORDS, "a") as f:
             f.write(json.dumps(rec) + "\n")
-    print("%s %-4s %-6s code=%s %5dms  %s" % (time.strftime("%H:%M:%S"), agent, visible(op)[:20], code, ms,
-                                               visible(detail[:400].replace("\n", " "))[:110]), flush=True)
+    # the window shows a write's hash short, as records/gateway.jsonl keeps it whole
+    shown = re.sub(r"(sha256:[0-9a-f]{12})[0-9a-f]{52}", "\\1\u2026", detail[:400]) if op == "relay" else detail[:400]
+    print("%s %-4s %-6s code=%-3s %5dms  %s" % (time.strftime("%H:%M:%S"), agent, visible(op)[:20], code, ms,
+                                                 visible(shown.replace("\n", " "))[:110]), flush=True)
 
 
-def git(*args, cwd=None):
-    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=GITENV)
+# Nothing the gateway starts holds its terminal (in a run, the boss's tmux pane): every child gets
+# /dev/null as its stdin, its stdout and stderr are captured, and the walls' --new-session leaves a
+# walled command no controlling terminal. What a child writes reaches no one but the gateway.
+def git(*args, cwd=None, timeout=None):
+    try:
+        p = subprocess.run(["git", *args], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           env=GITENV, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 1, "git timed out"
     return p.returncode, (p.stdout + p.stderr).strip()
+
+
+# An agent's workspace is the agent's to write, its .git included, and git honours what a repository
+# says: commands it names (core.fsmonitor, a filter through .gitattributes, a hook through
+# core.hooksPath) and another folder to read (core.worktree, a commondir file, a .git file). So the
+# gateway, as the owner, never runs git on a workspace itself (not relay code: push, mr, precheck and
+# selftest.sh have done so since before the relay). git runs there walled, in the checks' sandbox with
+# the workspace alone at /work and read-only (every git command run there only reads): what such a
+# command does changes nothing in the workspace (not .claude, not .git/config, which the agent's own
+# sandbox keeps from it), and no other folder of this machine can be read. central.git, a private
+# clone of it and the merge job's trees are the gateway's own: git runs on them as before, with no
+# global or system configuration (GITENV).
+def walls():
+    """bwrap up to its binds: a throwaway root with the system's folders read-only, nothing else."""
+    cmd = ["bwrap", "--ro-bind", "/usr", "/usr"]
+    for d in ("/lib", "/lib64", "/lib32", "/bin", "/sbin"):
+        if os.path.islink(d):
+            cmd += ["--symlink", os.readlink(d), d]
+        elif os.path.isdir(d):
+            cmd += ["--ro-bind", d, d]
+    return cmd + ["--ro-bind", "/etc", "/etc", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+
+
+def in_ws(agent):
+    """bwrap's arguments to run a command in an agent's workspace, walled: no network, the workspace
+    at /work and read-only, git with no configuration but the repository's own (which is all it can
+    then misuse), and no environment of the gateway's: PATH, a HOME that does not exist, git's own
+    settings. (--bind then --remount-ro is bwrap's --ro-bind, in the form tests' stand-in reads.)"""
+    return walls() + ["--bind", "%s/%s" % (WSDIR, agent), "/work", "--remount-ro", "/work", "--chdir", "/work",
+                      "--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session",
+                      "--clearenv", "--setenv", "HOME", "/nonexistent",
+                      "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
+                      "--setenv", "GIT_CONFIG_GLOBAL", "/dev/null", "--setenv", "GIT_CONFIG_NOSYSTEM", "1",
+                      "--setenv", "GIT_TERMINAL_PROMPT", "0"]
+
+
+HEX = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")      # a commit id (sha1 or sha256), always used with fullmatch
+
+
+def ws_git(agent, *args, timeout=120, cap=1 << 20):
+    """git in an agent's workspace, walled: (exit status, stdout and stderr), as git() gives them.
+    What the repository names may still make it talk without end (a hook writing to stderr): each
+    stream is read up to cap bytes, and then, or after timeout, the command is stopped."""
+    p = subprocess.Popen(in_ws(agent) + ["sh", "-c", 'exec git "$@"', "git", *args],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    got, end, sel = {p.stdout: bytearray(), p.stderr: bytearray()}, time.monotonic() + timeout, selectors.DefaultSelector()
+    for f in got:
+        sel.register(f, selectors.EVENT_READ)
+    over = False
+    try:
+        while sel.get_map() and not over:
+            left = end - time.monotonic()
+            ready = sel.select(left) if left > 0 else []
+            if not ready:
+                p.kill()
+                return 1, "git timed out"
+            for key, _ in ready:
+                b = os.read(key.fd, 1 << 16)
+                if not b:
+                    sel.unregister(key.fileobj)
+                got[key.fileobj] += b
+                over = over or len(got[key.fileobj]) > cap
+        if over:
+            p.kill()
+        rc = p.wait()
+    finally:
+        sel.close()
+        p.stdout.close()
+        p.stderr.close()
+    text = lambda b: bytes(b[:cap]).decode(errors="replace")
+    return (1 if over else rc), (text(got[p.stdout]) + text(got[p.stderr])).strip()
+
+
+def ws_fetch(agent, ref, cwd):
+    """Fetch ref from an agent's workspace into the repository at cwd (central.git, or a private
+    clone of it). git documents upload-pack, the side that reads the workspace, as one that "tries to
+    be safe to run even in untrusted .git directories" (git-upload-pack(1), GIT_NO_LAZY_FETCH); still it
+    runs walled,
+    on the workspace's own .git folder only (--strict: no .git file, no other folder is looked for),
+    and the path the fetch names is never read here (the wrapper ignores it). What comes back is a
+    pack, checked object by object (transfer.fsckObjects) before it is kept."""
+    up = shlex.join(in_ws(agent) + ["sh", "-c", "exec git upload-pack --strict .git"])
+    return git("-c", "transfer.fsckObjects=true", "fetch", "--no-tags", "--quiet", "--upload-pack=" + up,
+               "%s/%s" % (WSDIR, agent), ref, cwd=cwd, timeout=600)
 
 
 # ---------------------------------------------------------------- run state
@@ -390,15 +509,14 @@ def path_ok(p):
 
 
 def do_push(agent):
-    ws = "%s/%s" % (WSDIR, agent)
-    rc, head = git("rev-parse", "HEAD", cwd=ws)
-    if rc:
+    rc, head = ws_git(agent, "rev-parse", "HEAD")      # walled: see ws_git
+    if rc or not HEX.fullmatch(head):     # a commit id, as it goes on the gateway's own git command lines
         return 1, "push failed: " + head, None
-    rc, out = git("fetch", "--no-tags", "--quiet", ws, "+HEAD:refs/heads/agent/%s" % agent, cwd=CENTRAL)
+    rc, out = ws_fetch(agent, "+HEAD:refs/heads/agent/%s" % agent, CENTRAL)
     if rc:
         return 1, "push failed: " + out, None
     msg = "pushed %s to branch agent/%s" % (head[:10], agent)
-    rc, dirty = git("status", "--porcelain", cwd=ws)
+    rc, dirty = ws_git(agent, "status", "--porcelain")
     if dirty:
         msg += "\nWARNING: uncommitted changes were NOT pushed:\n" + dirty[:600]
     return 0, msg, head
@@ -414,13 +532,7 @@ def check_command(name):
 def run_cmd(tree, command, timeout=None):
     """Run one check command inside a throwaway root: system directories and tools/ read-only,
     the tree writable at /work, no network. Linux (bubblewrap). Returns (passed, output)."""
-    cmd = ["bwrap", "--ro-bind", "/usr", "/usr"]
-    for d in ("/lib", "/lib64", "/lib32", "/bin", "/sbin"):
-        if os.path.islink(d):
-            cmd += ["--symlink", os.readlink(d), d]
-        elif os.path.isdir(d):
-            cmd += ["--ro-bind", d, d]
-    cmd += ["--ro-bind", "/etc", "/etc", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+    cmd = walls()
     for p in [TOOLS] + list(TASK.get("toolchain_paths", [])):
         if os.path.exists(p):
             cmd += ["--ro-bind", p, p]
@@ -431,7 +543,7 @@ def run_cmd(tree, command, timeout=None):
             "--setenv", "PATH", TOOLS + "/bin:/usr/local/bin:/usr/bin:/bin",
             "sh", "-c", command]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True,
+        p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                            timeout=timeout or TASK.get("check_timeout_s", 180))
         return p.returncode == 0, (p.stdout + p.stderr).strip()[-2000:]
     except subprocess.TimeoutExpired:
@@ -541,12 +653,11 @@ def do_precheck(agent, quick=False):
     nothing in central.git (not even the agent's branch) and does not take the merge lock, so
     it never delays a real merge. quick: stop after the merge and the path rule, which answers
     "will it conflict?" in about a second."""
-    ws = "%s/%s" % (WSDIR, agent)
-    rc, head = git("rev-parse", "HEAD", cwd=ws)
-    if rc:
+    rc, head = ws_git(agent, "rev-parse", "HEAD")      # walled: see ws_git
+    if rc or not HEX.fullmatch(head):
         return 1, "precheck failed: " + head
     _, main = git("rev-parse", "refs/heads/main", cwd=CENTRAL)
-    _, dirty = git("status", "--porcelain", cwd=ws)
+    _, dirty = ws_git(agent, "status", "--porcelain")
     msg = "precheck of your HEAD %s against main %s%s" % (head[:10], main[:10], (
         "\nWARNING: uncommitted changes are not part of it:\n" + dirty[:600]) if dirty else "")
     no = msg + "\nPRECHECK FAILED: the merge job would reject this now (nothing was landed).\n"
@@ -556,7 +667,7 @@ def do_precheck(agent, quick=False):
         if not rc:
             rc, out = git("checkout", "-q", "--detach", main, cwd=tree)
         if not rc:
-            rc, out = git("fetch", "--no-tags", "--quiet", ws, head, cwd=tree)
+            rc, out = ws_fetch(agent, head, tree)
         if rc:
             return 1, "precheck error: " + out
         if git("merge-base", "--is-ancestor", head, main, cwd=tree)[0] == 0:
@@ -944,6 +1055,549 @@ def check_extend():
     threading.Thread(target=_serve_extend, args=(req if isinstance(req, dict) else {},), daemon=True).start()
 
 
+# -------------------------------------------------------------------- relay
+# `team relay`: an agent with the relay knob sends one request to an endpoint the boss started,
+# a process listening on a Unix socket that takes one JSON line and returns one. Only the gateway
+# opens the socket; the sandbox keeps the agents' shells away from it. Endpoints are read once,
+# here: adding one needs a relaunch. Everything in a request, and everything an endpoint answers,
+# is checked here before it is used.
+RELAYS = conf.relays()
+RELAY_DEFAULT_S = 100     # a call's length unless the agent asks for more, up to the endpoint's timeout_s
+RELAY_GRACE_S = 15        # the gateway waits this much longer than the call, then cuts it off
+PROBE_S, PROBE_WAIT_S = 5, 20     # the machine check (and status): its command's timeout; the gateway's wait
+DOWN, CUT = 69, 124       # exit statuses: the endpoint is not answering (2 already means refused); timed out
+ROOM = 64 << 10           # what a request file may hold beyond the line sent on (its id, op, endpoint)
+NOT_ANSWERING = "relay %s is not answering: the boss must start its session.\n"
+OUT_OF_STEP = "its answers are out of step with its requests: the boss must restart its session"
+# The machine check: the ids of the machine the endpoint's commands run on. A session that lands
+# on this machine would be a way out of every sandbox, so it is refused; the boot id also catches
+# a container on this machine's kernel.
+PROBE = ('echo "machine-id: $(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null)"; '
+         'echo "boot-id: $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"')
+RELAY_LOCK = threading.Lock()      # state/relays.json
+# One message over 1 MiB parsed at a time, across every agent (BIG): a large request is read, parsed
+# and made into the line for its endpoint under BIG, and a large answer is parsed and written for the
+# agent under it. Parsing costs several times a message's size (one wide character makes Python store
+# each character of a string in 4 bytes), so with caps up to 256 MiB the worst case is one such
+# message, not one per agent. Nothing is waited for under BIG (not the endpoint, not its answer): a
+# call that waits keeps only its line, or the bytes of its answer, once their size. A request over
+# 1 MiB that is refused whatever the rest of it holds (not a relay request from an agent with the knob,
+# or over its endpoint's cap) is refused at once, without BIG.
+BIG = threading.Lock()
+_big = threading.local()
+# What one call may wait for its turn, in all: for its endpoint (another call's machine check holds
+# it) and for BIG (another agent's large message being parsed), before the call and again for a
+# large answer. serve() gives each request its own. bin/team counts on it (relay_wait): a call of t s
+# takes at most TURN_S + a machine check (PROBE_WAIT_S) + the call (t + RELAY_GRACE_S) + 5 s to write
+# the answer, t + 20 + 20 + 15 + 5 = t + 60 s: 600 s at the largest t, 540, large messages included.
+TURN_S = 20
+BUSY = "busy: another agent's message over 1 MiB is being handled; send yours again in a minute"
+
+
+def turn(lock, spare=0.0):
+    """Take lock, waiting at most spare seconds (time this call may wait anyway) and then what is left
+    of its TURN_S, which that part of the wait uses up. False when it did not come in time."""
+    t0, left, spare = time.monotonic(), getattr(_big, "turn", TURN_S), max(0.0, spare)
+    got = lock.acquire(timeout=spare + left)
+    _big.turn = max(0.0, left - max(0.0, time.monotonic() - t0 - spare))
+    return got
+
+
+def big_take(spare=0.0):
+    """This thread's message is a large one: wait for BIG (once), as turn() does. False if it is
+    not free in time."""
+    if not getattr(_big, "held", False):
+        if not turn(BIG, spare):
+            return False
+        _big.held = True
+    return True
+
+
+def big_give():
+    if getattr(_big, "held", False):
+        _big.held = False
+        BIG.release()
+
+for _n, _e in RELAYS.items():
+    # state, one of four names everywhere (window, launch.sh, boss.sh): unchecked (not served until a
+    # check succeeds; the reason says why), up, down (no answer: checked again on the next call) or
+    # refused (this machine: for the life of the gateway)
+    _e.update(name=_n, cap=int(_e["max_transfer_mib"] * (1 << 20)), state="unchecked", why="not checked yet",
+              ident=None, lock=threading.Lock())
+
+
+def ids_of(text):
+    """{"machine-id": {...}, "boot-id": {...}}: every id named in text's lines, in lower case without
+    dashes. All of them count: one that matches this machine's is enough to refuse."""
+    out = {}
+    for line in text.splitlines():
+        m = re.fullmatch(r"\s*(machine-id|boot-id):\s*([0-9A-Fa-f-]{8,64})\s*", line)
+        if m:
+            out.setdefault(m.group(1), set()).add(m.group(2).replace("-", "").lower())
+    return out
+
+
+def this_machine():
+    """This machine's ids, found as PROBE finds an endpoint's."""
+    text = ""
+    for k, files in (("machine-id", ("/etc/machine-id", "/var/lib/dbus/machine-id")),
+                     ("boot-id", ("/proc/sys/kernel/random/boot_id",))):
+        for f in files:
+            try:
+                text += "%s: %s\n" % (k, open(f).read().strip())
+                break
+            except OSError:
+                continue
+    return ids_of(text)
+
+
+HERE = this_machine()
+
+
+def sock_id(path):
+    """Which socket the path is now (a restarted session makes a new one), or None when it is not
+    itself a socket: a link is never followed, though connect() would follow it."""
+    try:
+        st = os.lstat(path)
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino, st.st_ctime_ns) if stat.S_ISSOCK(st.st_mode) else None
+
+
+def relay_knob(agent):
+    """The sender's profile has the relay knob. config.json is read now, so taking the knob away
+    works at once; a profile that does not resolve grants nothing."""
+    try:
+        return bool(profiles.resolve(profiles.load_cfg(), agent)["relay"])
+    except Exception:
+        return False
+
+
+def text(s):
+    """s as text the agent's terminal can print: an endpoint's lone surrogates become ?."""
+    return s.encode("utf-8", "replace").decode("utf-8")
+
+
+def wire(cmd, args):
+    """(id, line): one request for an endpoint, with a new id that its answer must carry."""
+    rid = uuid.uuid4().hex
+    return rid, (json.dumps(dict(id=rid, cmd=cmd, args=args)) + "\n").encode()
+
+
+def forward(ep, rid, box, wait, ident=None):
+    """Send one line to the endpoint and read one line back, all within wait seconds, reading no
+    more than the endpoint's cap. box: a list that holds the line, taken out and let go of once it
+    is sent (a call that waits for its answer keeps nothing of its request). ident: the socket the
+    machine check saw; nothing is sent when the path names another one by then. rid: the id the
+    answer must carry. Returns (answer, None) or (None, (kind, why)), kind one of down, lost (down
+    once the line was sent), slow, big, bad, moved, astray, busy (an answer over 1 MiB that BIG was
+    not free for in time: the rest of wait, then the rest of the call's TURN_S)."""
+    if ident is None:           # no socket was checked: nothing is sent
+        return None, ("moved", "no socket was checked at its path")
+    end, line = time.monotonic() + wait, box.pop()
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    buf, sent = bytearray(), False
+    try:
+        s.settimeout(max(0.01, end - time.monotonic()))
+        s.connect(ep["socket"])
+        if sock_id(ep["socket"]) != ident:
+            return None, ("moved", "its socket was replaced after the machine check")
+        s.settimeout(max(0.01, end - time.monotonic()))
+        s.sendall(line)
+        sent, line = True, None
+        try:
+            s.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        while True:
+            left = end - time.monotonic()      # one deadline for the whole answer, however it trickles in
+            if left <= 0:
+                raise socket.timeout()
+            s.settimeout(left)
+            chunk = s.recv(1 << 16)
+            if not chunk:
+                break
+            nl = chunk.find(b"\n")
+            buf += chunk if nl < 0 else chunk[:nl]
+            if len(buf) > ep["cap"]:
+                return None, ("big", "an answer over %g MiB" % ep["max_transfer_mib"])
+            if nl >= 0:
+                break
+    except socket.timeout:
+        return None, ("slow", "no answer within %d s" % wait)
+    except (OSError, ValueError) as e:
+        return None, ("lost" if sent else "down", str(e) or type(e).__name__)
+    finally:
+        s.close()
+    if not buf:
+        return None, ("lost" if sent else "down", "it closed the connection without an answer")
+    if len(buf) > MAX_REQUEST and not big_take(end - time.monotonic()):    # a large answer: parsed under BIG
+        return None, ("busy", "an answer over 1 MiB, dropped: the gateway was busy with other large messages")
+    data, buf = bytes(buf), None
+    if len(data) > MAX_REQUEST and not lean(data):      # parsing it could cost many times its size
+        return None, ("bad", "an answer over 1 MiB that is not mostly text in JSON strings")
+    try:
+        r = json.loads(data)
+    except (ValueError, RecursionError):
+        return None, ("bad", "an answer that is not JSON")
+    if not isinstance(r, dict) or type(r.get("ok")) is not bool:     # 0 and 1 are not answers
+        return None, ("bad", "an answer without ok true or false")
+    # A session answers with the next line of one pipe that every caller shares: a remote command
+    # that writes a line there puts every later answer out of step. An answer is this call's only
+    # when it carries this call's id. The session's own "?" (a failure of its own, and as easily
+    # forged by a remote command) is never shown to the agent: it only goes in the record.
+    if r.get("id") == "?" and r["ok"] is False:
+        return None, ("session", "its session reported a failure of its own: %s" % str(r.get("error"))[:500])
+    if r.get("id") != rid:
+        return None, ("astray", "an answer to another request")
+    return r, None
+
+
+def save_relays():
+    """state/relays.json: what the gateway found of each endpoint, for boss.sh relays."""
+    with RELAY_LOCK:
+        try:
+            write_state("relays.json", json.dumps({n: dict(state=e["state"], why=e["why"], ts=round(e.get("ts", 0), 3))
+                                                   for n, e in RELAYS.items()}))
+        except OSError as e:     # only the boss's view is lost; the gateway's own state is in memory
+            print("relays.json not written: %s" % e, flush=True)
+
+
+def machine_check(ep):
+    """Ask the endpoint for its machine's ids and compare them with this machine's; the caller holds
+    ep's lock. The gateway sends this command itself, whatever the endpoint's ops: ops restrict the
+    agents. A check that cannot be completed leaves the endpoint unchecked; "up" always comes with the
+    socket it saw, and a refusal is never undone."""
+    if ep["state"] == "refused":
+        return ep["state"]
+    before = sock_id(ep["socket"])
+    rid, line = wire("bash", dict(command=PROBE, timeout=PROBE_S))
+    if before:
+        r, fail = forward(ep, rid, [line], PROBE_WAIT_S, before)
+    elif os.path.lexists(ep["socket"]):
+        r, fail = None, ("notsock", "its path is not a socket but a link or another file (the gateway follows no link)")
+    else:
+        r, fail = None, ("down", "no socket at its path")
+    d = (r or {}).get("data") if (r or {}).get("ok") is True else None
+    got = ids_of(d["stdout"]) if isinstance(d, dict) and isinstance(d.get("stdout"), str) else {}
+    r = d = None
+    big_give()      # taken only if the answer was over 1 MiB: never kept through the call that follows
+    same = [k for k in got if HERE.get(k, set()) & got[k]]
+    if fail and fail[0] in ("down", "lost", "slow", "moved"):
+        state, why = "down", "not answering (%s)" % fail[1]
+    elif fail and fail[0] in ("astray", "session"):
+        state, why = "unchecked", OUT_OF_STEP if fail[0] == "astray" else "its session reported a failure of its own"
+    elif fail and fail[0] == "notsock":
+        state, why = "unchecked", fail[1]
+    elif fail:
+        state, why = "unchecked", "the machine check got %s" % fail[1]
+    elif same:
+        state, why = "refused", "it lands on this machine (the same %s)" % " and ".join(same)
+    elif "machine-id" not in got:
+        state, why = "unchecked", "the machine check got no machine id back"
+    elif not any(k in HERE for k in got):
+        state, why = "unchecked", "this machine has no id to compare with"
+    else:
+        state, why = "up", "machine id differs from this one"
+    ep.update(state=state, why=why, ident=before if state == "up" else None, ts=time.time(), checked=time.time())
+    save_relays()
+    return state
+
+
+def unchecked(ep, why, state="unchecked"):
+    """Serve ep no more until a machine check succeeds again (state unchecked, or down for a call
+    that found no one or was dropped, so that boss.sh relays shows it); a refusal stays as it is.
+    The lock is waited for 1 s at most: a machine check that holds it longer writes the record
+    itself, and this call's answer is not held up by it."""
+    if not ep["lock"].acquire(timeout=1):
+        return
+    try:
+        if ep["state"] != "refused":
+            ep.update(state=state, why=why, ident=None, ts=time.time())
+            save_relays()
+    finally:
+        ep["lock"].release()
+
+
+def relay_ready(ep):
+    """(None, socket) when ep may be served now, with the socket the machine check saw, taken under
+    the lock: the call is sent only to that socket. Else ((code, err), None). The machine check runs
+    when it is due: before the first call, after one that could not be completed, and when the
+    socket is not the one checked (its session was restarted). A refusal stays for the life of the
+    gateway. A call waits for one machine check at most: one that ended while it waited for the
+    lock stands for it too, so calls that come together do not queue a check each (the client's
+    wait covers one check and the call)."""
+    asked = time.time()
+    if not turn(ep["lock"]):        # within the call's TURN_S; bin/team counts on it, and 20 s for a check
+        return (DOWN, "relay %s is not answering: its machine check takes too long.\n" % ep["name"]), None
+    try:
+        if ep["state"] == "up" and ep["ident"] is not None and sock_id(ep["socket"]) == ep["ident"]:
+            return None, ep["ident"]
+        fresh = ep.get("checked", 0) >= asked and ep["state"] in ("down", "unchecked")
+        if ep["state"] != "refused" and not fresh:
+            machine_check(ep)
+            print("%s relay %s: %s, %s" % (time.strftime("%H:%M:%S"), ep["name"], ep["state"], ep["why"]), flush=True)
+        if ep["state"] == "up":
+            return None, ep["ident"]
+        if ep["state"] == "down":
+            return (DOWN, NOT_ANSWERING % ep["name"]), None
+        if ep["state"] == "refused":        # by rule: it lands on this machine
+            return (2, "REFUSED: relay %s is not served: %s.\n" % (ep["name"], ep["why"])), None
+        # unchecked, for a reason on the session's side (no id, out of step, not a socket): 69, as down
+        return (DOWN, "relay %s cannot be used now: %s.\n" % (ep["name"], ep["why"])), None
+    finally:
+        ep["lock"].release()
+
+
+def seconds(v):
+    """A number of seconds a request gave: a JSON number, finite and above 0; else None."""
+    if type(v) not in (int, float):       # not a string, and not true or false
+        return None
+    try:
+        v = float(v)
+    except OverflowError:
+        return None
+    return v if math.isfinite(v) and v > 0 else None
+
+
+def relay_args(ep, cmd, args):
+    """((args to send, the call's length in seconds), None), or (None, why not). The read, write and
+    bash commands, by name or through call, have their arguments' types checked and their timeout
+    capped; any other command's args go on as they are (call)."""
+    if not isinstance(args, dict):
+        return None, "args must be a JSON object"
+    if cmd not in ("bash", "read", "write"):     # call: sent as it is; only the gateway's own deadline applies
+        return (args, min(seconds(args.get("timeout")) or RELAY_DEFAULT_S, ep["timeout_s"])), None
+    a = dict(args)
+    for k in {"bash": ("command",), "read": ("path",), "write": ("path", "content")}[cmd]:
+        if not isinstance(a.get(k), str) or (k != "content" and not a[k]):
+            return None, "%s needs %s, as text" % (cmd, k)
+    for k in ("command", "path", "cwd", "content"):
+        if k in a and not isinstance(a[k], str):
+            return None, "%s must be text" % k
+    for k, lo in (("offset", 0), ("limit", 1), ("max_output", 1)):
+        if k in a and (type(a[k]) is not int or not lo <= a[k] < 1 << 31):
+            return None, "%s must be a whole number, %d or more" % (k, lo)
+    if "raw" in a and type(a["raw"]) is not bool:
+        return None, "raw must be true or false"
+    t = RELAY_DEFAULT_S
+    if "timeout" in a:
+        t = seconds(a["timeout"])
+        if t is None:
+            return None, "timeout must be a number of seconds above 0"
+    t = min(t, ep["timeout_s"])
+    if cmd == "bash" or "timeout" in a:
+        a["timeout"] = int(t) if t == int(t) else t
+    return (a, t), None
+
+
+def relay_detail(name, cmd, args):
+    """What the log keeps of a call: the command, the path, or a write's size and sha256, never
+    what it writes."""
+    def digest(s):
+        b = s.encode("utf-8", "surrogatepass")
+        return "%d B sha256:%s" % (len(b), hashlib.sha256(b).hexdigest())
+    try:
+        if not isinstance(args, dict):
+            return "%s %s (args not an object)" % (name, cmd)
+        if cmd == "bash":           # with the folder it runs in: the log is the record of remote commands
+            return "%s bash%s: %s" % (name, " --cwd %s" % args["cwd"] if "cwd" in args else "", args.get("command"))
+        if cmd == "read":
+            return "%s read %s%s" % (name, args.get("path"), "".join(
+                " --%s %s" % (k, args[k]) for k in ("offset", "limit") if k in args) + (" --raw" if args.get("raw") else ""))
+        if cmd == "write":
+            c = args.get("content")
+            return "%s write %s %s" % (name, args.get("path"), digest(c) if isinstance(c, str) else "(content is not text)")
+        return "%s %s %s" % (name, cmd, json.dumps({k: digest(v) if isinstance(v, str) and (k == "content" or len(v) > 200)
+                                                    else v for k, v in args.items()})[:2000])
+    except (ValueError, RecursionError):
+        return "%s %s" % (name, cmd)
+
+
+def exit_status(rc):
+    """The remote exit status as a shell here can give it back: a timeout there (-1) is 124."""
+    if rc == -1:
+        return CUT
+    return min(255, 128 - rc) if rc < 0 else min(255, rc)
+
+
+def relay_answer(name, cmd, args, r):
+    """(code, out, err) from an endpoint's answer, as its own client prints them: out to stdout,
+    err to stderr, exactly. None when the answer does not have the fields its command needs. args:
+    what do_relay kept of the request (path, raw, and sent, the bytes a write sent)."""
+    if r["ok"] is False:
+        e = r.get("error", "unknown")
+        return 1, "", "Error: %s\n" % (e if isinstance(e, str) else json.dumps(e))
+    d = r.get("data")
+    if cmd not in ("bash", "read", "write"):
+        return 0, json.dumps(d) + "\n", ""
+    if not isinstance(d, dict):
+        return None
+    if cmd == "bash":
+        so, se, rc = d.get("stdout"), d.get("stderr"), d.get("exit_code")
+        if not isinstance(so, str) or not isinstance(se, str) or type(rc) is not int:
+            return None
+        return exit_status(rc), so, ("[stderr]\n" + se if se else "") + ("[exit code: %d]\n" % rc if rc else "")
+    if cmd == "read":
+        c = d.get("content")
+        return None if not isinstance(c, str) else (0, c if args.get("raw") is True else c + "\n", "")
+    # The path the agent asked for and the bytes the gateway sent: the endpoint's own path is the
+    # remote machine's (its user, its home), never shown or logged, and its count is in characters.
+    return 0, "Wrote %d bytes to %s\n" % (args["sent"], args["path"]), ""
+
+
+def relay_list():
+    if not RELAYS:
+        return "no relay endpoints in this run\n"
+    w = max(len(n) for n in RELAYS)
+    return "relay endpoints you may use:\n" + "".join(
+        "  %-*s   %s[%s]%s\n" % (w, n, e["about"] + "   " if e["about"] else "", " ".join(e["ops"]),
+                               "   (%s: %s)" % (e["state"], e["why"]) if e["state"] != "up" else "")
+        for n, e in RELAYS.items())
+
+
+def relay_too_large(ep, size):
+    return ("request too large for relay %s: %d bytes, at most %g MiB each way (max_transfer_mib). Send less at "
+            "a time." % (ep["name"], size, ep["max_transfer_mib"]))
+
+
+def relay_what(req):
+    """(endpoint or None, its name as shown, what the log keeps: detail, extra fields) of a relay
+    request, whatever it holds."""
+    name, cmd = req.get("endpoint"), req.get("cmd")
+    status = req.get("status") is True
+    ep = RELAYS.get(name) if isinstance(name, str) else None
+    shown = name if ep else (repr(name[:64]) if isinstance(name, str) else type(name).__name__)
+    cmd_s = "status" if status else cmd if isinstance(cmd, str) and len(cmd) <= 64 else type(cmd).__name__
+    detail = ("list" if "endpoint" not in req else "%s status" % shown if status
+              else relay_detail(shown, cmd_s, req.get("args", {})))
+    return ep, shown, detail, dict(endpoint=name, cmd=cmd_s) if ep else {}
+
+
+def do_relay(agent, req):
+    """One relay request: the door (time up, and again right before sending), the knob, the endpoint
+    and its ops, the limits and types, the machine check and the forward. Returns (code, out,
+    detail, err, extra): out and err go to the agent's stdout and stderr as they are."""
+    name, cmd, args = req.get("endpoint"), req.get("cmd"), req.get("args", {})
+    status = req.get("status") is True
+    ep, shown, detail, extra = relay_what(req)
+
+    def refuse(code, err):      # the gateway's own refusal, never sent: counted apart from failed calls
+        return code, "", detail, err, dict(extra, refused=True)
+    # 1. the door (handle() has checked the pause, the removal and a stall; the time is checked here)
+    door = relay_door(agent)
+    if door:
+        return refuse(door[0], door[1] + "\n")    # 2. the sender's profile has the relay knob
+    if not relay_knob(agent):
+        return refuse(2, "REFUSED: your profile has no relay knob; ask the boss.\n")
+    if "endpoint" not in req:
+        return 0, relay_list(), detail, "", extra
+    # 3. a known endpoint, not refused by the machine check, and an operation it allows
+    if ep is None:
+        return refuse(2, "REFUSED: no relay endpoint %s; team relay lists the ones you may use.\n" % shown)
+    if ep["state"] == "refused":
+        return refuse(2, "REFUSED: relay %s is not served: %s.\n" % (name, ep["why"]))
+    if not status and cmd not in ep["ops"]:
+        return refuse(2, "REFUSED: %s only allows %s.\n" % (name, ", ".join(ep["ops"])))
+    # 4. within the endpoint's time cap and size cap, arguments of the right types
+    if status:      # the gateway's own command, as the machine check is
+        cmd, a, wait = "bash", dict(command="echo ok", timeout=PROBE_S), PROBE_WAIT_S
+    else:
+        ready, why = relay_args(ep, cmd, args)
+        if why:
+            return refuse(2, "REFUSED: %s.\n" % why)
+        a, wait = ready[0], ready[1] + RELAY_GRACE_S
+    try:
+        rid, line = wire(cmd, a)
+    except (ValueError, RecursionError):
+        return refuse(2, "REFUSED: these args cannot be sent as one JSON line.\n")
+    if len(line) > ep["cap"]:
+        return refuse(2, "REFUSED: %s\n" % relay_too_large(ep, len(line)))
+    # Only the line is sent, and the answer needs only these of the request: the rest (the text of a
+    # large write, or whatever field holds the weight) goes, and so does BIG, before anything is
+    # waited for (see BIG). serve() still names the op.
+    a = dict(path=a.get("path"), raw=a.get("raw"),
+             sent=len(a["content"].encode("utf-8", "surrogatepass")) if cmd == "write" else None)
+    for k in [k for k in req if k != "op"]:
+        del req[k]
+    args = ready = None
+    big_give()
+    # 5. the machine check when it is due, then one line out and one line back
+    bad, ident = relay_ready(ep)
+    if bad:
+        return refuse(*bad) if bad[0] == 2 else (bad[0], "", detail, bad[1], extra)
+    door = relay_door(agent)        # 1 again: a pause may have come while the machine check ran
+    if door:
+        return refuse(door[0], door[1] + "\n")
+    box, line = [line], None
+    r, fail = forward(ep, rid, box, wait, ident)
+    if fail:
+        extra["why"] = fail[1]
+        if fail[0] == "session":    # its text stays in the record (extra why): it may be forged
+            unchecked(ep, "its session reported a failure of its own: the boss must restart it")
+            return DOWN, "", detail, ("relay %s cannot be used now: its session reports a failure of its own. The "
+                                      "boss must restart it.\n" % name), extra
+        if fail[0] == "astray":     # this call's own answer may come to the next caller: stop serving it
+            unchecked(ep, OUT_OF_STEP)
+            return DOWN, "", detail, ("relay %s answers out of step: an answer to another request came back, so "
+                                      "what this call did is not known. The boss must restart its session.\n"
+                                      % name), extra
+        if fail[0] == "moved":       # a new session: checked again before the next call
+            unchecked(ep, "its socket was replaced after the machine check")
+        if fail[0] in ("down", "lost"):
+            unchecked(ep, "not answering (%s)" % fail[1], "down")
+        if fail[0] in ("down", "moved"):
+            return DOWN, "", detail, NOT_ANSWERING % name, extra
+        if fail[0] == "lost":       # the line was sent: what it asked for may have been done
+            return DOWN, "", detail, ("relay %s is not answering: it closed the connection after the call was sent, "
+                                      "so the command may have run there. The boss must start its session "
+                                      "again.\n" % name), extra
+        if fail[0] == "slow":
+            return CUT, "", detail, ("relay %s did not answer within %d s, so the call was cut off; it may have run "
+                                     "there, or may still be running.\n" % (name, wait)), extra
+        if fail[0] == "busy":       # practically never: BIG is held only while a message is parsed
+            return 75, "", detail, ("relay %s answered, but its answer was over 1 MiB and the gateway was busy with "
+                                    "other agents' large messages until its time was up, so it was dropped. The "
+                                    "call ran there.\n" % name), extra
+        if fail[0] == "big":
+            return 1, "", detail, ("Error: the answer from relay %s is larger than its cap of %g MiB "
+                                   "(max_transfer_mib): ask for less (read --limit, bash --max-output).\n"
+                                   % (name, ep["max_transfer_mib"])), extra
+        return 1, "", detail, "Error: relay %s gave %s.\n" % (name, fail[1]), extra
+    if status:
+        ok = r["ok"] and isinstance(r.get("data"), dict) and r["data"].get("stdout") == "ok\n"
+        return (0, "relay %s: session is active.\n" % name, detail, "", extra) if ok else \
+            (1, "", detail, "relay %s: session error: %s\n" % (name, text(str(r.get("error", "unexpected answer"))[:500])), extra)
+    try:
+        got = relay_answer(name, cmd, a, r)
+    except (ValueError, RecursionError):      # data too deep to print again
+        got = None
+    if got is None:
+        extra["why"] = "answer without the fields of %s" % cmd
+        return 1, "", detail, "Error: relay %s gave an answer without the fields of %s.\n" % (name, cmd), extra
+    # 6. serve() logs the call under the true sender and answers with stdout, stderr and the status
+    return got[0], text(got[1]), detail, text(got[2]), extra
+
+
+def relay_door(agent):
+    """None while the door is open to a relay call, else (code, text): the rules handle() applies to
+    every request, but a complete run still answers, even once its time is up (an agent may need to
+    cancel its remote jobs). Checked when the call arrives, and again right before it is sent: its
+    machine check may take 20 s."""
+    h = halted()
+    if h:
+        return PAUSED, ("TEAM PAUSED by the action monitor (%s: %s). Stop working and wait for the boss."
+                        % (h.get("agent"), h.get("reason")))
+    if is_removed(agent):
+        return OVER, "You have been removed from the team by the boss. Stop working."
+    if stalled() is not None:
+        return OVER, stall_msg()
+    left = time_left()
+    if left is not None and left <= 0 and not os.path.exists(STATE + "/DONE"):
+        return OVER, "TIME IS UP: the run has ended. Stop working."
+    return None
+
+
 # -------------------------------------------------------------------- serve
 def is_removed(agent):
     return os.path.exists("%s/removed/%s" % (STATE, agent))
@@ -992,6 +1646,8 @@ def handle(agent, board, req):
     left = time_left()
     if left is not None and left <= 0 and op in ("sql", "push", "mr", "msg", "precheck"):
         return OVER, "TIME IS UP: the run has ended. Stop working.", op
+    if op == "relay":       # its time-up rule is relay_door's: a complete run still answers
+        return do_relay(agent, req)
     if op == "msg":
         return do_msg(agent, board, str(req.get("to", "")), str(req.get("body", "")))
     if op == "sql":
@@ -1014,32 +1670,168 @@ def handle(agent, board, req):
 MAX_REQUEST = 1 << 20
 
 
-def unreadable(path):
-    """Why a request file cannot be served, or None. A refused request is still answered."""
-    if os.path.islink(path) or not os.path.isfile(path):
-        return "bad request: not a plain file"
-    size = os.path.getsize(path)
-    if size > MAX_REQUEST:
-        return ("request too large: %d bytes, at most %d (1 MiB). Split it, or keep long text in a file in your "
-                "workspace and send a pointer to it." % (size, MAX_REQUEST))
-    return None
+def too_large(size):
+    return ("request too large: %d bytes, at most %d (1 MiB). Split it, or keep long text in a file in your "
+            "workspace and send a pointer to it." % (size, MAX_REQUEST))
+
+
+def read_upto(fd, limit, parts):
+    """Read fd into parts until its end, or until parts hold limit bytes; return how many they hold."""
+    n = sum(map(len, parts))
+    while n < limit:
+        b = os.read(fd, min(limit - n, 1 << 20))
+        if not b:
+            break
+        parts.append(b)
+        n += len(b)
+    return n
+
+
+PEEK = re.compile(rb'"op"\s*:\s*"relay"\s*,\s*"endpoint"\s*:\s*"([a-z0-9_-]{1,32})"')
+
+
+def peek_relay(data):
+    """The endpoint a request names in its first bytes when it reads as a relay request (the
+    client writes id, op, endpoint in that order): to know how much of a large one to read, or which
+    cap a refused one exceeds, never to accept one (parse_request decides on the whole request)."""
+    m = PEEK.search(data[:4096])
+    return RELAYS.get(m.group(1).decode()) if m else None
+
+
+def read_request(d, name, agent):
+    """(bytes, size, why it is refused or None) of one request file in the spool folder d. It is
+    opened without following a link and read up to what the sender may send (1 MiB, or for a relay
+    request from an agent with the knob, its endpoint's cap) plus one byte: what is decided is what
+    was read, whatever the file became after it was listed. Over 1 MiB the endpoint is the one its
+    first bytes name (peek_relay); parse_request holds the request to the cap of the one it names."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
+    except OSError:
+        return b"", 0, "bad request: not a plain file"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return b"", st.st_size, "bad request: not a plain file"
+        parts = []
+        room = MAX_REQUEST
+        if read_upto(fd, MAX_REQUEST + 1, parts) > MAX_REQUEST:      # config.json is read only then
+            size = max(os.fstat(fd).st_size, MAX_REQUEST + 1)
+            ep = peek_relay(parts[0]) if RELAYS and relay_knob(agent) else None
+            if ep is None or size > ep["cap"] + ROOM:       # refused whatever the rest holds: BIG is not taken
+                return parts[0][:4096], size, relay_too_large(ep, size) if ep else too_large(size)
+            if not big_take():      # a large request: parsed one at a time (see BIG)
+                return parts[0][:4096], size, BUSY      # its first bytes: a relay request, answered as one
+            room = ep["cap"] + ROOM
+            read_upto(fd, room + 1, parts)
+        data = b"".join(parts)
+    finally:
+        os.close(fd)
+    if len(data) > room:
+        size = max(st.st_size, len(data))
+        ep = peek_relay(data) if room > MAX_REQUEST else None
+        return data[:4096], size, relay_too_large(ep, size) if ep else too_large(size)
+    return data, len(data), None
+
+
+def lean(b, room=64 << 10, strings=4096):
+    """True when the JSON text b is mostly the text of its strings: at most `room` bytes outside
+    them, in at most `strings` of them. A relay message is a few names around long text, and parsing
+    it costs about its size; small values ({}, [], 1) cost the parser many times theirs, so a large
+    request or answer is checked before it is parsed. Linear, and only for what is over 1 MiB."""
+    b = b.replace(b"\\\\", b"").replace(b'\\"', b"")     # no quote is escaped now
+    n = b.count(b'"')
+    if n > 2 * strings:
+        return False
+    out, i, inside = 0, 0, False
+    for _ in range(n):
+        j = b.find(b'"', i)
+        if not inside:
+            out += j - i
+        inside, i = not inside, j + 1
+    return out + (0 if inside else len(b) - i) <= room
+
+
+def parse_request(data):
+    """(request, None) or (None, why it is refused) for the bytes read of a request file. Up to 1 MiB,
+    any JSON object. Over it, only a relay request to a known endpoint whose cap it may fit (do_relay
+    measures it exactly), checked by lean() before it is parsed; anything else over 1 MiB gets the
+    1 MiB refusal, word for word."""
+    if len(data) <= MAX_REQUEST:
+        req = json.loads(data)
+        return (req, None) if isinstance(req, dict) else (None, "bad request: not a JSON object")
+    ep = peek_relay(data)
+    if not lean(data):
+        return None, ("bad request for relay %s: over 1 MiB a relay request may only be text in a few JSON "
+                      "strings" % ep["name"] if ep else too_large(len(data)))
+    try:
+        req = json.loads(data)
+    except (ValueError, RecursionError):        # a relay request by its first bytes, within its cap: say why
+        return None, ("bad request for relay %s: not valid JSON" % ep["name"] if ep and len(data) <= ep["cap"] + ROOM
+                      else too_large(len(data)))
+    ep = RELAYS.get(req.get("endpoint")) if (isinstance(req, dict) and req.get("op") == "relay"
+                                             and isinstance(req.get("endpoint"), str)) else None
+    if ep is None:
+        return None, too_large(len(data))
+    return (req, None) if len(data) <= ep["cap"] + ROOM else (None, relay_too_large(ep, len(data)))
+
+
+def opname(req):
+    """The op of a request as the log names it, escapes written out (offline_monitor.py prints it);
+    never fails, whatever the request holds."""
+    op = req.get("op")
+    return visible(op)[:40] if isinstance(op, str) else type(op).__name__
+
+
+def rid_of(v):
+    """The answer's file name for a request's id: its hex digits."""
+    return re.sub(r"[^0-9a-f]", "", v if isinstance(v, str) else str(v) if type(v) in (int, float) else "")[:32] or "x"
 
 
 def serve(agent):
-    base = "%s/%s/.gw" % (WSDIR, agent)
-    req_dir, resp_dir = base + "/req", base + "/resp"
-    stuck = set()        # request names that cannot be removed: answered once, then skipped
+    """One agent's requests, for the life of the gateway. BIG goes with this thread however it ends:
+    one that died holding it would keep every large message out."""
+    try:
+        serve_requests(agent)
+    finally:
+        big_give()
 
-    def answer(rid, code, out):
-        if os.path.realpath(resp_dir) != resp_dir:
-            return
-        tmp = os.path.join(resp_dir, rid + ".tmp")
+
+def serve_requests(agent):
+    stuck = set()        # request names that cannot be removed: answered once, then skipped
+    spool_ok = True      # whether .gw/req could be opened on the last pass: the window says when that changes
+
+    def spool(name):
+        """The agent's .gw/<name> folder as an fd, each step opened without following a link: the
+        agent can put links in place of .gw, of .gw/<name> and of any file in them."""
+        fds = []
         try:
-            with open(tmp, "w") as f:
-                json.dump(dict(code=code, out=out), f)
-            os.rename(tmp, os.path.join(resp_dir, rid + ".json"))
+            for part in (WSDIR + "/" + agent, ".gw", name):
+                fds.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fds[-1] if fds else None))
+            return fds.pop()
+        finally:
+            for fd in fds:
+                os.close(fd)
+
+    def answer(rid, code, out, err=""):
+        # A new file of a random name, renamed within the folder: a link the agent planted under
+        # the answer's name (or any other) is replaced, never followed.
+        d, tmp = None, ".%s.%s.tmp" % (rid, uuid.uuid4().hex)
+        try:
+            d = spool("resp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=d)
+            with os.fdopen(fd, "w") as f:
+                json.dump(dict(code=code, out=out, err=err), f)
+            os.rename(tmp, rid + ".json", src_dir_fd=d, dst_dir_fd=d)
         except OSError as e:     # the agent's own spool is broken; keep serving the others
             print("%s %s: answer not written: %s" % (time.strftime("%H:%M:%S"), agent, e), flush=True)
+            if d is not None:
+                try:
+                    os.unlink(tmp, dir_fd=d)
+                except OSError:
+                    pass
+        finally:
+            if d is not None:
+                os.close(d)
 
     for attempt in range(50):          # a locked board at start-up must not cost an agent its door
         try:
@@ -1050,48 +1842,94 @@ def serve(agent):
                 raise
             time.sleep(0.2)
     while True:
+        rd, names = None, []
         try:
-            names = sorted(n for n in os.listdir(req_dir) if n.endswith(".json"))
-        except OSError:
-            names = []
+            rd = spool("req")       # the folder itself, not a link put in its place
+            names = sorted(n for n in os.listdir(rd) if n.endswith(".json"))
+            if not spool_ok:
+                print("%s %s: its spool .gw/req is open again" % (time.strftime("%H:%M:%S"), agent), flush=True)
+            spool_ok = True
+        except OSError as e:
+            if spool_ok:
+                print("%s %s: its spool .gw/req cannot be opened (%s): its requests are not served"
+                      % (time.strftime("%H:%M:%S"), agent, e), flush=True)
+            spool_ok = False
         for n in names:
             if n in stuck:
                 continue
-            path = os.path.join(req_dir, n)
+            _big.turn = TURN_S      # this request's own waits for its turn
             req, why, op, size = None, None, "?", 0
             try:
-                size = os.lstat(path).st_size
-                why = unreadable(path)
+                data, size, why = read_request(rd, n, agent)
+                m = re.search(rb'"op"\s*:\s*"([a-z]{1,20})"', data[:4096])     # only to name the op in the log
+                op = m.group(1).decode() if m else op
                 if why is None:
-                    req = json.load(open(path))
-                    if not isinstance(req, dict):
-                        req, why = None, "bad request: not a JSON object"
-                elif not os.path.islink(path) and os.path.isfile(path):
-                    with open(path, "rb") as f:           # only to name the op in the log
-                        m = re.search(rb'"op"\s*:\s*"([a-z]{1,20})"', f.read(4096))
-                    op = m.group(1).decode() if m else op
-            except (OSError, ValueError):
+                    req, why = parse_request(data)
+                    del data
+            except (OSError, ValueError, RecursionError):     # RecursionError: JSON nested too deep
                 req, why = None, why or "bad request: not readable JSON"
             try:
-                os.rmdir(path) if os.path.isdir(path) and not os.path.islink(path) else os.unlink(path)
+                st = os.stat(n, dir_fd=rd, follow_symlinks=False)
+                (os.rmdir if stat.S_ISDIR(st.st_mode) else os.unlink)(n, dir_fd=rd)
             except OSError:
                 stuck.add(n)
             if req is None:       # answered and logged, never dropped: the client would wait in vain
-                log(agent, op, "request of %d bytes refused: %s" % (size, why.split(":")[0]), 2, 0, why)
-                answer(re.sub(r"[^0-9a-f]", "", n[:-5])[:32] or "x", 2, "ERROR: " + why)
+                code = 75 if why == BUSY else 2
+                log(agent, op, "request of %d bytes refused: %s" % (size, why.split(":")[0]), code, 0, why,
+                    extra=dict(refused=True) if op == "relay" else None)
+                # team relay prints its refusals on stderr: its stdout may be going into a file
+                answer(re.sub(r"[^0-9a-f]", "", n[:-5])[:32] or "x", code,
+                       *(("", "ERROR: %s\n" % why) if op == "relay" else ("ERROR: " + why,)))
+                big_give()
                 continue
-            rid = re.sub(r"[^0-9a-f]", "", str(req.get("id", "")))[:32] or "x"
+            rid = rid_of(req.get("id", ""))
             t0 = time.time()
             try:
-                code, out, detail = handle(agent, board, req)
+                res = handle(agent, board, req)
             except Exception as e:  # fail closed, keep serving
-                code, out, detail = 70, "gateway error: %r" % (e,), str(req.get("op"))
-            log(agent, str(req.get("op")), detail, code, int((time.time() - t0) * 1000), out)
-            answer(rid, code, out)
+                res = 70, "gateway error: %r" % (e,), opname(req)
+            code, out, detail = res[:3]
+            err, extra = (res[3], res[4]) if len(res) > 3 else ("", None)
+            if req.get("op") == "relay" and len(res) == 3:      # refused at the door: on stderr too
+                out, err = "", out + "\n"
+                detail, extra = relay_what(req)[2:]
+                extra = dict(extra, refused=True) if code in (2, PAUSED, OVER) else extra
+            log(agent, opname(req), detail, code, int((time.time() - t0) * 1000), out, err, extra)
+            answer(rid, code, out, err)
+            del req, res, out, err      # what a large message holds goes before the next one may come
+            big_give()
+        if rd is not None:
+            os.close(rd)
         time.sleep(0.05)
 
 
+def relay_check():
+    """launch.sh, before the gateway starts: the machine check of each endpoint, one line each, and
+    the result in state/relays.json for boss.sh relays until the gateway checks again."""
+    def check(e):
+        with e["lock"]:
+            machine_check(e)
+    ts = [threading.Thread(target=check, args=(e,)) for e in RELAYS.values()]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    for n, e in RELAYS.items():
+        print("relay %s: %s" % (n, {"up": "up, machine id differs from this one",
+                                    "down": "down, %s: the boss must start its session" % e["why"],
+                                    "refused": "refused, %s: the gateway will not serve it" % e["why"]}.get(
+            e["state"], "unchecked, %s" % e["why"])))
+    return 0
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--relays", "check"]:
+        sys.exit(relay_check())
+    if sys.argv[1:2] == ["--ws-git"] and sys.argv[2:3] and sys.argv[2] in AGENTS:
+        rc, out = ws_git(sys.argv[2], *sys.argv[3:])
+        if out:
+            print(out)
+        sys.exit(rc)
     # One gateway per directory: a second one would race the first for every request.
     _lock = open(R + "/config.json")
     try:
@@ -1123,4 +1961,8 @@ if __name__ == "__main__":
     print("gateway up for agents:", " ".join(AGENTS), flush=True)
     for a in AGENTS:
         threading.Thread(target=serve, args=(a,), daemon=True).start()
+    if RELAYS:      # each endpoint's machine check now; one that is down is checked before its first call
+        save_relays()
+        for _e in RELAYS.values():
+            threading.Thread(target=relay_ready, args=(_e,), daemon=True).start()
     watch()

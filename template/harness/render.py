@@ -112,4 +112,33 @@ if _shell_net(cfg, agent):
              "already open. Every other rule above still holds: your workspace only, no `tmux`, `claude`, "
              "`sudo` or `git push`, nothing under `.ssh`, `.claude`, the harness, the records or the state. "
              "Write what you do on a remote machine in the board, so the team and the boss can follow it.\n")
+
+
+def _relay(cfg, agent):
+    """The agent's profile has the relay knob (profiles.resolve)."""
+    try:
+        return bool(profiles.resolve(cfg, agent)["relay"])
+    except Exception:
+        return False
+
+
+# An agent whose profile has the relay knob may work on the machines in config.json "relays", through
+# the gateway: its brief names them. Every other agent's brief says nothing of them.
+RELAYS = conf.relays()
+if RELAYS and _relay(cfg, agent):
+    w = max(len(n) for n in RELAYS)
+    limits = {e["timeout_s"] for e in RELAYS.values()}
+    upto = ("%g s" % max(limits) if len(limits) == 1 else
+            "each machine's limit (%s)" % ", ".join("%s %g s" % (n, e["timeout_s"]) for n, e in RELAYS.items()))
+    tail += ("\n## Other machines\n\n"
+             "Your shell cannot reach other machines. To work on the ones below, use\n"
+             "`team relay <name> bash|read|write`. Each call is logged under your name.\n\n"
+             + "".join("  %-*s   %s[%s]\n" % (w, n, e["about"] + "   " if e["about"] else "", " ".join(e["ops"]))
+                       for n, e in RELAYS.items()) +
+             "\nA call ends after 100 s%s; for up to %s pass `--timeout N` and give your shell\n"
+             "command a timeout of N + 60 s. Put long work in the remote scheduler, not in one call.\n"
+             "`write` takes a file from your workspace; `read` prints to your terminal, so\n"
+             "redirect it into your workspace to keep it. `team relay help` shows every flag; exit\n"
+             "status 69 means that machine cannot be used right now: tell the lead.\n"
+             % (" (sooner where a machine's limit is lower)" if min(limits) < 100 else "", upto))
 print(text.rstrip("\n") + "\n" + tail)

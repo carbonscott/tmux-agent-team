@@ -16,6 +16,8 @@
 #                               (task.statements, task.checks, ...): DIR holds the files to add to main.
 #                               A running team is told and goes on; see harness/extend.py
 #   boss.sh settings            every setting of this run (locations, timings, table names, briefs)
+#   boss.sh relays              each relay endpoint (config.json "relays"): up, down, refused or unchecked, as the gateway
+#                               last found it, and its ops, calls and last caller
 R=$(cd "$(dirname "$0")/.." && pwd); cfg() { "$R/harness/py" "$R/harness/cfg.py" "$1"; }
 eval "$("$R/harness/py" "$R/harness/conf.py" --sh-pinned)"; S=$SESSION
 p() { printf '[%s] %s\n' "$S" "$*"; }    # every line boss.sh prints by itself names its team
@@ -24,6 +26,7 @@ case "${1:-status}" in
   status) p "$R"
           "$R/harness/py" "$R/harness/board.py" --brief
           p "profiles: $("$R/harness/py" "$R/harness/profiles.py" --list)"
+          rl=$("$R/harness/py" "$R/harness/relays.py" line 2>/dev/null); [ -n "$rl" ] && p "$rl"
           w=$("$R/harness/py" -c 'import json, sys
 if json.load(open(sys.argv[1])).get("sandbox", True) is False:
     print("== UNWALLED run: the shell sandbox is off (config.json \"sandbox\": false); the walls are only requested")' "$R/config.json")
@@ -98,5 +101,6 @@ for f, need in (('deadline', True), ('stall_from', False)):
             done
           else p "no team is running: ./launch.sh --relaunch starts a new one on this work list"; fi;;
   settings) "$R/harness/py" "$R/harness/conf.py" --show;;
-  *)      sed -n 2,18p "$0";;
+  relays) "$R/harness/py" "$R/harness/relays.py" table;;
+  *)      sed -n 2,20p "$0";;
 esac

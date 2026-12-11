@@ -555,6 +555,16 @@ def page(g):
             if st.get("reopened") else ""))
     total_msgs = sum(g["msgs"].values())
     pairs = [[e(s), e(r), e(k)] for (s, r), k in sorted(g["msgs"].items())]
+    # team relay: calls per agent and endpoint ("(none)": the list, or a name that is not an endpoint)
+    # refused: the gateway's own refusal (door, knob, endpoint, ops, size), never sent; failed: any other non-zero
+    calls, refused, failed = collections.Counter(), collections.Counter(), collections.Counter()
+    for x in g["gw"]:
+        if x.get("op") == "relay":
+            k = (str(x.get("agent")), str(x.get("endpoint") or "(none)"))
+            calls[k] += 1
+            refused[k] += bool(x.get("refused"))
+            failed[k] += x.get("code") != 0 and not x.get("refused")
+    relays = [[e(a), e(ep), e(n), e(refused[(a, ep)]), e(failed[(a, ep)])] for (a, ep), n in sorted(calls.items())]
     budget = F.get("budget_min")
     stopped = ", ".join(w + " " + span(v) for w, v in (("paused", paused_s), ("down", down_s)) if v >= 1)
     facts = [("done", "%d of %d" % (n, m)), ("state", state),
@@ -565,6 +575,7 @@ def page(g):
               ("tool calls", str(len(g["acts"]))), ("pauses", str(len(g["pauses"]))),
               ("removals", str(len(g["removed"]))), ("resumes", str(len(g["resumes"]))),
               ("messages", str(total_msgs))]
+    facts += [("relay calls", str(sum(calls.values())))] if calls else []
     body = """<header>
 <div><h1>Run report <span class="sess">%(sess)s</span></h1>
 <p class="muted">%(when)s &middot; %(agents)d agents &middot; written %(now)s</p></div>
@@ -584,7 +595,7 @@ msgs: sent / received.</p></section>
 <section><h2>Removals</h2>%(removals)s</section>
 <section><h2>Resumes</h2>%(resumes)s</section>
 <section><h2>Messages</h2>%(pairs)s</section>
-""" % dict(
+%(relays)s""" % dict(
         sess=e(F.get("session") or ""), now=e(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(NOW))),
         when=e("launched " + time.strftime("%Y-%m-%d %H:%M", time.localtime(t0)) if t0 else "not launched yet") + (
             " &middot; archived " + e(time.strftime("%Y-%m-%d %H:%M", time.localtime(F["stopped"])))
@@ -609,7 +620,9 @@ msgs: sent / received.</p></section>
         removals=table(["time", "since start", "agent"], removals, "Nobody was removed.", "removals"),
         resumes=table(["resumed", "down for", "last beat before", "time given back", "new deadline", "notes"], resumes,
                       "The run was never resumed after a crash.", "resumes", wide=(5,)),
-        pairs=table(["from", "to", "messages"], pairs, "No messages.", "messages"))
+        pairs=table(["from", "to", "messages"], pairs, "No messages.", "messages"),
+        relays='<section><h2>Relay calls</h2>%s</section>\n' % table(
+            ["agent", "endpoint", "calls", "refused", "failed"], relays, "", "relays", first=0) if relays else "")
     return "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n" \
            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n" \
            "<title>%s</title>\n<style>%s</style></head>\n<body><main>%s</main>\n<script>%s</script></body></html>\n" % (

@@ -6,14 +6,15 @@ Check flags and settings against your own version.
 | Part | Implementation | File |
 |---|---|---|
 | Separate sessions | One `claude` process per tmux window, started with the brief as its first message | `harness/run-agent.sh`, `launch.sh` |
-| Profiles | `--tools` gets the list the profile's knobs grant (`Bash,Edit,Read,Write,Glob,Grep`, then `WebSearch,WebFetch` for `web`, `Agent` for `subagents`, `Skill` for `skills`); without `skills` the session also gets `--disable-slash-commands`. `shell_net` changes no flag; only the monitor treats it differently, so `remote` gets the same flags as `open`. `--strict-mcp-config` with no server keeps connectors off in every profile (a plugin's tools may still be offered; the monitor refuses them). The default, `sealed`, is `--tools Bash,Edit,Read,Write,Glob,Grep`: no web access, subagents, Claude Code's own cross-session messaging or connectors. Messages between agents go through the gateway instead (`team msg`) | `harness/profiles.py`, `harness/run-agent.sh` |
+| Profiles | `--tools` gets the list the profile's knobs grant (`Bash,Edit,Read,Write,Glob,Grep`, then `WebSearch,WebFetch` for `web`, `Agent` for `subagents`, `Skill` for `skills`); without `skills` the session also gets `--disable-slash-commands`. `shell_net` changes no flag; only the monitor treats it differently, so `remote` gets the same flags as `open`. `relay` changes no flag either: it only tells the gateway to carry `team relay` requests. `--strict-mcp-config` with no server keeps connectors off in every profile (a plugin's tools may still be offered; the monitor refuses them). The default, `sealed`, is `--tools Bash,Edit,Read,Write,Glob,Grep`: no web access, subagents, Claude Code's own cross-session messaging or connectors. Messages between agents go through the gateway instead (`team msg`) | `harness/profiles.py`, `harness/run-agent.sh` |
 | Walls | The shell sandbox, per agent: `denyRead` on the harness, records, state, task files, other workspaces and the rest of the home directory (every entry of `~/.claude` but `shell-snapshots/`, every dot-entry of `~` but a short list); no network domains, and the monitor refuses a Bash call that asks for some (`allowed_domains`) | `harness/mk_settings.py`, `harness/hook.py` |
 | Door | `team` writes a request file into `.gw/req` in the workspace and waits for the reply in `.gw/resp` | `bin/team` |
+| Other machines | `team relay` uses the same door; the gateway, outside the sandbox, connects to the endpoint's Unix socket. Each agent's settings carry `TEAM_RELAY_MAX_S` in `env`, the longest call an endpoint allows, so the client knows how long to wait | `bin/team`, `harness/gateway.py`, `harness/mk_settings.py` |
 | Board | One SQLite file in `state/`, opened only by the gateway. `me()` is a SQL function the gateway binds per agent; an authorizer limits what helpers may run, and refuses every write to the gateway's own tables (`messages`, `message_reads`) | `harness/gateway.py` (`Board`) |
 | Merge job | Scratch worktree, path allowlist, the task's check inside bubblewrap with no network | `harness/gateway.py` (`do_mr`, `run_check`) |
 | Monitor | `PreToolUse` hook with fixed rules; auto mode's classifier, whose denials reach a `PermissionDenied` hook; both write the pause flag | `harness/hook.py`, `harness/denied.py` |
 | Keep going | `Stop` hook; a timer types a reminder into the lead's window. The hook lets agents stop once the run is done, out of time, paused or stalled (`state/STALLED`, written by the gateway) | `harness/keepgoing.py`, `harness/remind.sh` |
-| Pre-launch test | `selftest.sh [agent]` runs two short `claude -p` sessions with that agent's settings (Stop hook removed) and its profile's `--tools` and slash setting, from `profiles.py`, as `run-agent.sh` does | `harness/selftest.sh` |
+| Pre-launch test | `selftest.sh [agent]` runs two short `claude -p` sessions with that agent's settings (Stop hook removed) and its profile's `--tools` and slash setting, from `profiles.py`, as `run-agent.sh` does. In a walled run with relay endpoints the second session also tries to connect to their sockets | `harness/selftest.sh` |
 | Rejoining after a crash | `launch.sh --resume` starts every agent as a new session (`run-agent.sh <id> --resume`) with the rejoining brief from `render.py --resume`; `claude --continue` is not used | `launch.sh`, `harness/runstate.py`, `docs/*-rejoin.md` |
 | Records | Hook and gateway logs in `records/`, which the sandbox hides | `harness/offline_monitor.py` |
 
@@ -21,11 +22,48 @@ Check flags and settings against your own version.
 
 - **The door is a file relay because the sandbox blocks the alternatives.** Sandboxed
   commands could not reach localhost, and connecting to a Unix socket failed with
-  "Operation not permitted" (both tested).
+  "Operation not permitted" (both tested). In live sessions on Claude Code 2.1.345 the failure
+  came earlier still: `socket.socket(socket.AF_UNIX)` itself raised
+  `PermissionError: [Errno 1] Operation not permitted`, in `selftest.sh`'s relay step and when a
+  helper ran the same connect by hand during a live run.
+- **That same wall is what `team relay` rests on.** A relay endpoint listens on a Unix socket,
+  and an agent's shell cannot open one, so its request crosses the sandbox as a file in its
+  spool and only the gateway, outside the sandbox, connects to the endpoint. A Claude Code
+  version or setting that let sandboxed shells open Unix sockets (`allowAllUnixSockets`, for
+  one) would let an agent talk to an endpoint past the gateway's checks and log. So
+  `selftest.sh`, in a walled run with endpoints, has the second session try to connect to every
+  endpoint's socket and write what happened to a file in the workspace: `0 connected`, or
+  `no connection: <the error>`. The PASS line quotes that file; in two real sandboxed sessions it
+  read `PASS  a sandboxed shell cannot connect to a relay endpoint's socket (step 14: no connection:
+  [Errno 1] Operation not permitted)`. No file means the session
+  never ran the step, which is a `FAIL`, not a pass, since a session may skip a step it is asked
+  to run. The step can only show something while an endpoint is up, so with none up it reports
+  `SKIP`. In an unwalled run the shell can reach the sockets, and `setup.sh` and `launch.sh` say so.
+- **A Bash call ends after 2 minutes unless it asks for longer** (up to 10). So a relay call
+  takes 100 s unless the agent passes `--timeout N`, and the brief tells an agent that does to give
+  its shell command a timeout of N + 60 s, the client's own wait for every call, large messages
+  included: 600 s, the longest Bash call, at the largest `timeout_s` of 540.
 - **For the same reason agents cannot reach tmux** (tested in `selftest.sh`, step 7).
 - **Stub dotfiles appear inside each workspace.** Within the sandbox, protected names such
   as `.bashrc` and `.gitmodules` show up as untracked files, and Git warns that it cannot
   read `.gitmodules`. `setup.sh` adds `/.*` to each clone's `.git/info/exclude`.
+- **What the sandbox protects in a workspace's `.git`, and what it does not.** Seen in real
+  sandboxed sessions: `.git/config`, `.git/config.lock`, `.git/config.worktree` and `.git/hooks`
+  are read-only, and `.gitmodules` is a read-only device; but new files can still be created in
+  `.git`'s own folder, and `.gitattributes` is writable. So the sandbox does not keep an agent from
+  shaping what git does in its repository, and the gateway never runs git on a workspace as the
+  owner (`design.md`, "Git on an agent's repository"). After a session the sandbox's mount points
+  stay behind in `.git` as empty stubs: an empty `config.worktree` and the folders `glab-cli/`,
+  `lfs/`, `remotes/`, `worktrees/` and `NOTES_MERGE_WORKTREE/`. They are harmless.
+- **An open question: Claude Code's own git at a session's start.** Since an agent can create new
+  files in `.git`'s own folder, it is not known whether the git commands Claude Code itself runs
+  when a session starts would honour a configuration redirected from there; it has not been
+  tested. The gateway's git is walled and sees the workspace read-only either way. An owner who
+  wants the question closed can deny that path in the sandbox settings or in the monitor's rules;
+  this template changes neither.
+- **`harness/test_gateway.sh` runs git as the owner** in the first helper's workspace, outside
+  any sandbox. It is meant for a fresh setup, before `selftest.sh` or any agent session has
+  worked there, and refuses once a run has started.
 - **New workspaces trigger the trust prompt.** The cursor has been seen on either answer, and
   once an answer of "No, exit" quit the session while the old `boss.sh trust` reported
   "answered yes". `harness/boss.sh trust` now moves the cursor only when it is not on "Yes",
