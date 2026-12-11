@@ -1,5 +1,5 @@
 """The relay endpoints as the boss sees them: each one's state as the gateway last recorded it
-(state/relays.json), its ops, and its calls in records/gateway.jsonl. Nothing here connects to an
+(state/relays.json) and when it did, its ops, and its calls in records/gateway.jsonl. Nothing here connects to an
 endpoint: only the gateway does, after its machine check. An endpoint no gateway has checked is
 "unchecked", whether or not its socket answers.
 
@@ -23,7 +23,7 @@ def ago(t):
 
 
 def rows():
-    """(name, state, ops, calls, last) for every endpoint of config.json."""
+    """(name, state, as of, ops, calls, last) for every endpoint of config.json."""
     p = conf.paths()
     try:
         found = json.load(open(p["state"] + "/relays.json"))
@@ -48,7 +48,8 @@ def rows():
         why = str(v.get("why") or "") if v.get("state") in STATES else "no gateway has checked it yet"
         c = calls[n]
         last = "%s, %s" % (c[-1].get("agent"), ago(c[-1].get("ts", 0))) if c else "-"
-        out.append((n, state, " ".join(e["ops"]), len(c), last if state == "up" else
+        asof = ago(v["ts"]) if v.get("state") in STATES and type(v.get("ts")) in (int, float) and v["ts"] else "-"
+        out.append((n, state, asof, " ".join(e["ops"]), len(c), last if state == "up" else
                     why if not c else last + "; " + why))
     return out
 
@@ -60,12 +61,13 @@ def main(mode):
             print("no relay endpoints in config.json")
         return 0
     if mode == "line":
-        print("relays: " + ", ".join("%s %s (%d call%s)" % (n, st, k, "" if k == 1 else "s") for n, st, _, k, _ in rs))
+        print("relays: " + ", ".join("%s %s (%d call%s%s)" % (n, st, k, "" if k == 1 else "s",
+                                                             "" if a == "-" else ", as of " + a) for n, st, a, _, k, _ in rs))
         return 0
-    w, wo = max(5, max(len(r[0]) for r in rs)), max(3, max(len(r[2]) for r in rs))
-    print("%-*s  %-9s %-*s %6s  %s" % (w, "relay", "state", wo, "ops", "calls", "last"))
-    for n, st, ops, k, last in rs:
-        print("%-*s  %-9s %-*s %6d  %s" % (w, n, st, wo, ops, k, last))
+    w, wo = max(5, max(len(r[0]) for r in rs)), max(3, max(len(r[3]) for r in rs))
+    print("%-*s  %-9s %-12s %-*s %6s  %s" % (w, "relay", "state", "as of", wo, "ops", "calls", "last"))
+    for n, st, a, ops, k, last in rs:
+        print("%-*s  %-9s %-12s %-*s %6d  %s" % (w, n, st, a, wo, ops, k, last))
     return 0
 
 

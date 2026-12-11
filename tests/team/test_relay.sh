@@ -344,12 +344,13 @@ check "they are logged as refused, under the sender"     '"agent": "h1", "op": "
 
 # ---------------------------------------------------------------- 4. the boss's views
 out=$(cd "$W" && harness/boss.sh relays)
-check "boss.sh relays: a table"                           '^relay +state +ops +calls +last$' echo "$out"
-check "an endpoint that is up, its calls and its last caller" '^hpc +up +read write bash echo +[0-9]+ +h1, [0-9]+ s ago$' echo "$out"
-check "the one on this machine: refused, and why"         '^self +refused +read write bash +[0-9]+ .*lands on this machine' echo "$out"
+check "boss.sh relays: a table"                           '^relay +state +as of +ops +calls +last$' echo "$out"
+check "an endpoint that is up, its calls and its last caller" '^hpc +up +[0-9]+ (s|min) ago +read write bash echo +[0-9]+ +h1, [0-9]+ s ago$' echo "$out"
+check "the state as of when the gateway recorded it (R11)" '^self +refused +[0-9]+ (s|min) ago +read write bash' echo "$out"
+check "the one on this machine: refused, and why"         '^self +refused .*lands on this machine' echo "$out"
 check "one that is down"                                  '^dead +down ' echo "$out"
 check "one whose check gave no id"                        '^noid +unchecked .*no machine id' echo "$out"
-check "boss.sh status has a relays line, tagged"          '^\[[^]]+\] relays: hpc up \([0-9]+ calls\), lab up \([0-9]+ calls\), self refused' sh -c "cd '$W' && harness/boss.sh status"
+check "boss.sh status has a relays line, tagged"          '^\[[^]]+\] relays: hpc up \([0-9]+ calls, as of [0-9]+ (s|min) ago\), lab up \([0-9]+ calls, as of [^)]*\), self refused' sh -c "cd '$W' && harness/boss.sh status"
 out=$(cd "$W" && python3 harness/offline_monitor.py)
 check "offline_monitor.py counts the relay calls"         '^== relay calls \(team relay\): [0-9]+$' echo "$out"
 check "per agent and endpoint, refused apart from failed (L7)" '^  h1 +.*hpc [0-9]+ \([0-9]+ refused, [0-9]+ failed\).*lab [0-9]+' echo "$out"
@@ -645,13 +646,13 @@ mk_workdir lead h1
 stub up1 --root "$TOP"
 setcfg relays "{$(ep up1)}"; setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}}'; setup_wd
 n0=$(cat "$SOCKD/up1.log" 2>/dev/null | wc -l)
-check "view: before any gateway checked it, an endpoint whose socket answers is unchecked" '^up1 +unchecked +read write bash +0 +no gateway has checked it yet$' sh -c "cd '$W' && harness/boss.sh relays"
+check "view: before any gateway checked it, an endpoint whose socket answers is unchecked" '^up1 +unchecked +- +read write bash +0 +no gateway has checked it yet$' sh -c "cd '$W' && harness/boss.sh relays"
 check "view: boss.sh status says so too"                '\] relays: up1 unchecked \(0 calls\)$' sh -c "cd '$W' && harness/boss.sh status"
 [ "$(cat "$SOCKD/up1.log" 2>/dev/null | wc -l)" = "$n0" ] && ok "view: and neither connected to the endpoint" || no "view: and neither connected to the endpoint" "$(cat "$SOCKD/up1.log")"
 ( cd "$W" && harness/test_gateway.sh ) > "$TOP/tg.out" 2>&1
 refute "view: the pre-launch test leaves no record of its own gateway's checks" . sh -c "ls '$W/state/relays.json' 2>/dev/null"
 start_gateway; wait_for 10 grep -q 'relay up1: up' "$TOP/gw.log"
-check "view: once the gateway has checked it: up"       '^up1 +up +read write bash +0 +-$' sh -c "cd '$W' && harness/boss.sh relays"
+check "view: once the gateway has checked it: up, as of then (R11)" '^up1 +up +[0-9]+ s ago +read write bash +0 +-$' sh -c "cd '$W' && harness/boss.sh relays"
 stop_gateway
 
 # ---------------------------------------------------------------- 17. the socket's path must be a socket itself, not a link to one
