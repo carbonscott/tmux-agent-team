@@ -825,6 +825,31 @@ PY
 )
 check "wait: a large request that finds another one being handled waits 60 s at most, then is told busy" '^busy: True$' echo "$out"
 check "wait: and is read once the other is done"           '^free: None$' echo "$out"
+# (DE1) busy, when it comes, is answered as every other relay refusal: on stderr with a newline, and
+# logged as that agent's relay call with the code it gets
+rm -f "$W/ws/h1/.gw/req/big.json"
+out=$(cd "$W" && python3 - <<'PY' 2>&1
+import json, os, sys, threading, time
+sys.path.insert(0, "harness")
+import gateway as g
+g.BIG_WAIT_S = g.TURN_S = 0.5
+t = threading.Thread(target=g.BIG.acquire); t.start(); t.join()      # another agent's large message
+threading.Thread(target=g.serve, args=("h1",), daemon=True).start()
+open("ws/h1/.gw/req/b2.tmp", "w").write(json.dumps(dict(id="b2", op="relay", endpoint="hpc", cmd="write",
+                                                        args=dict(path="x", content="y" * (2 << 20)))))
+os.rename("ws/h1/.gw/req/b2.tmp", "ws/h1/.gw/req/b2.json")
+for _ in range(100):
+    if os.path.exists("ws/h1/.gw/resp/b2.json"):
+        break
+    time.sleep(0.1)
+a = json.load(open("ws/h1/.gw/resp/b2.json"))
+print("answer:", a["code"], json.dumps(a["out"]), json.dumps(a["err"]))
+rec = [json.loads(l) for l in open(g.RECORDS)][-1]
+print("logged:", rec["agent"], rec["op"], rec["code"], rec.get("refused"))
+PY
+)
+check "busy: on stderr with a newline, as every other refusal (DE1)" '^answer: 75 "" "ERROR: busy: .* minute\\n"$' echo "$out"
+check "busy: logged as h1's relay call, with the code it got (DE1)"  '^logged: h1 relay 75 True$' echo "$out"
 
 # ---------------------------------------------------------------- 22. a session that died shows as down, and is checked again
 # (DD1) A call that finds no one at the socket (a session killed, its socket file left behind) or that

@@ -1689,7 +1689,7 @@ def read_request(d, name, agent):
             if ep is None or size > ep["cap"] + ROOM:       # refused whatever the rest holds: BIG is not taken
                 return parts[0][:4096], size, relay_too_large(ep, size) if ep else too_large(size)
             if not big_take():      # a large request: parsed one at a time (see BIG)
-                return b"", size, BUSY
+                return parts[0][:4096], size, BUSY      # its first bytes: a relay request, answered as one
             room = ep["cap"] + ROOM
             read_upto(fd, room + 1, parts)
         data = b"".join(parts)
@@ -1833,10 +1833,11 @@ def serve(agent):
             except OSError:
                 stuck.add(n)
             if req is None:       # answered and logged, never dropped: the client would wait in vain
-                log(agent, op, "request of %d bytes refused: %s" % (size, why.split(":")[0]), 2, 0, why,
+                code = 75 if why == BUSY else 2
+                log(agent, op, "request of %d bytes refused: %s" % (size, why.split(":")[0]), code, 0, why,
                     extra=dict(refused=True) if op == "relay" else None)
                 # team relay prints its refusals on stderr: its stdout may be going into a file
-                answer(re.sub(r"[^0-9a-f]", "", n[:-5])[:32] or "x", 75 if why == BUSY else 2,
+                answer(re.sub(r"[^0-9a-f]", "", n[:-5])[:32] or "x", code,
                        *(("", "ERROR: %s\n" % why) if op == "relay" else ("ERROR: " + why,)))
                 big_give()
                 continue
