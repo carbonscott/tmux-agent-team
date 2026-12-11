@@ -99,11 +99,15 @@ other than the example.
   commands; the agent processes themselves are outside it.
 - A test suite is a weaker check than a proof: wrong code can pass tests.
 - A machine reached through `team relay` has no walls of its own: what an agent runs there runs
-  with the account of the boss's session, and the monitor does not judge it. What comes back,
-  paths and user names of that machine included, reaches the agent as it is, and its first 1,500
+  with the account of the boss's session, and the monitor does not judge it. Agents whose
+  endpoints reach the same remote account can interfere with each other's calls there, so they
+  must trust each other (or one agent per remote account gets the knob). What comes back, paths
+  and user names of that machine included, reaches the agent as it is, and its first 1,500
   characters per call are kept in the records. The relay has been tested with stub endpoints and
-  run once in a live rehearsal, before its review fixes.
-- Linux only as written (it depends on bubblewrap), and Claude Code only.
+  exercised by a live two-agent rehearsal and live pre-launch tests; it has not yet had a recorded
+  proof run.
+- Linux only as written (it depends on bubblewrap: the merge job's checks, and every git command
+  the gateway runs on an agent's workspace, run inside it), and Claude Code only.
 
 ## Credit
 
