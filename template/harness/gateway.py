@@ -43,6 +43,14 @@ import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import conf  # noqa: E402
 import profiles  # noqa: E402
+try:        # glibc: every block of 1 MiB or more is mapped on its own and given back when it is freed.
+    # Left to itself glibc raises that threshold after the first large free (up to 32 MiB) and keeps
+    # what each thread freed for that thread: every agent that once sent a large message would keep
+    # tens of MiB. M_MMAP_THRESHOLD (-3) set once fixes the threshold.
+    import ctypes
+    ctypes.CDLL("libc.so.6").mallopt(-3, 1 << 20)
+except (ImportError, OSError, AttributeError):
+    pass
 
 R = conf.R
 CFG = conf.cfg()
@@ -1057,6 +1065,26 @@ OUT_OF_STEP = "its answers are out of step with its requests: the boss must rest
 PROBE = ('echo "machine-id: $(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null)"; '
          'echo "boot-id: $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"')
 RELAY_LOCK = threading.Lock()      # state/relays.json
+# One message over 1 MiB at a time, across every agent: a large request is read, parsed, sent and
+# answered under BIG, and so is a call whose answer turns out large. Parsing costs several times a
+# message's size (one wide character makes Python store each character of a string in 4 bytes), so
+# with caps up to 256 MiB the worst case is one such message, not one per agent.
+BIG = threading.Lock()
+_big = threading.local()
+
+
+def big_take():
+    """This thread's request is a large one: wait for BIG (once)."""
+    if not getattr(_big, "held", False):
+        BIG.acquire()
+        _big.held = True
+
+
+def big_give():
+    if getattr(_big, "held", False):
+        _big.held = False
+        BIG.release()
+
 for _n, _e in RELAYS.items():
     # state, one of four names everywhere (window, launch.sh, boss.sh): unchecked (not served until a
     # check succeeds; the reason says why), up, down (no answer: checked again on the next call) or
@@ -1156,6 +1184,8 @@ def forward(ep, rid, line, wait, ident=None):
                 break
             nl = chunk.find(b"\n")
             buf += chunk if nl < 0 else chunk[:nl]
+            if len(buf) > MAX_REQUEST:      # a large answer: one at a time (see BIG)
+                big_take()
             if len(buf) > ep["cap"]:
                 return None, ("big", "an answer over %g MiB" % ep["max_transfer_mib"])
             if nl >= 0:
@@ -1629,6 +1659,7 @@ def read_request(d, name, agent):
         room = MAX_REQUEST
         if read_upto(fd, MAX_REQUEST + 1, parts) > MAX_REQUEST:      # config.json is read only then
             room = relay_room(agent)
+            big_take()          # a large request: one at a time (see BIG), until it is answered
             read_upto(fd, room + 1, parts)
         data = b"".join(parts)
     finally:
@@ -1763,6 +1794,7 @@ def serve(agent):
                 # team relay prints its refusals on stderr: its stdout may be going into a file
                 answer(re.sub(r"[^0-9a-f]", "", n[:-5])[:32] or "x", 2,
                        *(("", "ERROR: %s\n" % why) if op == "relay" else ("ERROR: " + why,)))
+                big_give()
                 continue
             rid = rid_of(req.get("id", ""))
             t0 = time.time()
@@ -1778,6 +1810,8 @@ def serve(agent):
                 extra = dict(extra, refused=True) if code in (2, PAUSED, OVER) else extra
             log(agent, opname(req), detail, code, int((time.time() - t0) * 1000), out, err, extra)
             answer(rid, code, out, err)
+            del req, res, out, err      # what a large message holds goes before the next one may come
+            big_give()
         if rd is not None:
             os.close(rd)
         time.sleep(0.05)

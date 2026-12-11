@@ -736,4 +736,25 @@ mk_workdir lead h1; setup_wd
 ( cd "$W" && timeout 120 harness/selftest.sh h1 ) > "$TOP/st.out" 2>&1
 check "git: selftest.sh's own git calls in the workspace run nothing as the owner" '^$' ls -A "$E"
 
+# ---------------------------------------------------------------- 20. one large message at a time, across every agent
+# (R4) A message over 1 MiB costs the gateway several times its size, and one wide character makes
+# Python store each character of a string in 4 bytes. Three agents writing 16 MiB with one such
+# character at the same time must cost about what one costs, not three times.
+mk_workdir lead h1 h2 h3
+stub hpc --root "$TOP"
+setcfg relays "{$(ep hpc)}"
+setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}, "h2": {"base": "sealed", "relay": true}, "h3": {"base": "sealed", "relay": true}}'
+setup_wd; start_gateway; wait_for 10 grep -q 'relay hpc: up' "$TOP/gw.log"
+for a in h1 h2 h3; do python3 -c "import sys; open(sys.argv[1], 'w').write('a' * (16 << 20) + '\U0001F600\n')" "$W/ws/$a/wide.txt"; done
+peak() { awk '/^VmHWM/ {print int($2 / 1024)}' "/proc/$GWPID/status"; }
+echo 5 > "/proc/$GWPID/clear_refs"; run h1 hpc write w1.txt --file wide.txt > "$TOP/one.out"; one=$(peak)
+echo 5 > "/proc/$GWPID/clear_refs"
+P=(); for a in h1 h2 h3; do ( run $a hpc write w-$a.txt --file wide.txt > "$TOP/$a.out" ) & P+=($!); done; wait "${P[@]}"
+both=$(peak)
+check "big: a 16 MiB write with a wide character goes through" '^exit=0 err=out=Wrote 16777221 bytes to w1.txt $' cat "$TOP/one.out"
+check "big: three at once go through too"                '^3$' sh -c "cat '$TOP'/h[123].out | grep -c '^exit=0 err=out=Wrote 16777221 bytes'"
+[ "$both" -lt $((one * 5 / 4)) ] && ok "big: three at once peak about as one does ($both MiB against $one MiB)" \
+  || no "big: three at once peak about as one does" "$both MiB against $one MiB"
+stop_gateway
+
 finish
