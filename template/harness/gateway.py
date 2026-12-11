@@ -157,9 +157,13 @@ def log(agent, op, detail, code, ms, out, err="", extra=None):
                                                  visible(shown.replace("\n", " "))[:110]), flush=True)
 
 
+# Nothing the gateway starts holds its terminal (in a run, the boss's tmux pane): every child gets
+# /dev/null as its stdin, its stdout and stderr are captured, and the walls' --new-session leaves a
+# walled command no controlling terminal. What a child writes reaches no one but the gateway.
 def git(*args, cwd=None, timeout=None):
     try:
-        p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=GITENV, timeout=timeout)
+        p = subprocess.run(["git", *args], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           env=GITENV, timeout=timeout)
     except subprocess.TimeoutExpired:
         return 1, "git timed out"
     return p.returncode, (p.stdout + p.stderr).strip()
@@ -207,7 +211,7 @@ def ws_git(agent, *args, timeout=120, cap=1 << 20):
     What the repository names may still make it talk without end (a hook writing to stderr): each
     stream is read up to cap bytes, and then, or after timeout, the command is stopped."""
     p = subprocess.Popen(in_ws(agent) + ["sh", "-c", 'exec git "$@"', "git", *args],
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     got, end, sel = {p.stdout: bytearray(), p.stderr: bytearray()}, time.monotonic() + timeout, selectors.DefaultSelector()
     for f in got:
         sel.register(f, selectors.EVENT_READ)
@@ -539,7 +543,7 @@ def run_cmd(tree, command, timeout=None):
             "--setenv", "PATH", TOOLS + "/bin:/usr/local/bin:/usr/bin:/bin",
             "sh", "-c", command]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True,
+        p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                            timeout=timeout or TASK.get("check_timeout_s", 180))
         return p.returncode == 0, (p.stdout + p.stderr).strip()[-2000:]
     except subprocess.TimeoutExpired:

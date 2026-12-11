@@ -1000,4 +1000,27 @@ wait_for 60 test -s "$TOP/h1.rc"
 check "big: until its endpoint answers it"               '^Wrote 3145728 bytes to w1.txt$' cat "$TOP/h1.o"
 stop_gateway
 
+# ---------------------------------------------------------------- 24. nothing the gateway starts holds its terminal
+# (T1) In a run the gateway's stdin is the boss's tmux pane. Here it is a file opened read and write, as
+# a terminal is. A command planted through a commondir (push, mr, precheck) and a task check (the merge
+# job) each write to their fd 0: nothing may land there, the check still passes, the merge still lands.
+mk_workdir lead h1
+setcfg task.checks '{"a": "echo FORGED-BY-A-CHECK >&0; grep -qx ok out/a.txt"}'
+setup_wd; launch >/dev/null 2>&1
+: > "$TOP/gw-stdin"
+( cd "$W" && exec python3 -u "$W/harness/gateway.py" ) <> "$TOP/gw-stdin" >> "$TOP/gw.log" 2>&1 & GWPID=$!
+sleep 1; kill -0 "$GWPID" 2>/dev/null || { echo "the gateway did not start:"; cat "$TOP/gw.log"; }
+( cd "$W/ws/h1" && mkdir -p out && echo ok > out/a.txt && git add -A && git commit -q -m "a"
+  cp -r .git/. .cd && git config --file .cd/config core.fsmonitor 'echo FORGED-BY-THE-WALLED-GIT >&0; false'
+  echo ../.cd > .git/commondir )
+check "stdin: a workspace with a plant still pushes"     '^pushed [0-9a-f]{10} to branch agent/h1$' as h1 team push
+check "stdin: the walled git wrote nothing to the gateway's terminal (T1)" '^$' cat "$TOP/gw-stdin"
+out=$(as h1 team mr "a" 2>&1)
+wait_for 60 sh -c "git -C '$W/central.git' log --format=%s main | grep -qx 'Merge agent/h1: a'"
+check "stdin: the merge job ran the check and landed it" '^Merge agent/h1: a$' git -C "$W/central.git" log -1 --format=%s main
+refute "stdin: after mr, the walled git wrote nothing to the gateway's terminal (T1)" 'FORGED-BY-THE-WALLED-GIT' cat "$TOP/gw-stdin"
+refute "stdin: nor did the task check (T1)"              'FORGED-BY-A-CHECK' cat "$TOP/gw-stdin"
+check "stdin: nothing at all was written there"         '^$' cat "$TOP/gw-stdin"
+stop_gateway
+
 finish
