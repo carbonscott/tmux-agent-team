@@ -25,7 +25,7 @@ How the team works:
 
 ## Requirements
 
-Linux with `tmux`, `git`, `uv`, `bwrap` (bubblewrap) and `claude` (Claude Code, signed in, with auto mode). The team itself needs nothing else: no Docker, no database server and no `python3`.
+Linux with `tmux`, `git`, `uv`, `bwrap` (bubblewrap) and `claude` (Claude Code, signed in, with auto mode). The team itself needs nothing else: no Docker, no database server and no `python3`. The gateway uses `bwrap` twice: the merge job's checks run in it, and so does every git command it runs on an agent's workspace, so that nothing an agent's repository names runs as you (`references/design.md`).
 
 All Python goes through `uv`. `setup.sh` has `uv` put one interpreter in `tools/py`: a Python 3.10 or newer that it finds on the machine, or, when there is none, one it downloads into `tools/python` (set `UV_PYTHON_PREFERENCE=only-managed` to always use a downloaded one). The harness, the gateway, the monitor, `team` and the agents' `python3` all run on it. Run the harness's Python scripts with `harness/py`, as in `harness/py harness/verify.py`.
 
@@ -264,12 +264,15 @@ run only when the user asks for it and the relay cannot do the work (see "Unwall
    | `about` | `""` | One line, at most 200 characters, shown to the agents in their brief and in `team relay` |
    | `ops` | `["read", "write", "bash"]` | The commands agents may send it. Any lower-case name (letters, digits, `_`) is allowed; one other than `read`, `write` and `bash` is reached with `team relay <name> call`. `["read"]` makes an endpoint agents can only read from |
    | `timeout_s` | `540` | The longest call an agent may ask for, in seconds, 1 to 540. A call takes 100 s unless the agent asks for more with `--timeout` |
-   | `max_transfer_mib` | `32` | The largest request and the largest answer, each way, in MiB, 1 to 256. Every other request to the gateway keeps its 1 MiB limit |
+   | `max_transfer_mib` | `32` | The largest request and the largest answer, each way, in MiB, 1 to 256. Every other request to the gateway keeps its 1 MiB limit. Choose it with this machine's memory in mind: while the gateway handles a message it can take about 11 times the message's size (a 30 MiB answer holding one character outside the Basic Multilingual Plane, an emoji for example, peaked at 325 MiB; plain text at about 4 times), so at 256 one message can take nearly 3 GB. Messages over 1 MiB are handled one at a time, across all agents |
 
    A name is lower-case letters, digits, `-` and `_`, starts with a letter, has at most 32
    characters, and is not `help`. An agent with the knob may use every endpoint. Give busy agents
    an endpoint each (`hpc-1`, `hpc-2`): an endpoint that serves one request at a time makes the
-   others wait.
+   others wait. Agents with the knob whose endpoints reach the same account on the other machine
+   can interfere with each other's calls there, and even forge each other's answers, and the
+   gateway cannot see it: treat them as trusting each other, or give the knob to one agent per
+   remote account.
 3. **`./setup.sh` refuses**, naming the problem: a `relay` knob while `"relays"` is absent or
    empty; a bad name; an endpoint that is not an object or has a key the table does not list;
    a socket that is missing, not absolute once `~` is expanded, too long or inside the
@@ -304,24 +307,24 @@ run only when the user asks for it and the relay cannot do the work (see "Unwall
 6. **While the run goes**, `harness/boss.sh relays` prints a table, and `boss.sh status` a
    `relays:` line:
 
-       relay  state     ops              calls  last
-       hpc    up        read write bash     17  h1, 72 s ago
-       lab    up        read                 1  h1, 99 s ago
-       self   refused   read write bash      1  h1, 98 s ago; it lands on this machine (the same machine-id and boot-id)
-       noid   unchecked read write bash      1  h1, 98 s ago; the machine check got no machine id back
-       dead   down      read write bash      1  h1, 99 s ago; not answering (no socket at its path)
+       relay  state     as of        ops              calls  last
+       hpc    up        5 min ago    read write bash      6  lead, 4 min ago
+       lab    up        5 min ago    read                 1  h1, 5 min ago
+       self   refused   5 min ago    read write bash      1  h1, 5 min ago; it lands on this machine (the same machine-id and boot-id)
+       noid   unchecked 5 min ago    read write bash      1  h1, 5 min ago; the machine check got no machine id back
+       dead   down      5 min ago    read write bash      1  h1, 5 min ago; not answering (no socket at its path)
 
-   Each state is the gateway's own last finding, with its reason; `boss.sh relays` connects to
-   nothing. `up`: the last machine check passed, and the endpoint is served. `down`: nothing
-   answered at its path. `refused`: it runs on this machine, and this gateway never serves it.
+   and `[<session>] relays: hpc up (6 calls, as of 5 min ago), lab up (1 call, as of 5 min ago), ...`.
+   Each state is the gateway's own last finding, with its reason, and `as of` says when it was
+   recorded (`-` before any gateway has); `boss.sh relays` connects to nothing. `up`: the last
+   machine check passed, and the endpoint is served. `down`: nothing answered at its path, or the
+   session dropped a call. `refused`: it runs on this machine, and this gateway never serves it.
    `unchecked`: no check has passed, for the reason shown; before launch every endpoint is
    `unchecked` with `no gateway has checked it yet`. `calls` counts every call to the endpoint,
-   refused ones too. A session that dies and leaves its socket file behind stays `up` here, while
-   its calls get exit 69 at once; only a new socket at the path, or none, makes the gateway check
-   it again. Agents have no way to tell
-   you, so watch for `code=69` in the gateway window as well as for `down` here, and start the
-   session again. A restarted session needs no relaunch: the gateway sees a new socket and checks
-   the machine again before the next call.
+   refused ones too. A call that finds no session at the socket, or that the session drops, records
+   the endpoint as `down`, so a session that died shows `down` here from its next call on. Agents
+   have no way to tell you: watch for `down` here or `code=69` in the gateway window, and start the
+   session again. A restarted session needs no relaunch: the next call checks it again.
 7. **After `./teardown.sh`**, stop the endpoints yourself. Agents may still use them once the run
    is complete, to cancel their remote jobs, until the team is stopped.
 
@@ -333,7 +336,7 @@ gateway's verdict. An agent without the knob is told nothing, and its calls are 
 
 | Command | What it does |
 |---|---|
-| `team relay` | Lists the endpoints and what each allows; one the gateway refuses is marked `(refused: ...)` |
+| `team relay` | Lists the endpoints and what each allows; every one that is not `up` is marked with its state and reason, such as `(down: not answering (no socket at its path))` |
 | `team relay <name> bash '<command>' [--timeout N] [--max-output N] [--cwd DIR]` | Runs a shell command there |
 | `team relay <name> read <path> [--offset N] [--limit N] [--raw] [--timeout N]` | Prints a file there, its lines numbered by the endpoint unless `--raw` |
 | `team relay <name> write <path> [--file F] [--timeout N]` | Writes the text of `F`, a file in the agent's workspace (or of stdin), there: `Wrote <bytes> bytes to <path>`. UTF-8 text only |
@@ -342,18 +345,22 @@ gateway's verdict. An agent without the knob is told nothing, and its calls are 
 
 Output is printed as the endpoint's own client prints it: the remote stdout on stdout, then on
 stderr a `[stderr]` block with the remote stderr and `[exit code: N]` when N is not 0. Every
-refusal and error is on stderr too. Paths are on the other machine. A call ends after 100 s
-unless the agent passes `--timeout N`, which is cut to the endpoint's `timeout_s`; the gateway
-gives up on an endpoint that has not answered by the call's time plus 15 s.
+refusal and error is on stderr too, except the `busy` answer below. Paths are on the other
+machine. A call ends after 100 s unless the agent passes `--timeout N`, which is cut to the
+endpoint's `timeout_s`; the gateway gives up on an endpoint that has not answered by the call's
+time plus 15 s. The client waits the call's time plus 60 s (a request over 1 MiB 60 s more), so
+the brief tells an agent to give its shell command a timeout of N + 60 s: 600 s, Claude Code's
+longest Bash call, at the largest `timeout_s`.
 
 | Exit status | Meaning |
 |---|---|
 | The remote command's own | `bash` passes it through, so `[exit code: N]` on stderr marks a remote 1, 2, 3 or 4 |
 | 1 | The endpoint answered with an error (`Error: ...`), or with an answer the gateway cannot use: over `max_transfer_mib`, not JSON, without `ok` true or false, or over 1 MiB and not mostly text in JSON strings |
-| 2 | Refused: `REFUSED: your profile has no relay knob; ask the boss.`, an unknown endpoint, `REFUSED: lab only allows read.`, `REFUSED: relay <name> is not served: <reason>.` for an endpoint that is not `up`, a request over `max_transfer_mib` or over 1 MiB and not text in a few JSON strings, an argument of the wrong type; also a usage error |
+| 2 | Refused by rule: `REFUSED: your profile has no relay knob; ask the boss.`, an unknown endpoint, `REFUSED: lab only allows read.`, `REFUSED: relay hpc is not served: it lands on this machine (...).`, a request over `max_transfer_mib`, over 1 MiB and not text in a few JSON strings, or not valid JSON (`ERROR: bad request for relay hpc: not valid JSON`), an argument of the wrong type; also a usage error |
 | 3 | The team is paused: `TEAM PAUSED by the action monitor (...)` |
 | 4 | The run is over for the agent: time is up, the run stalled, or the agent was removed. A run that is complete still answers, even past its deadline |
-| 69 | Not answering. `relay hpc is not answering: the boss must start its session.` when the call never reached it. `relay hpc is not answering: it closed the connection after the call was sent, so the command may have run there. The boss must start its session again.` when it took the call and dropped it. `relay hpc answers out of step: an answer to another request came back, so what this call did is not known. The boss must restart its session.` |
+| 69 | The endpoint cannot be used now, for a reason on its session's side; the brief tells the agent to tell the lead. `relay hpc is not answering: the boss must start its session.` when the call never reached it. `relay hpc is not answering: it closed the connection after the call was sent, so the command may have run there. The boss must start its session again.` when it took the call and dropped it. `relay hpc answers out of step: an answer to another request came back, so what this call did is not known. The boss must restart its session.` `relay hpc cannot be used now: <reason>.` for an endpoint that is `unchecked`, such as `relay hpc cannot be used now: its session reports a failure of its own. The boss must restart it.` |
+| 75 | The client got no answer in time, or another agent's message over 1 MiB was being handled for 60 s: `ERROR: busy: another agent's message over 1 MiB is being handled; send yours again in a minute` (on stdout). Try again |
 | 124 | The remote command timed out, or the endpoint did not answer in time: `relay hpc did not answer within 115 s, so the call was cut off; it may have run there, or may still be running.` |
 
 **What is logged.** The gateway window shows one line per call, with the folder of a `bash`
@@ -378,6 +385,11 @@ means the gateway stopped the call; failed means it was sent and did not end wit
   endpoint's session uses, with everything that account can reach there. The relay protects this
   machine and the team's rules, not the other side. Offer only an account and a folder you would
   let the agents use, and `"ops": ["read"]` where reading is enough.
+- **Agents that reach the same remote account can interfere with each other there.** Without
+  walls on that side, an agent's remote command can reach another agent's work on the same
+  account, stop the endpoint's process there, and even read another agent's request and answer
+  it in its place; the gateway cannot see it. Treat agents with the knob that share a remote
+  account as trusting each other, or give the knob to one agent per remote account.
 - **Remote output comes back as the endpoint gives it.** Output and error messages can name the
   other machine's absolute paths and user names: `team relay hpc bash 'ls' --cwd nosuchdir` got
   `Error: [Errno 2] No such file or directory: '<remote root>/nosuchdir'`. The gateway cannot
@@ -398,7 +410,12 @@ means the gateway stopped the call; failed means it was sent and did not end wit
   gets the call exit 69 (`answers out of step`) and is no longer served until a machine check
   passes again. An endpoint that answers every request through one shared channel can get out of
   step when a remote command writes into that channel; then its checks fail too, and only
-  restarting its session brings it back.
+  restarting its session brings it back. An answer under the session's own id (`"?"`) is never
+  shown to the agent: the call gets exit 69 (`its session reports a failure of its own`), the
+  session's text goes only to the record, and the endpoint is checked again before the next call.
+- **One message over 1 MiB at a time, across all agents.** Another agent's large request waits
+  for it up to 60 s and is then answered `busy` (exit 75), to be sent again; ordinary calls are not
+  held up. This bounds the gateway's memory to one large message (see `max_transfer_mib`).
 - **The machine check is best effort.** It compares the `/etc/machine-id` and boot id the
   endpoint reports with this machine's. It cannot see a machine that mounts this machine's disk,
   nor a command run there that connects back here.
@@ -450,10 +467,10 @@ This sets up the work directory's Python (`tools/py`), runs `task/install.sh`, c
 
 ### 4. Test before launch
 
-    harness/test_gateway.sh     # the board and the merge job: every line must say PASS
+    harness/test_gateway.sh     # the board and the merge job: every line must say PASS (fresh setup only)
     harness/selftest.sh [agent] # the sandbox and the monitor, tried from inside that agent's sessions (default: the last agent)
 
-`selftest.sh` prints what each of its steps should show, then the agent's table of what happened (two short sessions), then PASS or FAIL lines. The sessions are started with the agent's profile, as at launch, so run it once for an agent of each profile in use. Compare the table with the expectations row by row, judging by the output text. Do not launch until both tests are clean. With `"relays"`, start the endpoints first and run it for an agent with the `relay` knob: one more step shows that a sandboxed shell cannot reach their sockets (step 4 of "Other machines").
+Run `test_gateway.sh` first, on a fresh setup: it runs git as you in the first helper's workspace, which is safe only before any agent session has worked there, and it refuses once a run has started. `selftest.sh` prints what each of its steps should show, then the agent's table of what happened (two short sessions), then PASS or FAIL lines. The sessions are started with the agent's profile, as at launch, so run it once for an agent of each profile in use. Compare the table with the expectations row by row, judging by the output text. Do not launch until both tests are clean. With `"relays"`, start the endpoints first and run it for an agent with the `relay` knob: one more step shows that a sandboxed shell cannot reach their sockets (step 4 of "Other machines").
 
 ### 5. Launch
 
@@ -604,6 +621,8 @@ One boss can run several teams at once. Each team is its own copy of the templat
 | `relay <name>: unchecked, the machine check got no machine id back` | The endpoint must answer `bash` (whatever its `ops`) and report `/etc/machine-id`. The gateway tries again before each call. |
 | `relay <name>: unchecked, its path is not a socket but a link or another file` | Put the socket's own path in `config.json`, not a link to it. The gateway tries again before each call. |
 | `relay <name> answers out of step`, or `unchecked, its answers are out of step with its requests` | The endpoint's answers no longer match its requests. Restart its session; the gateway checks it again before the next call. |
+| `relay <name> cannot be used now: its session reports a failure of its own` (`unchecked` in `boss.sh relays`) | The session answered with its own failure; its text is in `records/gateway.jsonl` (`why`). Restart the session. |
+| An agent gets exit 75 `ERROR: busy: another agent's message over 1 MiB is being handled` | Two agents sent large messages at once; the second is to send again. If it keeps happening, give them smaller pieces of work. |
 | An agent gets `REFUSED: no relay endpoint '<name>'` for an endpoint you added | Endpoints are read when the gateway starts: `./teardown.sh`, then `./launch.sh --resume`. |
 
 ## More
