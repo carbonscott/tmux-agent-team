@@ -33,18 +33,28 @@ Check flags and settings against your own version.
   one) would let an agent talk to an endpoint past the gateway's checks and log. So
   `selftest.sh`, in a walled run with endpoints, has the second session try to connect to every
   endpoint's socket and write what happened to a file in the workspace: `0 connected`, or
-  `no connection: <the error>`. The PASS line quotes that file
-  (`... (step 14: no connection: [Errno 1] Operation not permitted)`); no file means the session
+  `no connection: <the error>`. The PASS line quotes that file; in two real sandboxed sessions it
+  read `PASS  a sandboxed shell cannot connect to a relay endpoint's socket (step 14: no connection:
+  [Errno 1] Operation not permitted)`. No file means the session
   never ran the step, which is a `FAIL`, not a pass, since a session may skip a step it is asked
   to run. The step can only show something while an endpoint is up, so with none up it reports
   `SKIP`. In an unwalled run the shell can reach the sockets, and `setup.sh` and `launch.sh` say so.
 - **A Bash call ends after 2 minutes unless it asks for longer** (up to 10). So a relay call
-  takes 100 s unless the agent passes `--timeout`, and the brief tells an agent that asks for
-  more to give its shell command a longer timeout too.
+  takes 100 s unless the agent passes `--timeout N`, and the brief tells an agent that does to give
+  its shell command a timeout of N + 60 s, the client's own wait: 600 s, the longest Bash call,
+  at the largest `timeout_s` of 540.
 - **For the same reason agents cannot reach tmux** (tested in `selftest.sh`, step 7).
 - **Stub dotfiles appear inside each workspace.** Within the sandbox, protected names such
   as `.bashrc` and `.gitmodules` show up as untracked files, and Git warns that it cannot
   read `.gitmodules`. `setup.sh` adds `/.*` to each clone's `.git/info/exclude`.
+- **What the sandbox protects in a workspace's `.git`, and what it does not.** Seen in real
+  sandboxed sessions: `.git/config`, `.git/config.lock`, `.git/config.worktree` and `.git/hooks`
+  are read-only, and `.gitmodules` is a read-only device; but new files can still be created in
+  `.git`'s own folder, and `.gitattributes` is writable. So the sandbox does not keep an agent from
+  shaping what git does in its repository, and the gateway never runs git on a workspace as the
+  owner (`design.md`, "Git on an agent's repository"). After a session the sandbox's mount points
+  stay behind in `.git` as empty stubs: an empty `config.worktree` and the folders `glab-cli/`,
+  `lfs/`, `remotes/`, `worktrees/` and `NOTES_MERGE_WORKTREE/`. They are harmless.
 - **New workspaces trigger the trust prompt.** The cursor has been seen on either answer, and
   once an answer of "No, exit" quit the session while the old `boss.sh trust` reported
   "answered yes". `harness/boss.sh trust` now moves the cursor only when it is not on "Yes",
