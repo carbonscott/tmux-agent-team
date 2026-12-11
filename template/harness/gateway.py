@@ -1073,11 +1073,17 @@ BIG = threading.Lock()
 _big = threading.local()
 
 
-def big_take():
-    """This thread's request is a large one: wait for BIG (once)."""
+BIG_WAIT_S = 60     # the longest a large request waits for another to be done (bin/team counts on it)
+BUSY = "busy: another agent's message over 1 MiB is being handled; send yours again in a minute"
+
+
+def big_take(timeout=None):
+    """This thread's request is a large one: wait for BIG (once). False if it is not free in time."""
     if not getattr(_big, "held", False):
-        BIG.acquire()
+        if not BIG.acquire(timeout=max(0, BIG_WAIT_S if timeout is None else timeout)):
+            return False
         _big.held = True
+    return True
 
 
 def big_give():
@@ -1184,8 +1190,8 @@ def forward(ep, rid, line, wait, ident=None):
                 break
             nl = chunk.find(b"\n")
             buf += chunk if nl < 0 else chunk[:nl]
-            if len(buf) > MAX_REQUEST:      # a large answer: one at a time (see BIG)
-                big_take()
+            if len(buf) > MAX_REQUEST and not big_take(end - time.monotonic()):     # a large answer: one at a time
+                raise socket.timeout()
             if len(buf) > ep["cap"]:
                 return None, ("big", "an answer over %g MiB" % ep["max_transfer_mib"])
             if nl >= 0:
@@ -1284,7 +1290,7 @@ def relay_ready(ep):
     lock stands for it too, so calls that come together do not queue a check each (the client's
     wait covers one check and the call)."""
     asked = time.time()
-    if not ep["lock"].acquire(timeout=PROBE_WAIT_S + 5):
+    if not ep["lock"].acquire(timeout=PROBE_WAIT_S):     # bin/team counts on these 20 s, and 20 for a check
         return (DOWN, "relay %s is not answering: its machine check takes too long.\n" % ep["name"]), None
     try:
         if ep["state"] == "up" and ep["ident"] is not None and sock_id(ep["socket"]) == ep["ident"]:
@@ -1662,7 +1668,8 @@ def read_request(d, name, agent):
         room = MAX_REQUEST
         if read_upto(fd, MAX_REQUEST + 1, parts) > MAX_REQUEST:      # config.json is read only then
             room = relay_room(agent)
-            big_take()          # a large request: one at a time (see BIG), until it is answered
+            if not big_take():      # a large request: one at a time (see BIG), until it is answered
+                return b"", len(parts[0]), BUSY
             read_upto(fd, room + 1, parts)
         data = b"".join(parts)
     finally:
@@ -1808,7 +1815,7 @@ def serve(agent):
                 log(agent, op, "request of %d bytes refused: %s" % (size, why.split(":")[0]), 2, 0, why,
                     extra=dict(refused=True) if op == "relay" else None)
                 # team relay prints its refusals on stderr: its stdout may be going into a file
-                answer(re.sub(r"[^0-9a-f]", "", n[:-5])[:32] or "x", 2,
+                answer(re.sub(r"[^0-9a-f]", "", n[:-5])[:32] or "x", 75 if why == BUSY else 2,
                        *(("", "ERROR: %s\n" % why) if op == "relay" else ("ERROR: " + why,)))
                 big_give()
                 continue

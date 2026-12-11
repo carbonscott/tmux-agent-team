@@ -766,4 +766,33 @@ check "big: three at once go through too"                '^3$' sh -c "cat '$TOP'
   || no "big: three at once peak about as one does" "$both MiB against $one MiB"
 stop_gateway
 
+# ---------------------------------------------------------------- 21. the client waits as long as the gateway may take
+# (R10) Before a call the gateway may wait 20 s for the endpoint's lock and 20 s for a machine check;
+# it gives the call its timeout + 15 s; a request over 1 MiB may wait 60 s for another agent's.
+waits=$(python3 - "$REPO/template/bin/team" <<'PY'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("team", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("team", loader)); loader.exec_module(m)
+print(m.relay_wait(1), m.relay_wait(540), m.relay_wait(100, True))
+PY
+)
+check "wait: the client waits for the call + 20 + 20 + 15 + 5 s, 60 more for a large request (R10)" '^61 600 220$' echo "$waits"
+mk_workdir lead h1; setcfg relays "{$(ep hpc)}"; setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}}'; setup_wd
+out=$(cd "$W" && python3 - <<'PY' 2>&1
+import json, os, sys, threading
+sys.path.insert(0, "harness")
+import gateway as g
+g.BIG_WAIT_S = 0.5
+d = os.open("ws/h1/.gw/req", os.O_RDONLY | os.O_DIRECTORY)
+open("ws/h1/.gw/req/big.json", "w").write(json.dumps(dict(id="b1", op="relay", endpoint="hpc", cmd="write",
+                                                          args=dict(path="x", content="y" * (2 << 20)))))
+t = threading.Thread(target=g.BIG.acquire); t.start(); t.join()      # another agent's large message
+print("busy:", g.read_request(d, "big.json", "h1")[2] == g.BUSY)
+g.BIG.release()
+print("free:", g.read_request(d, "big.json", "h1")[2]); g.big_give()
+PY
+)
+check "wait: a large request that finds another one being handled waits 60 s at most, then is told busy" '^busy: True$' echo "$out"
+check "wait: and is read once the other is done"           '^free: None$' echo "$out"
+
 finish
