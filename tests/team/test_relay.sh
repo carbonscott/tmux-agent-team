@@ -698,7 +698,8 @@ stop_gateway
 # (core.worktree, a commondir, a .git file). One vector per agent, then push, mr and precheck: nothing
 # may run as the owner, and nothing from outside the workspace may reach an answer or central.git.
 mk_workdir lead v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11
-setup_wd; launch >/dev/null 2>&1; start_gateway
+export TAT_GW_MARK=owner-env-c0ffee      # in the gateway's environment, never in the walled git's (S3)
+setup_wd; launch >/dev/null 2>&1; start_gateway; unset TAT_GW_MARK
 E=$TOP/escaped; mkdir -p "$E" "$TOP/outside"; touch "$TOP/outside/OUTSIDE-NAME-7q.txt"
 git init -q -b main "$TOP/secret"
 ( cd "$TOP/secret" && echo s > SECRET-FILE-9z.txt && git add -A && git -c user.name=s -c user.email=s@s commit -q -m secret )
@@ -764,6 +765,11 @@ c=$(plantws v11)
 out=$(as v11 team push 2>&1; as v11 team mr "with a plant" 2>&1; as v11 team precheck 2>&1)
 check "git: a workspace with a plant still pushes" '^pushed [0-9a-f]{10} to branch agent/v11$' echo "$out"
 inws v11 "$c" "push, mr and precheck"
+# (S3) the walled git gets none of the gateway's environment: PATH, a HOME that does not exist and
+# git's own settings, nothing else (what the planted command prints comes back in push's warning)
+( cd "$W/ws/v11" && git config --file .cd/config core.fsmonitor 'echo "env: HOME=$HOME MARK=${TAT_GW_MARK:-none} $(env | cut -d= -f1 | sort | tr "\n" " ")" >&2; false' )
+out=$(as v11 team push 2>&1)
+check "git: the walled git has none of the gateway's environment (S3)" '^env: HOME=/nonexistent MARK=none ' echo "$out"
 stop_gateway
 # selftest.sh, run as the owner, looks at the tested agent's workspace with git too
 mk_workdir lead h1; setup_wd

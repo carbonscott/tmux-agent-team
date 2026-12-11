@@ -189,10 +189,12 @@ def walls():
 def in_ws(agent):
     """bwrap's arguments to run a command in an agent's workspace, walled: no network, the workspace
     at /work and read-only, git with no configuration but the repository's own (which is all it can
-    then misuse). (--bind then --remount-ro is bwrap's --ro-bind, in the form tests' stand-in reads.)"""
+    then misuse), and no environment of the gateway's: PATH, a HOME that does not exist, git's own
+    settings. (--bind then --remount-ro is bwrap's --ro-bind, in the form tests' stand-in reads.)"""
     return walls() + ["--bind", "%s/%s" % (WSDIR, agent), "/work", "--remount-ro", "/work", "--chdir", "/work",
                       "--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session",
-                      "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
+                      "--clearenv", "--setenv", "HOME", "/nonexistent",
+                      "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
                       "--setenv", "GIT_CONFIG_GLOBAL", "/dev/null", "--setenv", "GIT_CONFIG_NOSYSTEM", "1",
                       "--setenv", "GIT_TERMINAL_PROMPT", "0"]
 
