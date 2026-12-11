@@ -796,4 +796,21 @@ PY
 check "wait: a large request that finds another one being handled waits 60 s at most, then is told busy" '^busy: True$' echo "$out"
 check "wait: and is read once the other is done"           '^free: None$' echo "$out"
 
+# ---------------------------------------------------------------- 22. a session that died shows as down, and is checked again
+# (DD1) A call that finds no one at the socket (a session killed, its socket file left behind) or that
+# the endpoint drops puts the endpoint to down in the gateway's record; the next call checks it again.
+mk_workdir lead h1
+stub dies --root "$TOP"
+setcfg relays "{$(ep dies)}"; setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}}'
+setup_wd; start_gateway; wait_for 10 grep -q 'relay dies: up' "$TOP/gw.log"
+check "died: served while its session runs"              '^exit=0 err=out=alive $' run h1 dies bash 'echo alive'
+kill -9 "${SPID[dies]}"; wait "${SPID[dies]}" 2>/dev/null; SPID[dies]=
+[ -S "$SOCKD/dies.sock" ] && ok "died: its socket file is left behind" || no "died: its socket file is left behind"
+check "died: a call gets exit 69 at once"                '^exit=69 err=relay dies is not answering' run h1 dies bash 'echo x'
+check "died: and the record says down (DD1)"            '^dies +down +[0-9]+ s ago +read write bash +2 +h1, [0-9]+ s ago; not answering \(.*refused' sh -c "cd '$W' && harness/boss.sh relays"
+stub dies --root "$TOP"
+check "died: once it runs again the next call is checked and served" '^exit=0 err=out=back $' run h1 dies bash 'echo back'
+check "died: and the record says up"                     '^dies +up ' sh -c "cd '$W' && harness/boss.sh relays"
+stop_gateway
+
 finish

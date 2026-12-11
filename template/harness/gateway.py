@@ -1273,11 +1273,12 @@ def machine_check(ep):
     return state
 
 
-def unchecked(ep, why):
-    """Serve ep no more until a machine check succeeds again; a refusal stays as it is."""
+def unchecked(ep, why, state="unchecked"):
+    """Serve ep no more until a machine check succeeds again (state unchecked, or down for a call
+    that found no one or was dropped, so that boss.sh relays shows it); a refusal stays as it is."""
     with ep["lock"]:
         if ep["state"] != "refused":
-            ep.update(state="unchecked", why=why, ident=None, ts=time.time())
+            ep.update(state=state, why=why, ident=None, ts=time.time())
             save_relays()
 
 
@@ -1495,6 +1496,8 @@ def do_relay(agent, req):
                                       % name), extra
         if fail[0] == "moved":       # a new session: checked again before the next call
             unchecked(ep, "its socket was replaced after the machine check")
+        if fail[0] in ("down", "lost"):
+            unchecked(ep, "not answering (%s)" % fail[1], "down")
         if fail[0] in ("down", "moved"):
             return DOWN, "", detail, NOT_ANSWERING % name, extra
         if fail[0] == "lost":       # the line was sent: what it asked for may have been done
