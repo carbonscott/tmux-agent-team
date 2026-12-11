@@ -576,6 +576,10 @@ a=$(send h1 "'[' + '1,' * (1 << 20) + '1]'")
 grep -qE "\"code\": 2, \"out\": \"ERROR: $TOO\"" <<<"$a" && ok "large: a 2 MiB JSON array: the 1 MiB refusal" || no "large: a 2 MiB JSON array: the 1 MiB refusal" "${a:0:300}"
 a=$(send h1 "dict(id=ID, op='relay', endpoint='hpc', cmd='echo', args=dict(n=list(range(300000))))")
 check "large: a 2 MiB relay request of numbers is refused for its shape" 'bad request for relay hpc: over 1 MiB' echo "$a"
+a=$(send h1 "json.dumps(dict(id=ID, op='relay', endpoint='hpc', cmd='write', args=dict(path='x', content='y' * (2 << 20))))[:-1]")
+check "large: a 2 MiB relay request with a syntax error: not valid JSON (R6)" '"code": 2, "out": "", "err": "ERROR: bad request for relay hpc: not valid JSON\\n"' echo "$a"
+a=$(send h1 "json.dumps(dict(id=ID, op='relay', endpoint='hpc', cmd='write', args=dict(path='x', content='y' * (2 << 20))))[:-2] + ', \"n\": ' + '[' * 30000 + ']' * 30000 + '}}'")
+check "large: one nested too deep: not valid JSON (R6)"  '"code": 2, "out": "", "err": "ERROR: bad request for relay hpc: not valid JSON\\n"' echo "$a"
 python3 -c "import sys; open(sys.argv[1], 'w').write(('a\"b\\\\cé\n' * 400000))" "$W/ws/h1/q.txt"
 check "large: 2.4 MiB of text full of quotes, backslashes and accents still goes through" '^exit=0 err=out=Wrote [0-9]+ bytes to q.txt $' run h1 hpc write q.txt --file q.txt
 cmp -s "$W/ws/h1/q.txt" "$TOP/q.txt" && ok "large: and arrives whole" || no "large: and arrives whole"

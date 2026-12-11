@@ -1706,8 +1706,9 @@ def parse_request(data):
                       "strings" % ep["name"] if ep else too_large(len(data)))
     try:
         req = json.loads(data)
-    except (ValueError, RecursionError):
-        return None, too_large(len(data))
+    except (ValueError, RecursionError):        # a relay request by its first bytes, within its cap: say why
+        return None, ("bad request for relay %s: not valid JSON" % ep["name"] if ep and len(data) <= ep["cap"] + ROOM
+                      else too_large(len(data)))
     ep = RELAYS.get(req.get("endpoint")) if (isinstance(req, dict) and req.get("op") == "relay"
                                              and isinstance(req.get("endpoint"), str)) else None
     if ep is None:
