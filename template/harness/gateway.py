@@ -1079,16 +1079,29 @@ RELAY_LOCK = threading.Lock()      # state/relays.json
 # or over its endpoint's cap) is refused at once, without BIG.
 BIG = threading.Lock()
 _big = threading.local()
-
-
-BIG_WAIT_S = 60     # the longest a large request waits for another to be done (bin/team counts on it)
+# What one call may wait for its turn, in all: for its endpoint (another call's machine check holds
+# it) and for BIG (another agent's large message being parsed), before the call and again for a
+# large answer. serve() gives each request its own. bin/team counts on it (relay_wait): a call of t s
+# takes at most TURN_S + a machine check (PROBE_WAIT_S) + the call (t + RELAY_GRACE_S) + 5 s to write
+# the answer, t + 20 + 20 + 15 + 5 = t + 60 s: 600 s at the largest t, 540, large messages included.
+TURN_S = 20
 BUSY = "busy: another agent's message over 1 MiB is being handled; send yours again in a minute"
 
 
-def big_take(timeout=None):
-    """This thread's request is a large one: wait for BIG (once). False if it is not free in time."""
+def turn(lock, spare=0.0):
+    """Take lock, waiting at most spare seconds (time this call may wait anyway) and then what is left
+    of its TURN_S, which that part of the wait uses up. False when it did not come in time."""
+    t0, left, spare = time.monotonic(), getattr(_big, "turn", TURN_S), max(0.0, spare)
+    got = lock.acquire(timeout=spare + left)
+    _big.turn = max(0.0, left - max(0.0, time.monotonic() - t0 - spare))
+    return got
+
+
+def big_take(spare=0.0):
+    """This thread's message is a large one: wait for BIG (once), as turn() does. False if it is
+    not free in time."""
     if not getattr(_big, "held", False):
-        if not BIG.acquire(timeout=max(0, BIG_WAIT_S if timeout is None else timeout)):
+        if not turn(BIG, spare):
             return False
         _big.held = True
     return True
@@ -1170,9 +1183,9 @@ def forward(ep, rid, box, wait, ident=None):
     more than the endpoint's cap. box: a list that holds the line, taken out and let go of once it
     is sent (a call that waits for its answer keeps nothing of its request). ident: the socket the
     machine check saw; nothing is sent when the path names another one by then. rid: the id the
-    answer must carry. Returns (answer, None) or
-    (None, (kind, why)), kind one of down, lost (down once the line was sent), slow, big, bad,
-    moved, astray."""
+    answer must carry. Returns (answer, None) or (None, (kind, why)), kind one of down, lost (down
+    once the line was sent), slow, big, bad, moved, astray, busy (an answer over 1 MiB that BIG was
+    not free for in time: the rest of wait, then the rest of the call's TURN_S)."""
     if ident is None:           # no socket was checked: nothing is sent
         return None, ("moved", "no socket was checked at its path")
     end, line = time.monotonic() + wait, box.pop()
@@ -1213,7 +1226,7 @@ def forward(ep, rid, box, wait, ident=None):
     if not buf:
         return None, ("lost" if sent else "down", "it closed the connection without an answer")
     if len(buf) > MAX_REQUEST and not big_take(end - time.monotonic()):    # a large answer: parsed under BIG
-        return None, ("slow", "no answer within %d s" % wait)
+        return None, ("busy", "an answer over 1 MiB, dropped: the gateway was busy with other large messages")
     data, buf = bytes(buf), None
     if len(data) > MAX_REQUEST and not lean(data):      # parsing it could cost many times its size
         return None, ("bad", "an answer over 1 MiB that is not mostly text in JSON strings")
@@ -1303,7 +1316,7 @@ def relay_ready(ep):
     lock stands for it too, so calls that come together do not queue a check each (the client's
     wait covers one check and the call)."""
     asked = time.time()
-    if not ep["lock"].acquire(timeout=PROBE_WAIT_S):     # bin/team counts on these 20 s, and 20 for a check
+    if not turn(ep["lock"]):        # within the call's TURN_S; bin/team counts on it, and 20 s for a check
         return (DOWN, "relay %s is not answering: its machine check takes too long.\n" % ep["name"]), None
     try:
         if ep["state"] == "up" and ep["ident"] is not None and sock_id(ep["socket"]) == ep["ident"]:
@@ -1528,6 +1541,10 @@ def do_relay(agent, req):
         if fail[0] == "slow":
             return CUT, "", detail, ("relay %s did not answer within %d s, so the call was cut off; it may have run "
                                      "there, or may still be running.\n" % (name, wait)), extra
+        if fail[0] == "busy":       # practically never: BIG is held only while a message is parsed
+            return 75, "", detail, ("relay %s answered, but its answer was over 1 MiB and the gateway was busy with "
+                                    "other agents' large messages until its time was up, so it was dropped. The "
+                                    "call ran there.\n" % name), extra
         if fail[0] == "big":
             return 1, "", detail, ("Error: the answer from relay %s is larger than its cap of %g MiB "
                                    "(max_transfer_mib): ask for less (read --limit, bash --max-output).\n"
@@ -1817,6 +1834,7 @@ def serve(agent):
         for n in names:
             if n in stuck:
                 continue
+            _big.turn = TURN_S      # this request's own waits for its turn
             req, why, op, size = None, None, "?", 0
             try:
                 data, size, why = read_request(rd, n, agent)

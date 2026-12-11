@@ -111,13 +111,15 @@ def num_env(name, default):
         return default
 
 
-def relay_wait(t, large=False):
+def relay_wait(t):
     """How long the client waits for a relay call of t seconds: the gateway's worst case, so that no
-    answer is left behind. Before it sends the call the gateway may wait 20 s for the endpoint (another
-    call's machine check) and 20 s for a machine check of its own; it gives the call t + 15 s; 5 s more
-    to write the answer: t + 60 s, which is 600 s, Claude Code's longest Bash call, at the largest t
-    (540). A request over 1 MiB may first wait 60 s for another agent's large one to be done."""
-    return t + 20 + 20 + 15 + 5 + (60 if large else 0)
+    answer is left behind. The gateway may wait 20 s in all for the call's turn (TURN_S: for the
+    endpoint, while another call's machine check holds it, and for other agents' messages over 1 MiB
+    to be parsed, before the call and again for a large answer), and 20 s for a machine check of its
+    own; it gives the call t + 15 s; 5 s more to write the answer:
+        t + 20 + 20 + 15 + 5 = t + 60 s,  540 + 60 = 600 s at the largest t,
+    Claude Code's longest Bash call, for large messages too (the brief's N + 60 s)."""
+    return t + 20 + 20 + 15 + 5
 
 
 def relay(argv):
@@ -179,7 +181,6 @@ def relay(argv):
         args = dict(path=a.path, content=content)
         if a.timeout is not None:
             args["timeout"] = a.timeout
-        wait = relay_wait(t, len(json.dumps(args)) > (1 << 20) - 4096)     # the request file, about
     else:
         try:
             args = json.loads(sys.stdin.read() if a.json == "-" else a.json)
@@ -189,8 +190,7 @@ def relay(argv):
             p.error("the JSON must be an object, such as '{\"path\": \"x\"}'")
         if a.timeout is not None:
             args["timeout"] = a.timeout
-        return call("relay", relay_wait(t, len(json.dumps(args)) > (1 << 20) - 4096), endpoint=name, cmd=a.command,
-                    args=args)
+        return call("relay", wait, endpoint=name, cmd=a.command, args=args)
     return call("relay", wait, endpoint=name, cmd=a.cmd, args=args)
 
 

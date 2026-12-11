@@ -798,22 +798,22 @@ check "big: three at once go through too"                '^3$' sh -c "cat '$TOP'
 stop_gateway
 
 # ---------------------------------------------------------------- 21. the client waits as long as the gateway may take
-# (R10) Before a call the gateway may wait 20 s for the endpoint's lock and 20 s for a machine check;
-# it gives the call its timeout + 15 s; a request over 1 MiB may wait 60 s for another agent's.
+# (R10, DE3) The gateway may wait 20 s in all for a call's turn (the endpoint's lock, another agent's
+# large message being parsed) and 20 s for a machine check; it gives the call its timeout + 15 s.
 waits=$(python3 - "$REPO/template/bin/team" <<'PY'
 import importlib.machinery, importlib.util, sys
 loader = importlib.machinery.SourceFileLoader("team", sys.argv[1])
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("team", loader)); loader.exec_module(m)
-print(m.relay_wait(1), m.relay_wait(540), m.relay_wait(100, True))
+print(m.relay_wait(1), m.relay_wait(540))
 PY
 )
-check "wait: the client waits for the call + 20 + 20 + 15 + 5 s, 60 more for a large request (R10)" '^61 600 220$' echo "$waits"
+check "wait: the client waits for the call + 20 + 20 + 15 + 5 s (R10)" '^61 600$' echo "$waits"
 mk_workdir lead h1; setcfg relays "{$(ep hpc)}"; setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}}'; setup_wd
 out=$(cd "$W" && python3 - <<'PY' 2>&1
 import json, os, sys, threading
 sys.path.insert(0, "harness")
 import gateway as g
-g.BIG_WAIT_S = 0.5
+g.BIG_WAIT_S = g.TURN_S = 0.5
 d = os.open("ws/h1/.gw/req", os.O_RDONLY | os.O_DIRECTORY)
 open("ws/h1/.gw/req/big.json", "w").write(json.dumps(dict(id="b1", op="relay", endpoint="hpc", cmd="write",
                                                           args=dict(path="x", content="y" * (2 << 20)))))
@@ -823,7 +823,7 @@ g.BIG.release()
 print("free:", g.read_request(d, "big.json", "h1")[2]); g.big_give()
 PY
 )
-check "wait: a large request that finds another one being handled waits 60 s at most, then is told busy" '^busy: True$' echo "$out"
+check "wait: a large request that finds another one being parsed waits for its turn, then is told busy" '^busy: True$' echo "$out"
 check "wait: and is read once the other is done"           '^free: None$' echo "$out"
 # (DE1) busy, when it comes, is answered as every other relay refusal: on stderr with a newline, and
 # logged as that agent's relay call with the code it gets
@@ -850,6 +850,43 @@ PY
 )
 check "busy: on stderr with a newline, as every other refusal (DE1)" '^answer: 75 "" "ERROR: busy: .* minute\\n"$' echo "$out"
 check "busy: logged as h1's relay call, with the code it got (DE1)"  '^logged: h1 relay 75 True$' echo "$out"
+# (DE3) the client waits t + 60 s for a large request too: 600 s at the longest call
+waits=$(cd "$W/ws/h1" && TEAM_RELAY_MAX_S=540 python3 - "$REPO/template/bin/team" <<'PY'
+import importlib.machinery, importlib.util, json, sys
+loader = importlib.machinery.SourceFileLoader("team", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("team", loader)); loader.exec_module(m)
+m.call = lambda op, wait, **kw: print(wait) or 0
+open("big.txt", "w").write("z" * (3 << 20))
+m.relay(["hpc", "write", "x", "--file", "big.txt", "--timeout", "540"])
+m.relay(["hpc", "call", "echo", json.dumps({"s": "z" * (3 << 20)}), "--timeout", "540"])
+PY
+)
+check "wait: a large write at the longest call: 600 s, not more (DE3)" '^600 600$' echo $waits
+rm -f "$W/ws/h1/big.txt"
+# (DE3) and the gateway's waits for a call's turn share their 20 s: a large request that waited for
+# another's parse waits only what is left for its endpoint (TURN_S 2 s here: 1.5 for BIG, then 0.5)
+out=$(cd "$W" && python3 - <<'PY' 2>&1
+import json, os, sys, threading, time
+sys.path.insert(0, "harness")
+import gateway as g
+g.BIG_WAIT_S = g.TURN_S = 2
+ep = g.RELAYS["hpc"]
+def other():        # another agent's large message, parsed for 1.5 s
+    g.BIG.acquire(); time.sleep(1.5); g.BIG.release()
+threading.Thread(target=other).start(); time.sleep(0.1)
+t = threading.Thread(target=ep["lock"].acquire); t.start(); t.join()      # a machine check that holds the endpoint
+d = os.open("ws/h1/.gw/req", os.O_RDONLY | os.O_DIRECTORY)
+open("ws/h1/.gw/req/b4.json", "w").write(json.dumps(dict(id="b4", op="relay", endpoint="hpc", cmd="write",
+                                                         args=dict(path="x", content="y" * (2 << 20)))))
+t0 = time.monotonic()
+why = g.read_request(d, "b4.json", "h1")[2]
+g.big_give()
+bad, _ = g.relay_ready(ep)
+print("waited %d s in all: %s" % (round(time.monotonic() - t0), bad[1].strip() if bad else "ready"))
+PY
+)
+check "wait: a call's waits for its turn share 20 s (DE3)" '^waited 2 s in all: relay hpc is not answering: its machine check takes too long\.$' echo "$out"
+rm -f "$W/ws/h1/.gw/req/b4.json"
 
 # ---------------------------------------------------------------- 22. a session that died shows as down, and is checked again
 # (DD1) A call that finds no one at the socket (a session killed, its socket file left behind) or that
