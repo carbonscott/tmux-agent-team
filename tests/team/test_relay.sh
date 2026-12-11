@@ -887,6 +887,22 @@ PY
 )
 check "wait: a call's waits for its turn share 20 s (DE3)" '^waited 2 s in all: relay hpc is not answering: its machine check takes too long\.$' echo "$out"
 rm -f "$W/ws/h1/.gw/req/b4.json"
+# (S4) a failed call marks its endpoint down without waiting for a machine check that holds the lock:
+# it waits 1 s, and the check writes the record itself
+out=$(cd "$W" && python3 - <<'PY' 2>&1
+import sys, threading, time
+sys.path.insert(0, "harness")
+import gateway as g
+ep = g.RELAYS["hpc"]; ep.update(state="up", why="checked")
+def check():        # a machine check of 5 s
+    with ep["lock"]:
+        time.sleep(5)
+threading.Thread(target=check).start(); time.sleep(0.2)
+t0 = time.monotonic(); g.unchecked(ep, "not answering (test)", "down")
+print("waited %d s, state %s" % (time.monotonic() - t0, ep["state"]))
+PY
+)
+check "down: a failed call does not wait for a machine check in progress (S4)" '^waited [01] s, state up$' echo "$out"
 
 # ---------------------------------------------------------------- 22. a session that died shows as down, and is checked again
 # (DD1) A call that finds no one at the socket (a session killed, its socket file left behind) or that

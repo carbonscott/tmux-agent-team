@@ -1300,11 +1300,17 @@ def machine_check(ep):
 
 def unchecked(ep, why, state="unchecked"):
     """Serve ep no more until a machine check succeeds again (state unchecked, or down for a call
-    that found no one or was dropped, so that boss.sh relays shows it); a refusal stays as it is."""
-    with ep["lock"]:
+    that found no one or was dropped, so that boss.sh relays shows it); a refusal stays as it is.
+    The lock is waited for 1 s at most: a machine check that holds it longer writes the record
+    itself, and this call's answer is not held up by it."""
+    if not ep["lock"].acquire(timeout=1):
+        return
+    try:
         if ep["state"] != "refused":
             ep.update(state=state, why=why, ident=None, ts=time.time())
             save_relays()
+    finally:
+        ep["lock"].release()
 
 
 def relay_ready(ep):
