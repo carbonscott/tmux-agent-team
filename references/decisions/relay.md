@@ -15,8 +15,9 @@ why, then what was settled while building it and the limits that stay. The code 
 `template/harness/relays.py`. Its rules are tested against a stub endpoint
 (`tests/stubs/relay_endpoint.py`) by `tests/team/test_relay.sh` and `tests/accept/relay.sh`, and
 the outputs and timings quoted here come from runs against the same stub, except the endpoint's
-own timings in decision 4. It ran once in a live rehearsal with a real endpoint, before the
-review fixes listed under "Changed in review".
+own timings in decision 4. It was exercised by a live two-agent rehearsal with a real endpoint,
+before the review fixes listed under "Changed in review", and by live pre-launch tests after the
+first round of them; a recorded proof run is still to come.
 
 ## 1. The name: `team relay`, knob `relay`, config `relays`
 
@@ -68,6 +69,13 @@ parsed, never on its first bytes; anything else over 1 MiB gets the gateway's ol
 for word. And content travels inside JSON, whole, at three hops (the request file, one line
 through the endpoint, the agent's terminal), so a cap stays, and binary files are left out.
 
+The cap costs memory. While the gateway handles a message it can take about 11 times the
+message's size: measured with the stub endpoint, a 30 MiB answer holding one character outside
+the Basic Multilingual Plane peaked at 325 MiB, and 30 MiB of plain text at 115 MiB. The range
+stayed 1 to 256 as agreed; instead, messages over 1 MiB are handled one at a time across all
+agents, so the worst case is one message, nearly 3 GB at 256, and the boss chooses the cap with the
+machine's memory in mind.
+
     team relay hpc write huge.txt --file huge.txt      (33 MiB)
     ERROR: request too large for relay hpc: 34603147 bytes, at most 32 MiB each way (max_transfer_mib). Send less at a time.
 
@@ -87,7 +95,7 @@ through the endpoint, the agent's terminal), so a cap stays, and binary files ar
 | Chosen | None. An agent's brief tells it to tell the lead when an endpoint is not answering. |
 | Not taken | A way for an agent to reach the boss, to report an endpoint that is down or ask for one |
 | Why | A helper that could lobby the boss would have a way around the board and the merge job: the boss pauses, removes and extends, and a line to the boss is the kind of private channel rule 1 removes. The boss sees what the relay does without one: the gateway window, `records/gateway.jsonl` and `boss.sh relays`. |
-| Cost | An endpoint that goes down is noticed when the boss looks: `code=69` in the gateway window, `down` in `boss.sh relays`. |
+| Cost | An endpoint that goes down is noticed when the boss looks: `down` in `boss.sh relays` (a call that finds no session records it), `code=69` in the gateway window. |
 
 ## 7. Large-file transfers are left for a later change
 
@@ -117,7 +125,7 @@ through the endpoint, the agent's terminal), so a cap stays, and binary files ar
 | When the machine check runs | At launch (`launch.sh`), when the gateway starts, before each call while the endpoint is not `up`, and again when the socket at the path is not the one checked (a restarted session). The boot id is compared too, which also catches a container on this machine's kernel. The gateway sends the check as `bash` whatever `ops` says: `ops` limits the agents, not the gateway. |
 | What `setup.sh` refuses in `ops` | A name of the wrong shape (lower-case letters, digits, `_`), an empty list, a name given twice. Any well-shaped name is allowed, since `call` can send it; the design said "an unknown operation". |
 | A write's answer | `Wrote <bytes> bytes to <path>` with the path the agent asked for and the bytes the gateway sent. The endpoint's own answer names an absolute path on the other machine (its account, its home) and counts characters, so it is neither shown nor logged. |
-| Exit statuses | The remote status as it is; -1 (timed out there) is 124, and so is an endpoint that does not answer in time; 69 for an endpoint that is not answering (down, dropped the call after taking it, or out of step), because 2 already means refused; 1 for an endpoint's error or an answer the gateway cannot use. |
+| Exit statuses | The remote status as it is; -1 (timed out there) is 124, and so is an endpoint that does not answer in time; 69 for an endpoint that cannot be used now for its session's sake (down, dropped the call after taking it, out of step, or `unchecked` for any reason), because 2 means a refusal by rule; 1 for an endpoint's error or an answer the gateway cannot use; 75 when the client got no answer in time or the gateway was busy with another large message. |
 | How the client knows how long to wait | `bin/team` does not read `config.json`; the harness puts the longest call any endpoint allows in each agent's environment (`TEAM_RELAY_MAX_S`), as it does for `team wait`. |
 | An endpoint whose machine check gets no id | Not served, and checked again before each call. Its state is `unchecked`, with the reason beside it. |
 
@@ -142,10 +150,31 @@ before merge. Each is tested with stub endpoints.
 | `call` of a command other than `bash`, `read` and `write` sends its arguments exactly as given | `call` is for commands the template does not know; checking their arguments by the names of other commands' arguments was wrong. |
 | A complete run answers relay calls even past its deadline | Two rules met; completion wins, so that agents can cancel remote jobs. |
 
+A re-review and the docs' list of disagreements led to a second round:
+
+| Change | Why |
+|---|---|
+| The gateway never runs git on an agent's workspace as the owner: every git command that reads a workspace runs in the checks' sandbox, and the fetch reads only the workspace's own `.git` and checks every object (not relay code) | Git honours what a repository says, and the agent writes its repository: a command named by the repository's own configuration, attributes or hooks ran as the owner, and the repository could make the gateway read another folder. The sandbox protects `.git/config` and `.git/hooks`, not every such route. |
+| An answer under the session's own `"?"` id is never shown to the agent: exit 69, and the endpoint is `unchecked` | Anything that writes into the session's channel could have written it, so it could carry a forged error to the next caller. |
+| Exit 2 only for refusals by rule; exit 69 for every state in which the endpoint cannot be used for its session's sake, `unchecked` included | A later call to an endpoint out of step got exit 2, which reads as a permission refusal, while the brief says 69 means "tell the lead". |
+| One message over 1 MiB at a time across all agents; another waits up to 60 s, then is answered `busy` (exit 75) | One wide character makes a message cost about 11 times its size in memory; one at a time keeps the worst case to one message. |
+| A relay request within its cap that is not valid JSON says so | It got the 1 MiB refusal, which named the wrong limit. |
+| The window says when an agent's spool cannot be opened, and when it opens again | An agent whose spool folder was replaced by a link went unserved with nothing on the boss's screen. |
+| The client waits the call's time plus 60 s | One corner of the gateway's waits (another call's check, then its own) could outlast the client's 50 s and leave an answer behind. |
+| `boss.sh relays` shows how old each recorded state is; a call that finds no session, or is dropped, records the endpoint as `down` | A dead session kept showing `up` while every call got exit 69. |
+| `team relay` marks every endpoint that is not `up`, and the help and the brief say that 69 means "cannot be used now: tell the lead" | Only `refused` endpoints were marked, and "not answering" did not cover out of step or a dropped call. |
+
 ## Limits that stay
 
 - The other machine has no walls. What an agent runs there runs as the account of the boss's
   session. The relay protects this machine and the team's rules, not the other side.
+- Agents with the knob whose endpoints reach the same remote account can interfere with each
+  other's calls there, up to answering another agent's request in its place with the right id;
+  the gateway cannot see it. Treat such agents as trusting each other, or give the knob to one
+  agent per remote account.
+- A message can take about 11 times its size in the gateway's memory while it is handled; large
+  messages are handled one at a time, so choose `max_transfer_mib` with the machine's memory in
+  mind.
 - Remote output and remote error messages are passed through as the endpoint gives them, so they
   can name absolute paths and user names of the other machine. The gateway cannot tell what to hide.
 - Each relay record keeps the first 1,500 characters of the remote stdout and stderr, like every
@@ -156,7 +185,7 @@ before merge. Each is tested with stub endpoints.
   and it passed `team relay hpc bash 'cat ~/.ssh/id_rsa'`. The gateway log is the record.
 - A pause cannot stop a call already sent. The endpoint has no cancel; the call ends, and the
   next one is refused.
-- The machine check is best effort, and `up` in the boss's view means the last check passed, not
-  that the session still answers.
+- The machine check is best effort, and `up` in the boss's view means the last check passed and
+  no call has found the session gone since, not that it answers now.
 - Out of scope: messages over the size cap, binary files, streaming output, cancelling a call on
   a pause, per-endpoint agent lists, and `get`, `put` and the transfers they would bring.
