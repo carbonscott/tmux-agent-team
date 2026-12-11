@@ -949,13 +949,29 @@ stop_gateway
 # (S2) h1's 3 MiB write waits 25 s for a slow endpoint. Meanwhile, all at once: h2's 3 MiB write to
 # another endpoint goes through; h4's, over its endpoint's cap, and h5's 2 MiB board request are refused;
 # so is h3's 2 MiB request (no knob), with the 1 MiB text word for word and its true size in the log;
-# and h3's next small request is not held up. None of them waits for h1's call to be done.
-mk_workdir lead h1 h2 h3 h4 h5
+# and h3's next small request is not held up. None of them waits for h1's call to be done. A call that
+# waits for its endpoint keeps nothing of its request: h6's, 16 MiB with one wide character in a field
+# of its own, costs the gateway nothing while it waits.
+mk_workdir lead h1 h2 h3 h4 h5 h6
 stub hpc --root "$TOP"; stub slow --root "$TOP" --mode sleep --sleep 25; stub tiny --root "$TOP"
-setcfg relays "{$(ep hpc), $(ep slow), $(ep tiny '"max_transfer_mib": 1')}"
-setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}, "h2": {"base": "sealed", "relay": true}, "h4": {"base": "sealed", "relay": true}, "h5": {"base": "sealed", "relay": true}}'
+stub slow2 --root "$TOP" --mode sleep --sleep 25
+setcfg relays "{$(ep hpc), $(ep slow), $(ep tiny '"max_transfer_mib": 1'), $(ep slow2)}"
+setcfg agent_profiles '{"h1": {"base": "sealed", "relay": true}, "h2": {"base": "sealed", "relay": true}, "h4": {"base": "sealed", "relay": true}, "h5": {"base": "sealed", "relay": true}, "h6": {"base": "sealed", "relay": true}}'
 setup_wd; start_gateway
-for e in hpc slow tiny; do wait_for 10 grep -q "relay $e: up" "$TOP/gw.log"; done
+for e in hpc slow tiny slow2; do wait_for 10 grep -q "relay $e: up" "$TOP/gw.log"; done
+rss() { awk '/^VmRSS/ {print int($2 / 1024)}' "/proc/$GWPID/status"; }
+before=$(rss)
+python3 - "$W/ws/h6/.gw/req" <<'PY'
+import json, os, sys
+d = sys.argv[1]
+body = json.dumps(dict(id="c0ffee", op="relay", endpoint="slow2", cmd="bash", args=dict(command="echo padded"),
+                       pad="a" * (16 << 20) + "\U0001F600"))
+open(d + "/c0ffee.tmp", "w").write(body); os.rename(d + "/c0ffee.tmp", d + "/c0ffee.json")
+PY
+wait_for 20 grep -q 'echo padded' "$SOCKD/slow2.log"; sleep 1
+now=$(rss)
+[ "$now" -lt $((before + 12)) ] && ok "big: a call that waits for its endpoint keeps nothing of its request ($now MiB, $before before)" \
+  || no "big: a call that waits for its endpoint keeps nothing of its request" "$now MiB, $before before"
 for a in h1 h2 h4; do python3 -c "import sys; open(sys.argv[1], 'w').write('b' * (3 << 20))" "$W/ws/$a/big.txt"; done
 secs() { python3 -c "import sys; print('%.1f' % (float(sys.argv[2]) - float(sys.argv[1])))" "$@"; }
 # bg <tag> <command...>: in the background; its output in $TOP/<tag>.o, then its status and seconds in $TOP/<tag>.rc

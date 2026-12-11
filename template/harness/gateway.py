@@ -1510,10 +1510,12 @@ def do_relay(agent, req):
     if len(line) > ep["cap"]:
         return refuse(2, "REFUSED: %s\n" % relay_too_large(ep, len(line)))
     # Only the line is sent, and the answer needs only these of the request: the rest (the text of a
-    # large write) goes, and so does BIG, before anything is waited for (see BIG)
+    # large write, or whatever field holds the weight) goes, and so does BIG, before anything is
+    # waited for (see BIG). serve() still names the op.
     a = dict(path=a.get("path"), raw=a.get("raw"),
              sent=len(a["content"].encode("utf-8", "surrogatepass")) if cmd == "write" else None)
-    req.pop("args", None)
+    for k in [k for k in req if k != "op"]:
+        del req[k]
     args = ready = None
     big_give()
     # 5. the machine check when it is due, then one line out and one line back
