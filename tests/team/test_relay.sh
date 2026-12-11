@@ -454,6 +454,9 @@ wait_for 10 grep -q 'answer not written' "$TOP/gw.log" && ok "spool: resp made a
 check "nothing lands in the folder it names"              '^$' ls -A "$TOP/outside"
 rm "$G/resp"; mv "$G/resp.real" "$G/resp"
 check "and the door works again once resp is a folder"    '^h1$' as h1 team whoami
+mkdir "$G/resp/abd1.json"; rawreq abd1 whoami; wait_for 10 sh -c "[ \$(grep -c 'answer not written' '$TOP/gw.log') -ge 2 ]"
+check "spool: an answer whose name is a folder leaves no temp file behind (R8)" '^abd1\.json $' sh -c "ls -A '$G/resp' | tr '\n' ' '"
+rmdir "$G/resp/abd1.json"
 stop_gateway
 
 # ---------------------------------------------------------------- 9. an answer is this call's only when it carries the call's id

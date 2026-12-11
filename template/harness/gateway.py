@@ -1756,6 +1756,11 @@ def serve(agent):
             os.rename(tmp, rid + ".json", src_dir_fd=d, dst_dir_fd=d)
         except OSError as e:     # the agent's own spool is broken; keep serving the others
             print("%s %s: answer not written: %s" % (time.strftime("%H:%M:%S"), agent, e), flush=True)
+            if d is not None:
+                try:
+                    os.unlink(tmp, dir_fd=d)
+                except OSError:
+                    pass
         finally:
             if d is not None:
                 os.close(d)
