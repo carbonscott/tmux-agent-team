@@ -72,9 +72,9 @@ through the endpoint, the agent's terminal), so a cap stays, and binary files ar
 The cap costs memory. While the gateway handles a message it can take about 11 times the
 message's size: measured with the stub endpoint, a 30 MiB answer holding one character outside
 the Basic Multilingual Plane peaked at 325 MiB, and 30 MiB of plain text at 115 MiB. The range
-stayed 1 to 256 as agreed; instead, messages over 1 MiB are handled one at a time across all
-agents, so the worst case is one message, nearly 3 GB at 256, and the boss chooses the cap with the
-machine's memory in mind.
+stayed 1 to 256 as agreed; instead, messages over 1 MiB are parsed one at a time across all
+agents, so the worst case is one parse, nearly 3 GB at 256, plus each agent's large message in
+flight at about its size, and the boss chooses the cap with the machine's memory in mind.
 
     team relay hpc write huge.txt --file huge.txt      (33 MiB)
     ERROR: request too large for relay hpc: 34603147 bytes, at most 32 MiB each way (max_transfer_mib). Send less at a time.
@@ -157,12 +157,22 @@ A re-review and the docs' list of disagreements led to a second round:
 | The gateway never runs git on an agent's workspace as the owner: every git command that reads a workspace runs in the checks' sandbox, and the fetch reads only the workspace's own `.git` and checks every object (not relay code) | Git honours what a repository says, and the agent writes its repository: a command named by the repository's own configuration, attributes or hooks ran as the owner, and the repository could make the gateway read another folder. The sandbox protects `.git/config` and `.git/hooks`, not every such route. |
 | An answer under the session's own `"?"` id is never shown to the agent: exit 69, and the endpoint is `unchecked` | Anything that writes into the session's channel could have written it, so it could carry a forged error to the next caller. |
 | Exit 2 only for refusals by rule; exit 69 for every state in which the endpoint cannot be used for its session's sake, `unchecked` included | A later call to an endpoint out of step got exit 2, which reads as a permission refusal, while the brief says 69 means "tell the lead". |
-| One message over 1 MiB at a time across all agents; another waits up to 60 s, then is answered `busy` (exit 75) | One wide character makes a message cost about 11 times its size in memory; one at a time keeps the worst case to one message. |
+| One message over 1 MiB at a time across all agents (since the third round: only while it is read and parsed) | One wide character makes a message cost about 11 times its size in memory; one at a time keeps the worst case to one message. |
 | A relay request within its cap that is not valid JSON says so | It got the 1 MiB refusal, which named the wrong limit. |
 | The window says when an agent's spool cannot be opened, and when it opens again | An agent whose spool folder was replaced by a link went unserved with nothing on the boss's screen. |
 | The client waits the call's time plus 60 s | One corner of the gateway's waits (another call's check, then its own) could outlast the client's 50 s and leave an answer behind. |
 | `boss.sh relays` shows how old each recorded state is; a call that finds no session, or is dropped, records the endpoint as `down` | A dead session kept showing `up` while every call got exit 69. |
 | `team relay` marks every endpoint that is not `up`, and the help and the brief say that 69 means "cannot be used now: tell the lead" | Only `refused` endpoints were marked, and "not answering" did not cover out of step or a dropped call. |
+
+A third review pass and the docs' remaining disagreements led to a last round:
+
+| Change | Why |
+|---|---|
+| Inside the wall, the gateway's git sees the workspace read-only and gets none of the gateway's environment; `selftest.sh` no longer cleans a dirty workspace through git, and asks the boss to remove it and run `./setup.sh` again (not relay code) | With the workspace writable inside the wall, a command the repository named could still change what the agent's own sandbox protects there, such as Claude Code's settings or `.git/config`. The walls around the gateway's git must never be looser than the agent's own. |
+| A message over 1 MiB holds the large-message lock only while it is read and parsed; a request over 1 MiB that is refused anyway is refused at once | One agent's large call to a slow endpoint made every other large request, even a board request, wait and then be answered `busy`. |
+| `busy` is answered like every other relay refusal: on stderr, logged as that agent's relay call with the code it gets | It came on stdout, logged with another op and code. |
+| The client waits the call's time plus 60 s for every call, large messages included, at most 600 s | A large request at the longest call made the client wait 660 s, past Claude Code's longest Bash call and the brief's advice. |
+| The help's line for exit 69 names an endpoint that has not passed its machine check | Since the second round, 69 covered `unchecked` endpoints too. |
 
 ## Limits that stay
 
@@ -172,8 +182,8 @@ A re-review and the docs' list of disagreements led to a second round:
   other's calls there, up to answering another agent's request in its place with the right id;
   the gateway cannot see it. Treat such agents as trusting each other, or give the knob to one
   agent per remote account.
-- A message can take about 11 times its size in the gateway's memory while it is handled; large
-  messages are handled one at a time, so choose `max_transfer_mib` with the machine's memory in
+- A message can take about 11 times its size in the gateway's memory while it is parsed; large
+  messages are parsed one at a time, so choose `max_transfer_mib` with the machine's memory in
   mind.
 - Remote output and remote error messages are passed through as the endpoint gives them, so they
   can name absolute paths and user names of the other machine. The gateway cannot tell what to hide.
