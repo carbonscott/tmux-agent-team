@@ -136,7 +136,7 @@ before merge. Each is tested with stub endpoints.
 
 | Change | Why |
 |---|---|
-| Each line to an endpoint carries a new 32-hex id, and only the answer with that id is taken (or the endpoint's own `"?"` failure); another id gets exit 69 "answers out of step" and the endpoint is not served until a check passes again | An endpoint that answers every caller through one shared channel gives "the next line", and a remote command that writes into that channel could hand one agent's answer to another. |
+| Each line to an endpoint carries a new 32-hex id, and only the answer with that id is taken (the endpoint's own `"?"` failure was taken too until the second round, below); another id gets exit 69 "answers out of step" and the endpoint is not served until a check passes again | An endpoint that answers every caller through one shared channel gives "the next line", and a remote command that writes into that channel could hand one agent's answer to another. |
 | `ok` must be `true` or `false` | `0` with a success's output was printed as a success. |
 | The configured socket path must itself be a socket, never a link, and a call goes only to the socket its own machine check saw | Otherwise a call could reach a socket no check had seen. |
 | The door is checked again right before a call is sent; calls waiting on one machine check share its result | A pause that came during a 20 s check still let the call through; the client's wait now covers one check and the call. |
