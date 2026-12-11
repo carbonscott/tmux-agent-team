@@ -41,8 +41,8 @@ Check flags and settings against your own version.
   `SKIP`. In an unwalled run the shell can reach the sockets, and `setup.sh` and `launch.sh` say so.
 - **A Bash call ends after 2 minutes unless it asks for longer** (up to 10). So a relay call
   takes 100 s unless the agent passes `--timeout N`, and the brief tells an agent that does to give
-  its shell command a timeout of N + 60 s, the client's own wait: 600 s, the longest Bash call,
-  at the largest `timeout_s` of 540.
+  its shell command a timeout of N + 60 s, the client's own wait for every call, large messages
+  included: 600 s, the longest Bash call, at the largest `timeout_s` of 540.
 - **For the same reason agents cannot reach tmux** (tested in `selftest.sh`, step 7).
 - **Stub dotfiles appear inside each workspace.** Within the sandbox, protected names such
   as `.bashrc` and `.gitmodules` show up as untracked files, and Git warns that it cannot
@@ -55,6 +55,15 @@ Check flags and settings against your own version.
   owner (`design.md`, "Git on an agent's repository"). After a session the sandbox's mount points
   stay behind in `.git` as empty stubs: an empty `config.worktree` and the folders `glab-cli/`,
   `lfs/`, `remotes/`, `worktrees/` and `NOTES_MERGE_WORKTREE/`. They are harmless.
+- **An open question: Claude Code's own git at a session's start.** Since an agent can create new
+  files in `.git`'s own folder, it is not known whether the git commands Claude Code itself runs
+  when a session starts would honour a configuration redirected from there; it has not been
+  tested. The gateway's git is walled and sees the workspace read-only either way. An owner who
+  wants the question closed can deny that path in the sandbox settings or in the monitor's rules;
+  this template changes neither.
+- **`harness/test_gateway.sh` runs git as the owner** in the first helper's workspace, outside
+  any sandbox. It is meant for a fresh setup, before `selftest.sh` or any agent session has
+  worked there, and refuses once a run has started.
 - **New workspaces trigger the trust prompt.** The cursor has been seen on either answer, and
   once an answer of "No, exit" quit the session while the old `boss.sh trust` reported
   "answered yes". `harness/boss.sh trust` now moves the cursor only when it is not on "Yes",
