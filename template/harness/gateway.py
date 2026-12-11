@@ -1297,7 +1297,10 @@ def relay_ready(ep):
             return None, ep["ident"]
         if ep["state"] == "down":
             return (DOWN, NOT_ANSWERING % ep["name"]), None
-        return (2, "REFUSED: relay %s is not served: %s.\n" % (ep["name"], ep["why"])), None
+        if ep["state"] == "refused":        # by rule: it lands on this machine
+            return (2, "REFUSED: relay %s is not served: %s.\n" % (ep["name"], ep["why"])), None
+        # unchecked, for a reason on the session's side (no id, out of step, not a socket): 69, as down
+        return (DOWN, "relay %s cannot be used now: %s.\n" % (ep["name"], ep["why"])), None
     finally:
         ep["lock"].release()
 

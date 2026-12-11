@@ -219,7 +219,7 @@ check "an endpoint that takes the line and closes is down too" '^exit=69 err=rel
 check "the gateway refused the endpoint on this machine at start" 'relay self: refused, it lands on this machine' cat "$TOP/gw.log"
 check "a call to it: REFUSED, exit 2"                     '^exit=2 err=REFUSED: relay self is not served: it lands on this machine' run h1 self bash 'echo x'
 check "one that gives another machine's ids and then this one's is refused" '^REFUSED: relay mixed is not served: it lands on this machine' as h1 team relay mixed bash 'echo x'
-check "an endpoint whose check gives no id is not served" '^REFUSED: relay noid is not served: the machine check got no machine id back\.' as h1 team relay noid bash 'echo x'
+check "an endpoint whose check gives no id cannot be used: exit 69 (R5)" '^exit=69 err=relay noid cannot be used now: the machine check got no machine id back\. out=$' run h1 noid bash 'echo x'
 stub self --machine other
 check "a refusal holds for the life of the gateway, even when the session changes" '^REFUSED: relay self is not served' as h1 team relay self bash 'echo x'
 [ "$(seen self 'echo x')" = 0 ] && ok "the endpoint on this machine never got an agent's command" || no "the endpoint on this machine never got an agent's command" "$(cat "$SOCKD/self.log")"
@@ -473,7 +473,7 @@ check "its own text only in the record"                 '"err": "relay lost cann
 check "and the endpoint is unchecked"                   '"lost": \{"state": "unchecked", "why": "its session reported a failure of its own: the boss must restart it"' cat "$W/state/relays.json"
 check "a success under the id ? is out of step"         '^exit=69 err=relay qok answers out of step' run h1 qok bash 'echo x'
 check "a machine check answered under another id leaves the endpoint unchecked" 'relay pid: unchecked, its answers are out of step' cat "$TOP/gw.log"
-check "and an agent's call to it is refused"            '^exit=2 err=REFUSED: relay pid is not served: its answers are out of step' run h1 pid bash 'echo x'
+check "and an agent's call to it cannot be made: exit 69 (R5)" '^exit=69 err=relay pid cannot be used now: its answers are out of step' run h1 pid bash 'echo x'
 [ "$(seen pid 'echo x')" = 0 ] && ok "and never sent" || no "and never sent"
 check "the id sent is a full uuid4, in hex"             '^\{"id": "[0-9a-f]{32}", "cmd": "bash"' grep -v machine-id "$SOCKD/wid.log"
 stop_gateway
@@ -625,7 +625,7 @@ wait "${P[@]}"
 last=$(cat "$TOP"/{lead,h1,h2}.rc | awk -v t0="$t0" '{ d = $2 - t0; if (d > m) m = d } END { printf "%.1f", m }')
 awk "BEGIN { exit !($last < 7) }" && ok "together: three calls are all answered after one check of 4 s (the last after $last s)" \
   || no "together: three calls are all answered after one check" "the last after $last s"
-check "together: each is refused with the check's reason" '^3$' sh -c "cat '$TOP'/lead.o '$TOP'/h1.o '$TOP'/h2.o | grep -c 'REFUSED: relay slowcheck is not served: the machine check got no machine id back'"
+check "together: each gets the check's reason, exit 69 (R5)" '^3$' sh -c "cat '$TOP'/lead.o '$TOP'/h1.o '$TOP'/h2.o | grep -c 'relay slowcheck cannot be used now: the machine check got no machine id back'"
 check "together: the endpoint got one machine check for the three" '^1$' grep -c machine-id "$SOCKD/slowcheck.log"
 stop_gateway
 
@@ -654,7 +654,7 @@ setcfg relays "{$(ep link)}"; setcfg agent_profiles '{"h1": {"base": "sealed", "
 n0=$(cat "$SOCKD/real.log" 2>/dev/null | wc -l)
 check "link: launch.sh does not serve a socket path that is a link" '^relay link: unchecked, its path is not a socket but a link or another file' sh -c "cd '$W' && python3 harness/gateway.py --relays check"
 start_gateway; wait_for 10 grep -q 'relay link: ' "$TOP/gw.log"
-check "link: an agent's call is refused"                '^exit=2 err=REFUSED: relay link is not served: its path is not a socket but a link' run h1 link bash 'echo x'
+check "link: an agent's call cannot be made: exit 69 (R5)" '^exit=69 err=relay link cannot be used now: its path is not a socket but a link' run h1 link bash 'echo x'
 [ "$(cat "$SOCKD/real.log" 2>/dev/null | wc -l)" = "$n0" ] && ok "link: the endpoint behind the link got nothing, not even a machine check" || no "link: the endpoint behind the link got nothing" "$(cat "$SOCKD/real.log")"
 stop_gateway
 
