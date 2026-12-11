@@ -124,6 +124,9 @@ wait_for 10 grep -q 'relay swap: up' "$TOP/gw.log"
 # 1. stdout, stderr and the remote exit status, as the endpoint's own client prints them
 check "team relay lists the endpoints with what each allows" '^  hpc +login node; paths are relative to the project root +\[read write bash echo\]$' as h1 team relay
 check "and marks the one it will not serve, refused (D1)" '^  self .*\(refused: it lands on this machine' as h1 team relay
+check "and every other that is not up, with its state and reason (DD2)" '^  noid .*\(unchecked: the machine check got no machine id back\)$' as h1 team relay
+check "a down one too (DD2)"                              '^  dead .*\(down: not answering \(no socket at its path\)\)$' as h1 team relay
+refute "and nothing beside one that is up"                '^  hpc .*\((up|down|unchecked|refused):' as h1 team relay
 as h1 team relay hpc bash 'echo hi; echo oops >&2; exit 3' > "$TOP/o" 2> "$TOP/e"; rc=$?
 [ $rc = 3 ] && ok "the remote exit status is the exit status (3)" || no "the remote exit status is the exit status (3)" "$rc"
 [ "$(cat "$TOP/o")" = hi ] && ok "stdout is the remote stdout, alone" || no "stdout is the remote stdout, alone" "$(cat "$TOP/o")"

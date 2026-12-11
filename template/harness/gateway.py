@@ -1414,7 +1414,7 @@ def relay_list():
     w = max(len(n) for n in RELAYS)
     return "relay endpoints you may use:\n" + "".join(
         "  %-*s   %s[%s]%s\n" % (w, n, e["about"] + "   " if e["about"] else "", " ".join(e["ops"]),
-                               "   (refused: %s)" % e["why"] if e["state"] == "refused" else "")
+                               "   (%s: %s)" % (e["state"], e["why"]) if e["state"] != "up" else "")
         for n, e in RELAYS.items())
 
 
