@@ -587,7 +587,9 @@ G=$W/ws/h1/.gw; mkdir -p "$TOP/elsewhere"; printf '{"id": "e1e1", "op": "whoami"
 mv "$G/req" "$G/req.real"; ln -s "$TOP/elsewhere" "$G/req"; sleep 1.5
 [ -e "$TOP/elsewhere/e1e1.json" ] && [ ! -e "$G/resp/e1e1.json" ] && ok "spool: req made a link to another folder: the requests there are not served" \
   || no "spool: req made a link to another folder: the requests there are not served"
+check "spool: the window says once that h1's spool cannot be opened (R7)" '^1$' grep -c 'h1: its spool .gw/req cannot be opened (.*): its requests are not served' "$TOP/gw.log"
 rm "$G/req"; mv "$G/req.real" "$G/req"
+wait_for 5 grep -q 'h1: its spool .gw/req is open again' "$TOP/gw.log" && ok "spool: and once that it is open again (R7)" || no "spool: and once that it is open again (R7)"
 ln -s "$TOP/elsewhere/e1e1.json" "$G/req/e1e2.json"; wait_for 10 test -e "$G/resp/e1e2.json"
 check "spool: a request that is a link is refused, not read" '"code": 2, "out": "ERROR: bad request: not a plain file"' cat "$G/resp/e1e2.json"
 mkfifo "$G/req/f1f1.json"; wait_for 10 test -e "$G/resp/f1f1.json"

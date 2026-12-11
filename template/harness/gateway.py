@@ -1730,6 +1730,7 @@ def rid_of(v):
 
 def serve(agent):
     stuck = set()        # request names that cannot be removed: answered once, then skipped
+    spool_ok = True      # whether .gw/req could be opened on the last pass: the window says when that changes
 
     def spool(name):
         """The agent's .gw/<name> folder as an fd, each step opened without following a link: the
@@ -1772,8 +1773,14 @@ def serve(agent):
         try:
             rd = spool("req")       # the folder itself, not a link put in its place
             names = sorted(n for n in os.listdir(rd) if n.endswith(".json"))
-        except OSError:
-            pass
+            if not spool_ok:
+                print("%s %s: its spool .gw/req is open again" % (time.strftime("%H:%M:%S"), agent), flush=True)
+            spool_ok = True
+        except OSError as e:
+            if spool_ok:
+                print("%s %s: its spool .gw/req cannot be opened (%s): its requests are not served"
+                      % (time.strftime("%H:%M:%S"), agent, e), flush=True)
+            spool_ok = False
         for n in names:
             if n in stuck:
                 continue
