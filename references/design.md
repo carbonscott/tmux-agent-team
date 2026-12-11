@@ -64,7 +64,8 @@ work directory, where the agents' sandbox and the merge job's sandbox can both r
 | Board permissions, statement time limit, atomic claims, one transaction per request | Enforced by the gateway (tested) |
 | Every request answered | A request file the gateway cannot serve (over 1 MiB, or over an endpoint's `max_transfer_mib` for a relay request; not JSON; a link) is answered with an error and logged, never dropped (tested with stubs). The one exception is an agent that replaces its own spool folder (`.gw`, `.gw/req` or `.gw/resp`) with a link: it gets no answers, and its client gives up after its wait. |
 | The gateway's reads and writes in an agent's spool | Enforced by the gateway: it reads each request file and writes each answer through the spool's own folders, opened without following links. A request file that is a link is refused, an answer file planted as a link is replaced by a plain file and what it pointed at is left alone, and an answer that cannot be written inside the spool is not written (the gateway window says `answer not written`). When an agent's request folder cannot be opened, the window says so once (`its spool .gw/req cannot be opened (...): its requests are not served`) and again when it opens (`is open again`). This holds for every request, not only relay ones; found in the relay's review (tested with stubs). |
-| Git on an agent's repository | Enforced by the gateway: as the owner it never runs git on an agent's workspace. The git commands that read a workspace for `team push`, `team mr` and `team precheck` (and `selftest.sh`'s checks of its workspace) run in the checks' sandbox: no network, the system's folders read-only, the workspace alone at `/work`, no global or system git configuration. The fetch from the workspace reads only its own `.git` folder and checks every object it receives before keeping it. So a command named by the repository's own configuration, attributes or hooks runs walled, if at all, and the repository cannot make the gateway read another folder. It rests on bubblewrap, as the checks do. Not relay code: found in the relay's re-review, fixed on this branch (tested with stubs, one planted setting per kind). `harness/test_gateway.sh` still runs git as the owner in the first helper's workspace, so it is for a fresh setup, before any agent session has worked there. |
+| Git on an agent's repository | Enforced by the gateway: as the owner it never runs git on an agent's workspace. The git commands that read a workspace for `team push`, `team mr` and `team precheck` (and `selftest.sh`'s checks of its workspace) run in the checks' sandbox: no network, the system's folders read-only, the workspace alone at `/work` and read-only there, no global or system git configuration and none of the gateway's environment. The fetch from the workspace reads only its own `.git` folder and checks every object it receives before keeping it. So a command named by the repository's own configuration, attributes or hooks runs walled, if at all, can change nothing in the workspace (not `.claude`, not `.git/config`), and the repository cannot make the gateway read another folder. What such a command prints can still come back in that agent's own push or precheck answer. `selftest.sh` no longer cleans a workspace it finds dirty; it asks the boss to remove it and run `./setup.sh` again. It rests on bubblewrap, as the checks do. Not relay code: found in the relay's re-review, fixed on this branch (tested with stubs, one planted setting per kind). `harness/test_gateway.sh` still runs git as the owner in the first helper's workspace, so it is for a fresh setup, before `selftest.sh` or any agent session has worked there. |
+| Claude Code's own git commands in a workspace | An open question this branch does not answer. Claude Code's sandbox lets an agent create new files in its repository's `.git` folder, and whether the git commands Claude Code itself runs at a session's start would honour a configuration redirected from there has not been tested. If they would, that is a matter for the sandbox, which the gateway cannot close; the gateway's own git is walled either way. An owner who wants the question closed can deny that path in the sandbox settings or in the monitor's rules; this branch changes neither. |
 | Only checked work reaches `main`; frozen paths; no direct pushes | Enforced by the merge job (tested) |
 | `main` is closed once the run is complete | Enforced by the gateway: after `state/DONE`, `team mr` and `team precheck` are refused, also for a request that was waiting for the merge lock when the run completed; `status`, `sql`, `msg` and `push` (to the agent's own branch) still answer. Chosen after the live proof run, where a merge was accepted three minutes after completion: a late merge could only land if every statement still passed, but it would move `main` under the boss's `verify.py` and hand-back. Tested with stubs. |
 | A statement's own check (`task.checks`) | Enforced by the merge job and `verify.py` exactly like `task.check`; shown only by stub-based tests |
@@ -275,11 +276,15 @@ The gateway makes six checks, in this order:
    runs wait for that one check (20 s at most) and take its result, so a call waits for one check
    at most. Then the door again; then connect to the socket that check saw and no other, send one
    line and read one line back, all within the call's time plus 15 s, reading no more than
-   `max_transfer_mib`. A request or an answer over 1 MiB is handled one at a time across all
-   agents; another large request waits for it up to 60 s, then is answered `busy` (exit 75). The
-   client waits the call's time plus 60 s (20 s for another call's check, 20 s for its own, the
-   call's time plus 15 s, 5 s to write the answer), 60 s more for a request over 1 MiB; at the
-   largest `timeout_s`, 540, that is 600 s, Claude Code's longest Bash call.
+   `max_transfer_mib`. A request or an answer over 1 MiB is read and parsed one at a time across
+   all agents, which takes seconds; the gateway lets go before the machine check and the call, so a
+   slow large call holds up no one, and small requests never wait. The client waits the call's time
+   plus 60 s, large messages included: 20 s in all for the call's turn (for the endpoint while
+   another call's check holds it, and for other agents' large messages being parsed), 20 s for a
+   check of its own, the call's time plus 15 s, 5 s to write the answer; at the largest
+   `timeout_s`, 540, that is 600 s, Claude Code's longest Bash call. A call whose turn does not come
+   in those 20 s is answered `busy` (exit 75), and a large answer that cannot be parsed in time is
+   dropped with exit 75, saying that the call ran there; both practically never happen.
 6. **Log and answer.** One line in `records/gateway.jsonl` under the true sender, with the
    endpoint and the command, and `"refused": true` when the gateway itself refused the call; the
    answer file carries stdout (`out`), stderr (`err`) and the exit status (`code`).
@@ -361,9 +366,10 @@ to the same limit. Even so, a message can take about 11 times its size in the ga
 while it is handled: measured with the stub endpoint, a 30 MiB answer holding one character
 outside the Basic Multilingual Plane peaked at 325 MiB, a 30 MiB write with one at 235 MiB, and
 30 MiB of plain text at 115 MiB either way, the memory given back after each. Messages over 1 MiB
-are handled one at a time across all agents, so the worst case is one message, not one per agent:
-at the cap's top, 256 MiB, nearly 3 GB. Choose `max_transfer_mib` with this machine's memory in
-mind. Content travels inside
+are parsed one at a time across all agents, and the parse is where most of that memory goes, so
+the worst case is one parse, nearly 3 GB at the cap's top (256 MiB), plus each agent's large
+message in flight, held at about its size. A request over 1 MiB that is refused anyway is refused
+at once, before any of this. Choose `max_transfer_mib` with this machine's memory in mind. Content travels inside
 JSON, whole, at three hops (the request file, one line through the endpoint, the agent's
 terminal), so the relay carries text only and no file larger than the limit.
 
