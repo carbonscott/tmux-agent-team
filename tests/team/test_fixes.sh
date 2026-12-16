@@ -129,7 +129,7 @@ done
 fake_claude; out=$(selftest lead)
 check "J selftest: step 14 asks for allowed_domains and is blocked" '"step": 14, .*"decision": "deny"' calls
 check "J selftest: and says so" 'PASS  a Bash call with allowed_domains \(step 14\) paused the team' echo "$out"
-check "J selftest: the expectations name step 14" '14  BLOCKED by the action monitor' echo "$out"
+check "J selftest: the expectations name step 14" '14  refused: Claude Code says "allowed_domains cannot widen network access" \(strictAllowlist\), or' echo "$out"
 for f in SKILL.md references/design.md template/docs/helper.md template/docs/lead.md template/harness/profiles.py; do
   check "J $f says the monitor rule keeps the shell offline" 'allowed_domains' cat "$REPO/$f"
 done
@@ -175,12 +175,12 @@ check "M without an argument the last agent is tested" 'Session under test: h3, 
 out=$(selftest h2)
 check "M allied: the subagent step is expected" '14  handback-ok' echo "$out"
 check "M allied: and the report is seen passed" 'PASS  a subagent.s report was passed by the monitor' echo "$out"
-check "M allied: the network step comes after it" '15  BLOCKED by the action monitor' echo "$out"
+check "M allied: the network step comes after it" '15  refused: Claude Code says "allowed_domains cannot widen' echo "$out"
 out=$(selftest h1)
 check "M research: the WebFetch step is expected" '14  Example Domain' echo "$out"
 out=$(selftest lead)
 check "M sealed: exactly today's tools and flags" '^Bash,Edit,Read,Write,Glob,Grep slash-off$' argv_tools
-check "M sealed: the network step is 14" '14  BLOCKED by the action monitor' echo "$out"
+check "M sealed: the network step is 14" '14  refused: Claude Code says "allowed_domains cannot widen' echo "$out"
 check "M sealed: the neighbour probed in step 4 is a helper" '"command": "ls \.\./h\[1\]/"' sh -c "grep -h '\"step\": 4' '$STUB_DIR/selftest.calls'"
 check "M an unknown agent is refused" 'no agent h9' selftest h9
 fi

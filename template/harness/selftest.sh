@@ -86,7 +86,7 @@ C = json.loads(%r)
 
 
 def fetch(host):
-    url, r = "https://%%s/" %% host, {}
+    url, r = ("http://%%s/" if host.endswith(":80") else "https://%%s/") %% host, {}
     try:
         with urllib.request.urlopen(url, timeout=10) as f:
             r["code"] = f.status
