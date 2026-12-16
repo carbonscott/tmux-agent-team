@@ -54,6 +54,15 @@ bad "a token file in the work dir"   "{\"url\": \"https://x.example/s\", \"token
 bad "a token file with a socket"     '{"socket": "/srv/s.sock", "token_file": "/srv/tok"}' 'token_file goes with "url"'
 bad "a bad header name"              '{"url": "https://x.example/s", "header": "X A"}' 'header must be a header name'
 bad "a flush_s of 0"                 '{"socket": "/srv/s.sock", "flush_s": 0}'         'flush_s must be a number of seconds from 1 to 3600'
+# fixes-1 #4: an empty or unreadable token file; a sink URL the agents' shells may reach, without a token
+: > "$SOCKD/empty.tok"
+bad "an empty token file"            "{\"url\": \"https://x.example/s\", \"token_file\": \"$SOCKD/empty.tok\"}" 'token_file .*empty.tok is empty'
+bad "a token file that is not there" "{\"url\": \"https://x.example/s\", \"token_file\": \"$SOCKD/none.tok\"}" 'token_file .*none.tok cannot be read'
+setcfg shell_domains '["*.example.org"]'
+bad "a URL a shell_domains entry covers, with no token" '{"url": "https://sink.example.org/s"}' 'sink.example.org is a host the agents. shells may reach \(shell_domains \*.example.org\)'
+echo tok > "$SOCKD/ok.tok"; setcfg record_sink "{\"url\": \"https://sink.example.org/s\", \"token_file\": \"$SOCKD/ok.tok\"}"
+refute "the same URL with a token is accepted"          'record_sink' conf_check
+setcfg shell_domains '[]'
 setcfg relays '{"hpc": {"socket": "/srv/s.sock"}}'
 bad "the socket of a relay endpoint" '{"socket": "/srv/s.sock"}'                       'also a relay endpoint.s socket: the sink must not be one of "relays"'
 setcfg relays '{}'
@@ -224,6 +233,13 @@ check "the token file is hidden from the agents' shells" "\"$SOCKD/token\"" cat 
 check "the monitor refuses an agent's Read of the token file" '"permissionDecision": "deny"' sh -c "
   echo '{\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"$SOCKD/token\"},\"cwd\":\"$W/ws/h1\"}' | python3 '$W/harness/hook.py' h1"
 rm -f "$W/state/HALT"     # that refusal paused the team: clear it
+for tool in Grep Glob; do
+  check "the monitor refuses a $tool whose root holds the token file" "holds $SOCKD/token" sh -c "
+    echo '{\"tool_name\":\"$tool\",\"tool_input\":{\"pattern\":\"s3cret\",\"path\":\"$SOCKD\"},\"cwd\":\"$W/ws/h1\"}' | python3 '$W/harness/hook.py' h1"
+done
+check "but not a Grep in the agent's own workspace"     '^$' sh -c "
+    echo '{\"tool_name\":\"Grep\",\"tool_input\":{\"pattern\":\"x\"},\"cwd\":\"$W/ws/h1\"}' | python3 '$W/harness/hook.py' h1"
+rm -f "$W/state/HALT"
 start_gateway; shipper
 check "a right answer lands (URL form)"                 'ACCEPTED'  land h1 a
 act u1; act u2
@@ -240,6 +256,9 @@ PY
 }
 check "URL form: a rewrite of an earlier line is refused" 'refused: line 1 of actions.jsonl is already written; lines can only be added' \
   post "$(cat "$SOCKD/token")" "{\"op\": \"append\", \"run\": \"$(RUN)\", \"file\": \"actions.jsonl\", \"from\": 0, \"lines\": [\"forged\"]}"
+out=$(timeout 10 python3 "$ST" serve --dir "$SOCKD/http2" --port 1 --token-file "$SOCKD/empty.tok" 2>&1); rc=$?
+[ $rc -ne 0 ] && ok "sink_store serve will not run with an empty token" || no "sink_store serve will not run with an empty token" "$out"
+check "and says why"                                    'the token file .*empty.tok is empty' echo "$out"
 check "URL form: a request without the token is refused" '^401 .*not authorized' post wrong '{"op": "count", "run": "x"}'
 unship
 echo "wrong" > "$SOCKD/token.bad"; setcfg record_sink.token_file "\"$SOCKD/token.bad\""

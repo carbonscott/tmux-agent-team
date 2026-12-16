@@ -172,6 +172,10 @@ def deny(d, reason, hard):
 
 def check_read(d, path, search):
     p = os.path.realpath(path)
+    if search:      # a Grep or Glob whose root holds a private path (the sink's token file's folder, say) would read it
+        held = [x for x in SENSITIVE if inside(os.path.realpath(x), p) or inside(x, p)]
+        if held:
+            deny(d, "searching %s, which holds %s (outside your sandbox)" % (path, held[0]), False)
     if any(inside(p, r) for r in READ_OK):
         return
     if any(inside(p, s) for s in SENSITIVE):

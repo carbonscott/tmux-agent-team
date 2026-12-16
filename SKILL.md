@@ -542,7 +542,9 @@ what it guarantees and what it does not.
    | `flush_s` | `60` | Seconds `teardown.sh` gives the shipper to send what is left |
 
    `setup.sh` refuses both forms at once, neither, a relative socket, one inside the work
-   directory or the workspaces or used by a relay, and a `token_file` inside the work directory.
+   directory or the workspaces or used by a relay, a `token_file` inside the work directory, empty
+   or unreadable, and a `url` whose host a `shell_domains` entry covers when no `token_file` is set
+   (the agents' shells could reach it).
    It makes the run's id, `<session>-<YYYYmmdd-HHMMSS>`, and prints `record sink: run <id>, ...`.
 3. **`./launch.sh`** (also `--resume` and `--relaunch`) prints `record sink: up (...), on another
    machine; run <id>, it holds <n> lines of it` or `record sink: down (...)`, and starts the
