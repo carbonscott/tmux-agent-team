@@ -58,6 +58,21 @@ else:
     check = "`%s`" % task["check"].replace("{name}", "<name>")
     tail = ""
 
+# The journey: the goal, the plan, the work list and what has landed are on the board for every agent
+# to read (gateway.py journey_refresh). Said in every brief, the rejoin and takeover ones too. Not said
+# when config.json "journey" is false: there is no such table then.
+if conf.journey_on():
+    tail += ("\n## The journey\n\n"
+             "The whole run is on the board for you to read, in the table `journey`: its `goal`, the boss's "
+             "`plan`, the `worklist` (every statement and its check) and what has `landed` on `main`:\n\n"
+             "    team sql \"SELECT item, body FROM journey\"\n\n"
+             "Everyone can read it and nobody can change it; the gateway keeps it up to date. Read it when you "
+             "start and again from time to time. The goal as a whole is everyone's concern, not only your own "
+             "statements. If you see a gap or a doubt about the whole (a statement that will not get the team to "
+             "the goal, a part of the plan that does not hold, work that goes the wrong way), say so on the board: "
+             "a row in `" + conf.tables()["notes"] + "`, or `team msg lead \"...\"`. Do not keep it to yourself.\n")
+
+
 def mins(s):
     """A number of seconds in words: whole minutes where it is one, else seconds."""
     return "%d minute%s" % (s // 60, "" if s == 60 else "s") if s % 60 == 0 else "%g seconds" % s

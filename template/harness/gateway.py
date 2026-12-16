@@ -11,6 +11,8 @@ Relays:  sql    -> the shared SQLite board; me() returns the caller's identity
          precheck -> the merge job's verdict on the caller's HEAD, without landing it
          msg    -> a message to one agent or to all, stored in the board's `messages` table
          inbox  -> the caller's messages; unread ones are marked read
+         (journey: the board's table `journey`, the goal, the boss's plan, the work list and what has landed,
+          kept by the gateway for every agent to read; see journey_refresh)
          relay  -> one JSON line to an endpoint of config.json "relays" (a process listening on a Unix
                    socket that takes one JSON line and returns one) and one line back, for an agent
                    whose profile has the relay knob
@@ -324,7 +326,8 @@ NOBODY = {A.SQLITE_ATTACH, A.SQLITE_DETACH, A.SQLITE_TRANSACTION, A.SQLITE_SAVEP
 READ_PRAGMAS = {"table_info", "table_xinfo", "table_list", "index_list", "index_info", "foreign_key_list"}
 # Tables only the gateway writes. Everyone may read them; nobody, the lead included, may write,
 # alter, drop, index or put a trigger on them through `team sql`.
-GATEWAY_TABLES = {"messages", "message_reads"}
+JOURNEY = conf.journey_on()      # config.json "journey" (default on), read when the gateway starts
+GATEWAY_TABLES = {"messages", "message_reads"} | ({conf.JOURNEY_TABLE} if JOURNEY else set())
 GATEWAY_WRITES = {A.SQLITE_INSERT: 0, A.SQLITE_UPDATE: 0, A.SQLITE_DELETE: 0, A.SQLITE_DROP_TABLE: 0,
                   A.SQLITE_ALTER_TABLE: 1, A.SQLITE_CREATE_TRIGGER: 1, A.SQLITE_CREATE_TEMP_TRIGGER: 1,
                   A.SQLITE_DROP_TRIGGER: 1, A.SQLITE_DROP_TEMP_TRIGGER: 1, A.SQLITE_CREATE_INDEX: 1,
@@ -342,6 +345,14 @@ CREATE TABLE IF NOT EXISTS message_reads (
   last_id INTEGER NOT NULL DEFAULT 0  -- the agent has read every message to it up to this id
 );
 """
+JOURNEY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS journey (
+  item TEXT PRIMARY KEY,            -- goal, plan, worklist or landed
+  body TEXT NOT NULL,
+  ts REAL NOT NULL                  -- when the item last changed (Unix time)
+);
+"""
+JOURNEY_COLS = ["item", "body", "ts"]
 MSG_MAX = 4000
 
 
@@ -483,7 +494,11 @@ class Board:
                 msg = ("not allowed. Helpers may SELECT, INSERT and UPDATE; only the lead may create, alter, drop "
                        "or delete. Nobody may ATTACH, use PRAGMA to change settings, or write BEGIN/COMMIT: each "
                        "request already runs as one transaction. The messages and message_reads tables are "
-                       "read-only for everyone: send with `team msg`, read with `team inbox`.")
+                       "read-only for everyone: send with `team msg`, read with `team inbox`." +
+                       (" The journey table (the run's goal, the boss's plan, the work list and what has "
+                        "landed) is read-only for everyone too: only the gateway writes it. To raise a gap "
+                        "or a doubt about the whole, post it in the lead's notes table or `team msg lead`."
+                        if JOURNEY else ""))
             elif "full" in msg:
                 msg = "the board is at its size limit; writes are refused"
             out = ["ERROR: " + msg]
@@ -567,6 +582,112 @@ def checks_text():
     return "\n".join("%s  %-16s %s" % ("done" if s in got else "open", s, check_command(s)) for s in STATEMENTS)
 
 
+# ------------------------------------------------------------------ journey
+# With config.json "journey" on (the default) the board holds a gateway-owned table `journey`: the
+# run's goal, the boss's plan, the work list and what has landed. Every agent reads it with
+# `team sql`; no agent writes it (GATEWAY_TABLES). The gateway writes it through a gateway-owned
+# transaction, as it writes `messages`, at start, after every accepted merge and every extend, and
+# when config.json or BOSS.md change (watch).
+PLAN_MAX = 256 << 10
+_journey_seen = {}
+
+
+def journey_setup():
+    """At start: make the table (journey on), or take it away again (journey off, and the table is the
+    gateway's: a board that outlives its run may hold one from a run that had it on)."""
+    c = sqlite3.connect(DBFILE, timeout=10)
+    try:
+        cols = [r[1] for r in c.execute("PRAGMA table_info(journey)")]
+        if JOURNEY:
+            if cols and cols != JOURNEY_COLS:
+                sys.exit("the board already has a table `journey` that is not the gateway's (columns %s). Rename it, "
+                         "or set \"journey\": false in config.json." % ", ".join(cols))
+            c.executescript(JOURNEY_SCHEMA)
+        elif cols == JOURNEY_COLS:
+            c.execute("DROP TABLE journey")
+            c.commit()
+    finally:
+        c.close()
+
+
+def journey_goal():
+    try:
+        g = json.load(open(R + "/config.json")).get("goal", "")
+    except (OSError, ValueError, AttributeError):
+        g = CFG.get("goal", "")
+    return g if isinstance(g, str) else ""
+
+
+def journey_plan():
+    """The boss's plan: BOSS.md of the work directory, whole (up to PLAN_MAX bytes); empty when absent."""
+    try:
+        with open(R + "/BOSS.md", "rb") as f:
+            raw = f.read(PLAN_MAX + 1)
+    except OSError:
+        return ""
+    text = raw[:PLAN_MAX].decode("utf-8", "replace").replace("\0", "")
+    return text + ("\n[BOSS.md goes on; the board holds only its first %d KiB]\n" % (PLAN_MAX >> 10)
+                   if len(raw) > PLAN_MAX else "")
+
+
+def journey_landed():
+    got = landed()
+    lines = ["done on main (%d/%d): %s" % (len(got), len(STATEMENTS), " ".join(got) or "-"),
+             "still open: %s" % (" ".join(s for s in STATEMENTS if s not in got) or "-"),
+             "main: %s" % git("rev-parse", "--short", "refs/heads/main", cwd=CENTRAL)[1],
+             "what landed, newest first:"]
+    rc, log = git("log", "--first-parent", "-n", "30", "--format=%h %s", "refs/heads/main", cwd=CENTRAL)
+    if not rc:
+        lines += ["  " + re.sub(r"[^\x20-\x7e]", " ", l)[:160] for l in log.splitlines()]
+    return "\n".join(lines)
+
+
+JOURNEY_ITEMS = {"goal": journey_goal, "plan": journey_plan, "worklist": checks_text, "landed": journey_landed}
+
+
+def journey_refresh(*items):
+    """Write these items of the journey (all of them when none is named), each only if it changed.
+    Never raises: the journey must not stop a merge or the watch loop."""
+    if not JOURNEY:
+        return
+    b = None
+    try:
+        rows = {k: JOURNEY_ITEMS[k]() for k in (items or JOURNEY_ITEMS)}
+        b = Board("gateway")
+
+        def put():
+            for k, body in rows.items():
+                b.conn.execute("INSERT INTO main.journey(item, body, ts) VALUES (?, ?, ?) ON CONFLICT(item) DO UPDATE "
+                               "SET body = excluded.body, ts = excluded.ts WHERE body != excluded.body",
+                               (k, body, round(time.time(), 3)))
+        b.own_tx(put)
+    except Exception as e:
+        print("journey not refreshed: %r" % (e,), flush=True)
+    finally:
+        if b is not None:
+            b.conn.close()
+
+
+def journey_watch():
+    """Cheap, every round of watch(): two stat calls. The goal (config.json) and the plan (BOSS.md)
+    are written again only when their file changed."""
+    if not JOURNEY:
+        return
+    changed = []
+    for item, path in (("goal", R + "/config.json"), ("plan", R + "/BOSS.md")):
+        try:
+            st = os.stat(path)
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            sig = None
+        if _journey_seen.get(item, False) != sig:
+            if item in _journey_seen:
+                changed.append(item)
+            _journey_seen[item] = sig
+    if changed:
+        journey_refresh(*changed)
+
+
 def verify(tree):
     """With task.attempted_if, a statement that has been attempted must pass its check. Without it,
     every statement is checked and one that fails is simply not done. Returns (ok, report, passing)."""
@@ -634,6 +755,7 @@ def do_mr(agent, title):
                 with open(RECDIR + "/merges.jsonl", "a") as f:
                     f.write(json.dumps(dict(ts=round(time.time(), 3), agent=agent, title=safe_title, head=head,
                                             main=new, files=changed.splitlines(), landed=passing)) + "\n")
+            journey_refresh("worklist", "landed")
             done = all(s in passing for s in STATEMENTS)
             if done and not os.path.exists(STATE + "/DONE"):
                 with open(STATE + "/DONE", "w") as f:
@@ -800,6 +922,7 @@ def watch():
             check_extend()
         except Exception as e:      # a bad request must not stop the heartbeat
             print("extend failed: %r" % (e,), flush=True)
+        journey_watch()
         time.sleep(conf.timing("watch_s"))
 
 
@@ -967,6 +1090,8 @@ def _extend_locked(old, overlay, note, live):
         write_state("seed_sha", new + "\n")     # what is frozen is now measured from here (verify.py)
         write_state("task.sha", task_hash() + "\n")
         write_state("statements.json", json.dumps(STATEMENTS))
+        if live:        # no gateway serves otherwise; the next one writes the journey when it starts
+            journey_refresh()
         now, idle, span = time.time(), 0.0, None
         done = all(s in passing for s in STATEMENTS)
         started = os.path.exists(STATE + "/started")
@@ -1953,11 +2078,14 @@ if __name__ == "__main__":
     _init.execute("PRAGMA journal_mode = WAL")
     _init.executescript(MESSAGES_SCHEMA)      # the gateway's own tables; kept across restarts
     _init.close()
+    journey_setup()
     if not os.path.exists(STATE + "/task.sha") or not os.path.exists(STATE + "/started"):
         write_state("task.sha", task_hash() + "\n")
         write_state("statements.json", json.dumps(STATEMENTS))
     elif pending_extend():
         sys.exit("config.json's task changed since this run last applied it: run harness/boss.sh extend first")
+    journey_refresh()
+    journey_watch()     # takes the first look at config.json and BOSS.md
     print("gateway up for agents:", " ".join(AGENTS), flush=True)
     for a in AGENTS:
         threading.Thread(target=serve, args=(a,), daemon=True).start()

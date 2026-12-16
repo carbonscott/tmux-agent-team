@@ -86,6 +86,9 @@ RUN = {   # the top-level keys of config.json: name -> (default, what it is)
     "effort": ("medium", "the reasoning effort of every agent"),
     **profiles.SETTINGS,   # profile, agent_profiles, profiles: profiles.py owns them
     "sandbox": (True, "run every agent's shell in Claude Code's sandbox; false turns it off for the run"),
+    "goal": ("", "the run's goal in a few sentences: it is on the board for every agent to read (see journey)"),
+    "journey": (True, "keep the goal, the boss's plan (BOSS.md), the work list and what has landed on the board, "
+                      "readable by every agent and writable by none; false hides BOSS.md from the agents instead"),
     "relays": ({}, "the endpoints of `team relay`, for agents whose profile has the relay knob: {name: endpoint}"),
     "sql_timeout_s": (5, "seconds one board query may run"),
     "db_cap_bytes": (268435456, "the largest the board file may grow, in bytes"),
@@ -119,6 +122,8 @@ SOCKET_MAX = 107    # bytes in a Unix socket's path (sun_path holds 108, with th
 GROUPS = ("paths", "timing", "board", "briefs", "task")   # top-level objects, each listed below
 TABLES = ("announce", "assign", "notes", "subtasks", "landed")     # the lead's five tables
 GATEWAY_TABLES = ("messages", "message_reads")                     # the gateway's own; not configurable
+JOURNEY_TABLE = "journey"       # the gateway's own too, but only while config.json "journey" is on
+GOAL_MAX = 4000
 BRIEFS = {"lead": "docs/lead.md", "helper": "docs/helper.md",
           "lead_rejoin": "docs/lead-rejoin.md", "helper_rejoin": "docs/helper-rejoin.md",
           "lead_takeover": "docs/lead-takeover.md", "helper_takeover": "docs/helper-takeover.md"}
@@ -222,9 +227,19 @@ def setting(name):
     return RUN[name][0] if v is None else v
 
 
+def journey_on(c=None):
+    """The journey is kept unless config.json says exactly false (problems() refuses anything else)."""
+    return (cfg() if c is None else c).get("journey", True) is not False
+
+
 def problems():
     """What is wrong with the settings in config.json: one line each."""
     c, bad = cfg(), []
+    if not isinstance(c.get("journey", True), bool):
+        bad.append('"journey" must be true or false')
+    g = c.get("goal", "")
+    if not isinstance(g, str) or len(g) > GOAL_MAX:
+        bad.append('"goal" must be text of at most %d characters: the run\'s goal in a few sentences' % GOAL_MAX)
     known = list(RUN) + list(GROUPS)
     for k in c:
         if k not in known:
@@ -288,6 +303,8 @@ def problems():
                        'with a letter' % k)
         elif v in GATEWAY_TABLES:
             bad.append('"board".tables.%s may not be %s: that table is the gateway\'s own' % (k, v))
+        elif v == JOURNEY_TABLE and journey_on(c):
+            bad.append('"board".tables.%s may not be %s: that table is the gateway\'s own while "journey" is on' % (k, v))
     names = list(tables().values())
     if len(set(names)) != len(names):
         bad.append('"board".tables gives two tables the same name')
