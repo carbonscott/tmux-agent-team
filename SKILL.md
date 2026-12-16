@@ -41,6 +41,8 @@ Everything below happens in the work directory. The template ships with a small 
 
 ### 2. Plan the run
 
+Ask first: pages, or the conversation? Then plan in rounds, and write nothing before the user approves.
+
 Plan with the user before you set anything up. `references/pages.md` has the cards, the page conventions, the answer protocol and the serving steps; read it before the first page. The steps:
 
 1. **Ask first:** pages, or right here in the conversation? One line, in the conversation. Either is fine, and the answer holds for the draft and the approval too.
