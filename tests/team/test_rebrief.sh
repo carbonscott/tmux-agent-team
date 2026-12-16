@@ -52,8 +52,28 @@ python3 -c "open('$W/docs/helper.md','a').write('\n## Padding\n\n' + 'word ' * 4
 start_gateway
 out=$(fire h1 sess-5); n=$(wc -c <<<"$out")
 [ "$n" -le 9001 ] && ok "a long brief is cut to fit ($n characters)" || no "a long brief is cut to fit" "$n"
-check "the cut is marked" 'the brief is cut here' echo "$out"
+check "the cut is marked, naming the section cut" 'Cut here to fit .*the section "Padding" of your brief' echo "$out"
+check "the marker says which board table holds the orders" 'team sql "SELECT \* FROM announce"' echo "$out"
+refute "and points at nothing an agent cannot read" 'harness/|render\.py' echo "$out"
+check "the opening paragraph is kept" '^You are `h1`, a helper' sed -n 3p <<<"$out"
+check "the Limits section is kept (fixes-1 #6)" '^## Limits$' echo "$out"
+check "and Why you are rejoining" '^## Why you are rejoining$' echo "$out"
+check "and the journey, which fits" '^## The journey$' echo "$out"
 check "and the digest is kept whole" 'done on main \(0/3\)' echo "$out"
+check "the digest comes last" '^ok$' python3 -c "import sys; t = sys.stdin.read(); print('ok' if t.index('## Limits') < t.index('## Why you are rejoining') < t.index('## The run now') else 'no')" <<<"$out"
+stop_gateway
+
+# a long brief and a long status (fixes-1 #6): many statements make `team status` long
+mk_workdir lead h1; setcfg task.statements "$(python3 -c "import json; print(json.dumps(['statement_with_a_rather_long_name_%03d' % i for i in range(300)]))")"
+setup_wd >/dev/null; launch >/dev/null 2>&1
+python3 -c "open('$W/docs/helper.md','a').write('\n## Padding\n\n' + 'word ' * 3000 + '\n\n## More padding\n\n' + 'more ' * 50 + '\n')"
+start_gateway
+out=$(fire h1 sess-6); n=$(wc -c <<<"$out")
+[ "$n" -le 9001 ] && ok "a long brief and a long status fit together ($n characters)" || no "a long brief and a long status fit together" "$n"
+check "the long status is cut, and says so" 'cut: run `team status` for the rest' echo "$out"
+check "Limits, Why and the digest are all there" '^3$' grep -cE '^## (Limits|Why you are rejoining|The run now)' <<<"$out"
+check "the long middle section is the one cut" 'the section "Padding" of your brief' echo "$out"
+check "a short one after it is kept" '^## More padding$' echo "$out"
 stop_gateway
 
 # the other two reasons for a rejoining brief

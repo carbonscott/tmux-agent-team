@@ -205,7 +205,9 @@ keep the team and the boss oriented:
   brief (its last section says the context was compacted) and the answer of a real `team status`,
   run in the agent's workspace through the gateway as that agent, so it is the gateway's own view
   and not a copy. The whole stays under 9,000 characters, below Claude Code's 10,000 for one hook;
-  a brief too long is cut and says so. Each time it runs it appends `{ts, agent, source, session}`
+  the opening paragraph, "Why you are rejoining", Limits and the digest (2,000 characters at most)
+  are always kept whole, and a brief too long loses whole middle sections instead, with a marker
+  that names them and says which board table holds the lead's orders. Each time it runs it appends `{ts, agent, source, session}`
   to `records/rebrief.jsonl`, a record the agent cannot write. Hooks run outside the sandbox, as the
   owner. Tested with stubs; the hook mechanism itself was seen live in one plain session (see
   `claude-code.md`), not yet in a team. An agent without the `skills` knob cannot be compacted
