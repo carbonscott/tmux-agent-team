@@ -119,7 +119,12 @@ Check flags and settings against your own version.
   the folder-trust one. `run-agent.sh` and `selftest.sh` pass it. The user `CLAUDE.md` is not a
   settings source (see above): `claudeMdExcludes` keeps it out, and `<config dir>/rules/**` with it,
   where Claude Code's documentation says user-level rules are loaded from (not live-tested: no
-  rules folder on this machine).
+  rules folder on this machine). The flag also drops what the user settings carry for reaching the model:
+  `model`, `modelSettings`, `apiKeyHelper` and the like, and `env` such as `ANTHROPIC_BASE_URL`;
+  `mk_settings.py` copies those (and only those) into each agent's settings. And it drops the user's
+  skills: a `claude -p --tools Skill` session asked to list its skills named about 40 (the
+  `~/.claude/skills` ones and plugin skills among them) without the flag, and only the 16 built-in
+  ones with it (2.1.348).
 - **`autoAllowBashIfSandboxed` is false**, so that sandboxed commands are not approved
   automatically and the agents' commands go through auto mode.
 - **Stop hooks have a cap** on consecutive blocks, according to the documentation. The

@@ -197,7 +197,7 @@ A profile is a set of five knobs, each on or off:
 |---|---|---|
 | `web` | `WebSearch`, `WebFetch` | The team is no longer offline. A page can carry instructions to the agent, and what the agent puts in a search or URL leaves the machine. |
 | `subagents` | `Agent` (subagents), and `SubagentHandback` from inside a subagent | A subagent works out of the agent's sight. Its tool calls pass the monitor and the sandbox like the agent's own, and get only the agent's own knobs. |
-| `skills` | `Skill`, and slash commands (no `--disable-slash-commands`) | The agent sees your installed skills, and `/loop` and `/goal` add a second control loop beside the harness's own. `boss.sh slash` works only where this is on. |
+| `skills` | `Skill`, and slash commands (no `--disable-slash-commands`) | The agent sees Claude Code's built-in skills and any in its workspace's repository (not your `~/.claude/skills` or plugins: agents start with `--setting-sources project,local`), and `/loop` and `/goal` add a second control loop beside the harness's own. `boss.sh slash` works only where this is on. |
 | `shell_net` | A shell that may run `ssh`, `scp`, `sftp`, `rsync`, `curl`, `wget` (`profiles.NET_CMDS`) | Only with `"sandbox": false`; `setup.sh` refuses it otherwise. Everything an unwalled run gives up, plus: the agent acts on other machines, where nothing here watches it. The monitor still refuses these commands aimed at this machine (`localhost`, its own name). Tested with stubs only. |
 | `relay` | `team relay`: the gateway sends the agent's requests on to every endpoint in `"relays"`. No tool, no network for the shell; the sandbox stays on | The agent acts on other machines, where nothing here watches it; each call is logged under its name. See "Other machines" below. Tested with stub endpoints and in one live rehearsal. |
 
@@ -288,7 +288,16 @@ your `~/.claude/CLAUDE.md` and `~/.claude/rules/` (`claudeMdExcludes`), so your 
 reach the agents; and turns off the `tmux-agent-team` and `make-team` skills (`skillOverrides`; the
 monitor refuses both too), so an agent with `skills` on is not offered them. Every agent session is
 started with `--setting-sources project,local`, so your `~/.claude/settings.json` (its permissions,
-auto-mode rules, `env`, status line, hooks and plugins) does not reach it; its own settings file does. Each was shown on Claude Code 2.1.348 with a `claude -p` session
+auto-mode rules, `env`, status line, hooks and plugins) does not reach it; its own settings file does.
+What a session needs to reach the model as your own sessions do is carried over into each agent's
+settings by `mk_settings.py`: your `model` and `modelSettings` (only when `config.json` `model` is
+empty) and the provider and login keys (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`,
+`gcpAuthRefresh`, `forceLoginMethod`, `forceLoginOrgUUID`, and in `env` `ANTHROPIC_BASE_URL`,
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and
+their region, project and model-name companions). `setup.sh` prints one line naming what was carried
+over. A key such as `ANTHROPIC_API_KEY` then sits in `harness/settings/`, which the agents cannot read.
+With the flag your `~/.claude/skills` and plugin skills do not load either (seen live on 2.1.348): an
+agent with `skills` on has the built-in ones. Each was shown on Claude Code 2.1.348 with a `claude -p` session
 asked to quote the text (the login stayed). A `CLAUDE.md` in the workspace's own repository still
 loads: it is part of the task.
 In every profile: connectors (MCP servers) are off, a pause refuses

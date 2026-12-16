@@ -110,6 +110,29 @@ check "setup.sh refuses shell_domains in an unwalled run" 'shell_domains" needs 
 mk_workdir lead h1; setcfg sandbox false; setcfg shell_domains '[]'
 setup_wd && ok "an empty shell_domains is fine in an unwalled run" || no "an empty shell_domains is fine in an unwalled run"
 
+# fixes-2 D: with --setting-sources project,local the owner's settings.json is not loaded; what reaches the
+# model (model, modelSettings when config.json names none, provider and login keys) is carried over, and
+# nothing else (permissions, hooks, sandbox, statusLine)
+cc=$TOP/cc; mkdir -p "$cc"
+cat > "$cc/settings.json" <<'JSON'
+{"model": "opus", "modelSettings": {"claude-opus-5": {"effortLevel": "medium"}}, "apiKeyHelper": "/opt/key.sh",
+ "env": {"ANTHROPIC_BASE_URL": "https://gw.example/", "CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_DEFAULT_OPUS_MODEL": "o5", "SECRET_OTHER": "x"},
+ "permissions": {"allow": ["Bash"]}, "hooks": {"Stop": []}, "statusLine": {"type": "command", "command": "x"},
+ "sandbox": {"enabled": false}, "enabledPlugins": {"p@m": true}}
+JSON
+mk_workdir lead h1; CLAUDE_CONFIG_DIR=$cc setup_wd; out=$(cat "$TOP/setup.log")
+check "setup.sh says what was carried over" "carried over from $cc/settings.json into every agent's settings: apiKeyHelper, model, modelSettings, env ANTHROPIC_BASE_URL, env ANTHROPIC_DEFAULT_OPUS_MODEL, env CLAUDE_CODE_USE_BEDROCK" echo "$out"
+check "the model is carried over (config.json names none)" '^"opus"$' sbx h1 "s['model']"
+check "and its modelSettings" '"effortLevel": "medium"' sbx h1 "s['modelSettings']"
+check "and the provider and login keys" '^\["/opt/key.sh", "https://gw.example/", "1"\]$' sbx h1 "[s['apiKeyHelper'], s['env']['ANTHROPIC_BASE_URL'], s['env']['CLAUDE_CODE_USE_BEDROCK']]"
+check "nothing else: not other env, permissions, plugins or statusLine" '^\[false, false, false, false\]$' sbx h1 "['SECRET_OTHER' in s['env'], 'permissions' in s, 'enabledPlugins' in s, 'statusLine' in s]"
+check "the agent's own hooks and sandbox stay" '^\[true, true\]$' sbx h1 "[s['sandbox']['enabled'], 'hook.py' in s['hooks']['PreToolUse'][0]['hooks'][0]['command']]"
+mk_workdir lead h1; setcfg model '"claude-sonnet-5"'; CLAUDE_CONFIG_DIR=$cc setup_wd
+check "with config.json model set, the owner's model is not carried over" '^false$' sbx h1 "'model' in s or 'modelSettings' in s or 'ANTHROPIC_DEFAULT_OPUS_MODEL' in s['env']"
+check "but the provider keys are" '^"/opt/key.sh"$' sbx h1 "s['apiKeyHelper']"
+mk_workdir lead h1; mkdir -p "$TOP/empty"; CLAUDE_CONFIG_DIR=$TOP/empty setup_wd; out=$(cat "$TOP/setup.log")
+check "no settings.json: setup.sh says nothing was carried over" "carried over from $TOP/empty/settings.json into every agent's settings: nothing" echo "$out"
+
 # 3. the monitor and the briefs follow the list
 BLOCK='BLOCKED by the action monitor'
 mk_workdir lead h1 h2; setup_wd

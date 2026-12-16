@@ -68,6 +68,38 @@ CLAUDE_KEEP = ["shell-snapshots"]   # sourced at the start of every Bash command
 CLAUDE_MDS = sorted({os.path.join(CLAUDE_DIR, "CLAUDE.md"), os.path.realpath(os.path.join(CLAUDE_DIR, "CLAUDE.md")),
                      os.path.join(CLAUDE_DIR, "rules/**"), os.path.join(os.path.realpath(CLAUDE_DIR), "rules/**")})
 SKILL_OFF = ["tmux-agent-team", "make-team"]     # an agent may not start a team of its own
+# Agents start with --setting-sources project,local (run-agent.sh), so the owner's settings.json is not
+# loaded: none of its permissions, hooks, sandbox, statusLine or plugins reach them. What a session needs
+# to reach the model the way the owner's own sessions do is carried over from it into each agent's
+# settings: the model (and its modelSettings) when config.json "model" is empty, and the keys that choose
+# the provider or authenticate (CARRY, and CARRY_ENV in its "env"). Nothing else.
+CARRY = ["apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "forceLoginMethod",
+         "forceLoginOrgUUID"]
+CARRY_ENV = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
+             "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+             "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_SKIP_VERTEX_AUTH", "ANTHROPIC_BEDROCK_BASE_URL",
+             "ANTHROPIC_VERTEX_BASE_URL", "ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION", "AWS_REGION",
+             "AWS_PROFILE", "AWS_BEARER_TOKEN_BEDROCK"]
+CARRY_MODEL_ENV = ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                   "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_CUSTOM_MODEL_OPTION",
+                   "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME", "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION"]
+
+
+def carried():
+    """(top-level settings, env settings) to copy from the owner's settings.json, and their names."""
+    try:
+        u = json.load(open(os.path.join(CLAUDE_DIR, "settings.json")))
+        u = u if isinstance(u, dict) else {}
+    except (OSError, ValueError):
+        u = {}
+    env = u.get("env") if isinstance(u.get("env"), dict) else {}
+    top = {k: u[k] for k in CARRY if k in u}
+    keys = list(CARRY_ENV)
+    if not cfg.get("model"):
+        top.update({k: u[k] for k in ("model", "modelSettings") if k in u})
+        keys += CARRY_MODEL_ENV
+    ev = {k: str(env[k]) for k in keys if k in env}
+    return top, ev, sorted(top) + ["env " + k for k in sorted(ev)]
 
 
 def inside(p, root):
@@ -115,6 +147,7 @@ plan_out += [R + "/plan.page"] if os.path.exists(R + "/plan.page") else []
 SINK = conf.sink()
 board_out += conf.sink_private()     # config.json "record_sink": its token file is hidden too
 HOOK_S = int(conf.timing("hook_timeout_s"))
+CARRY_TOP, CARRY_ENVS, CARRIED = carried()
 for a in cfg["agents"]:
     others = [x for x in cfg["agents"] if x != a]
     hook = "%s %s/harness/" % (PY, R)
@@ -152,9 +185,13 @@ for a in cfg["agents"]:
                 "TEAM_WAIT_MAX_S": "%g" % conf.timing("team_wait_max_s"),
                 "TEAM_WAIT_DEFAULT_S": "%g" % conf.timing("team_wait_default_s")},
     }
+    s.update(CARRY_TOP)
+    s["env"].update(CARRY_ENVS)
     if RELAYS:      # the longest `team relay` call: how long the client waits for its answer
         s["env"]["TEAM_RELAY_MAX_S"] = "%g" % max(e["timeout_s"] for e in RELAYS.values())
     json.dump(s, open("%s/harness/settings/%s.json" % (R, a), "w"), indent=1)
+print("carried over from %s/settings.json into every agent's settings: %s"
+      % (CLAUDE_DIR, ", ".join(CARRIED) if CARRIED else "nothing (no model, provider or login keys there)"))
 if WALLED:
     print("settings written for %s (%d private paths hidden; the shell reaches %s)"
           % (" ".join(cfg["agents"]), len(private), ", ".join(DOMAINS) if DOMAINS else "no host"))
