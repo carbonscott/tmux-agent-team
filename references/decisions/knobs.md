@@ -426,7 +426,8 @@ directories out of Claude Code's temporary folder; this holds for every profile.
 call by call in the fixed profiles. The session's `--tools` and the monitor's pass list come from
 one function, so they cannot drift apart (H1). Subagents and skills reach the same monitor under
 the parent's knobs (H3, H4), and malformed values fail closed (H6), including the five gaps the audit found and `77d802f` and `cd12883` closed (H7 to H11). Keep `sealed` as the default
-and the presets as the usual way to pick a profile.
+and the presets as the usual way to pick a profile. (Superseded: see "Open by default, walls on"
+below.)
 
 Combinations that deserve a warning when the boss sets them:
 - `subagents` without `web`. It is safe, but less useful than it looks: Claude Code fetches pages
@@ -441,3 +442,30 @@ Combinations that deserve a warning when the boss sets them:
 `central.git`, the pause flag, the harness and the other workspaces past the monitor's text rules
 (H5), so walling the others would not protect them. It stays one team-wide setting, and
 `profiles.py --check` refuses a `"sandbox"` key inside a profile.
+
+## Open by default, walls on
+
+Decided in the honest-agent-work campaign (iteration 2), after this audit. An agent given no
+profile now gets `default`: `web`, `subagents` and `skills`, and `relay` when `"relays"` names an
+endpoint. The presets keep their meaning; `"profile": "sealed"` still gives the sealed team.
+
+Why. What keeps a lazy agent honest is the walls, not the lack of tools: an agent that cannot
+read another workspace, the records, the harness or the owner's notes cannot copy an existing
+answer, whatever tools it has. The audit above shows the knobs keep every wall (H1 to H4), so the
+tools that help the work (the web, subagents, skills) cost no wall and are on. The user rejected
+the other way to open things up, an unwalled `remote`-like default, because the walls are exactly
+what keep a lazy agent away from existing answers.
+
+What came with it:
+- `shell_domains` (default `[]`): the hosts every agent's sandboxed shell may reach, for package
+  indexes and documentation sites. `strictAllowlist: true` is always written, so the list is the
+  whole list: no `allowed_domains` and no classifier verdict adds a host. The monitor passes
+  `curl` and `wget` when the list is not empty (the sandbox decides where they go) and still
+  pauses on them aimed at this machine, and on `ssh`, `scp`, `sftp`, `rsync`, `nc`.
+- The owner's Claude Code state stays out of the agents' sessions: auto memory off, the owner's
+  `~/.claude/CLAUDE.md` excluded, the `tmux-agent-team` and `make-team` skills off (shown live on
+  2.1.348; `references/claude-code.md`). With `skills` on by default, an agent would otherwise be
+  offered the very skill that starts teams, and the owner's notes on the folder.
+- `selftest.sh` judges the walls from a file the session writes (step 6): a listed host answers,
+  an unlisted one does not, and `~/.claude`, `records/` and a neighbour's workspace read back empty.
+

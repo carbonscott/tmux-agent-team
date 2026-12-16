@@ -119,6 +119,13 @@ for r in resumes:
     print("  %s down %d min %d s, %d s given back%s%s" % (
         hhmm(r["ts"]), r["down_s"] // 60, r["down_s"] % 60, r.get("given_back_s", r["down_s"]),
         ", resumed paused" if r.get("paused") else "", ", " + r["beat_from"] if r.get("beat_from", "heartbeat") != "heartbeat" else ""))
+for name, title in (("rebrief.jsonl", "briefs given back after a compaction (rebrief.py)"),
+                    ("restarts.jsonl", "sessions restarted by the boss (boss.sh restart)")):
+    some = load(name)
+    if some:
+        print("== %s: %d" % (title, len(some)))
+        for r in some:
+            print("  %s %-5s %s" % (hhmm(r["ts"]), r.get("agent"), r.get("source") or r.get("by") or ""))
 
 flags = []
 for a in acts:

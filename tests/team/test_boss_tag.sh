@@ -2,7 +2,7 @@
 # boss_tag: boss.sh names its team on every line it prints itself; passed-through output,
 # the usage text and exit statuses are unchanged. Covers what tests/accept/boss_tag.sh does not.
 . "$(dirname "$0")/../lib.sh"
-mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"h3": "open"}'; setup_wd; launch >/dev/null 2>&1
+mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"h1": "sealed", "h3": "open"}'; setup_wd; launch >/dev/null 2>&1
 S=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['session'])" "$W/config.json")
 B="$W/harness/boss.sh"
 T="^\[$S\] "
@@ -10,7 +10,7 @@ T="^\[$S\] "
 # ---- slash: success and every refusal tagged, exit statuses kept
 : > "$STUB_DIR/calls.log"
 check "slash on an open agent reports, tagged" "${T}typed into h3: /goal x\$" sh -c "cd / && bash '$B' slash h3 '/goal x'"
-check "slash still types the line as it is (no tag, no [boss])" "send-keys -t =$S:h3 -l /goal x" cat "$STUB_DIR/calls.log"
+check "slash still types the line as it is (no tag, no [boss])" "send-keys -t =$S:=h3 -l /goal x" cat "$STUB_DIR/calls.log"
 out=$(bash "$B" slash h1 "/goal x" 2>&1); rc=$?
 check "slash refusal for a sealed profile is tagged" "${T}refused: h1 has the .* profile" echo "$out"
 [ $rc -eq 1 ] && ok "and still exits 1" || no "and still exits 1" "rc=$rc"

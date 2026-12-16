@@ -48,8 +48,10 @@ Four agents finish it in about two minutes.
 | `references/claude-code.md` | Which Claude Code feature implements each part, and its quirks |
 
 What each agent may use is a profile: five knobs (`web`, `subagents`, `skills`, `shell_net`,
-`relay`) that `config.json` can set per agent, with the named profiles (`sealed`, the default, then
-`research`, `allied`, `open`, `remote`) as presets. The shell sandbox stays one setting for the
+`relay`) that `config.json` can set per agent, with the named profiles (`sealed`, `research`,
+`allied`, `open`, `remote`) as presets. An agent given none gets `default`: `web`, `subagents` and
+`skills` (and `relay` when there are endpoints), with its walls on. The shell reaches only the hosts
+listed in `shell_domains` (none by default). The shell sandbox stays one setting for the
 whole team. `references/decisions/knobs.md` tests whether composing knobs weakens the hardening.
 
 An agent can work on another machine without the team giving up its sandbox. With the `relay`

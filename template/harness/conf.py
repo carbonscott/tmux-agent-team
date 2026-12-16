@@ -32,13 +32,18 @@ run or to be shared, so teardown.sh never deletes it.
 Timings ("timing"), table names ("board": {"tables": ...}) and briefs ("briefs") are read from
 config.json whenever they are needed; see TIMING, TABLES and BRIEFS below for the defaults. The
 endpoints of `team relay` ("relays", each with the keys in RELAY) are read when the gateway starts.
+The record sink ("record_sink", with the keys in SINK) is read by harness/sink.py, the shipper.
 """
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import shlex
+import socket
 import sys
+import threading
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import profiles  # noqa: E402
@@ -75,6 +80,7 @@ TIMING = {   # name: (default, what it is)
     "teardown_wait_s": (15, "seconds teardown.sh waits for the sessions and the gateway to exit"),
     "beat_fresh_s": (10, "a heartbeat younger than this means a gateway may still be serving"),
     "extend_wait_s": (900, "seconds boss.sh extend waits for the running gateway to apply a new work list"),
+    "silent_min": (10, "minutes without a recorded action after which boss.sh status marks an agent (silent)"),
 }
 REQUIRED = "(required)"
 RUN = {   # the top-level keys of config.json: name -> (default, what it is)
@@ -86,7 +92,14 @@ RUN = {   # the top-level keys of config.json: name -> (default, what it is)
     "effort": ("medium", "the reasoning effort of every agent"),
     **profiles.SETTINGS,   # profile, agent_profiles, profiles: profiles.py owns them
     "sandbox": (True, "run every agent's shell in Claude Code's sandbox; false turns it off for the run"),
+    "goal": ("", "the run's goal in a few sentences: it is on the board for every agent to read (see journey)"),
+    "journey": (True, "keep the goal, the boss's plan (BOSS.md), the work list and what has landed on the board, "
+                      "readable by every agent and writable by none; false hides BOSS.md from the agents instead"),
+    "shell_domains": ([], "the only hosts every agent's sandboxed shell may reach (pypi.org, *.example.com); "
+                          "empty: no network"),
     "relays": ({}, "the endpoints of `team relay`, for agents whose profile has the relay knob: {name: endpoint}"),
+    "record_sink": ({}, "where every line of records/ is also sent, to be kept where lines can only be added: "
+                        "{\"socket\": path} or {\"url\": ..., \"token_file\": path}; {} is off"),
     "sql_timeout_s": (5, "seconds one board query may run"),
     "db_cap_bytes": (268435456, "the largest the board file may grow, in bytes"),
     "extra_private_paths": ([], "more paths to hide from the agents"),
@@ -113,12 +126,26 @@ RELAY = {  # the keys of one endpoint in config.json "relays": name -> (default,
     "timeout_s": (540, "the longest call an agent may ask for, in seconds (1 to 540); a call takes 100 unless it asks"),
     "max_transfer_mib": (32, "the largest request and the largest answer, in MiB (1 to 256)"),
 }
+SINK = {  # the keys of config.json "record_sink": name -> (default, what it is)
+    "socket": ("", "the sink endpoint's Unix socket (sink_endpoint.py): an absolute path outside the work directory"),
+    "url": ("", "or the sink's URL (sink_store.py serve, or a proxy in front of it): http:// or https://"),
+    "token_file": ("", "for the URL form: a file holding the token, sent as \"<header>: Bearer <token>\""),
+    "header": ("Authorization", "for the URL form: the header that carries the token"),
+    "flush_s": (60, "seconds teardown.sh gives the shipper to send what is left"),
+}
 RELAY_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")   # an endpoint's name; always used with fullmatch
 RELAY_OP = re.compile(r"[a-z][a-z0-9_]{0,31}")       # a command's name in "ops"
+# One entry of "shell_domains", as Claude Code's sandbox takes it: a host name of two labels or more
+# (the last one starting with a letter, so never an IP address), or *. and such a name for every
+# host under it, each with an optional :port. Lower case. Always used with fullmatch.
+DOMAIN_RE = re.compile(r"(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::\d{1,5})?")
+LOCAL_SUFFIXES = ("localhost", ".localhost", ".local", ".internal", ".lan", ".home.arpa")
 SOCKET_MAX = 107    # bytes in a Unix socket's path (sun_path holds 108, with the closing NUL)
 GROUPS = ("paths", "timing", "board", "briefs", "task")   # top-level objects, each listed below
 TABLES = ("announce", "assign", "notes", "subtasks", "landed")     # the lead's five tables
 GATEWAY_TABLES = ("messages", "message_reads")                     # the gateway's own; not configurable
+JOURNEY_TABLE = "journey"       # the gateway's own too, but only while config.json "journey" is on
+GOAL_MAX = 4000
 BRIEFS = {"lead": "docs/lead.md", "helper": "docs/helper.md",
           "lead_rejoin": "docs/lead-rejoin.md", "helper_rejoin": "docs/helper-rejoin.md",
           "lead_takeover": "docs/lead-takeover.md", "helper_takeover": "docs/helper-takeover.md"}
@@ -222,9 +249,19 @@ def setting(name):
     return RUN[name][0] if v is None else v
 
 
+def journey_on(c=None):
+    """The journey is kept unless config.json says exactly false (problems() refuses anything else)."""
+    return (cfg() if c is None else c).get("journey", True) is not False
+
+
 def problems():
     """What is wrong with the settings in config.json: one line each."""
     c, bad = cfg(), []
+    if not isinstance(c.get("journey", True), bool):
+        bad.append('"journey" must be true or false')
+    g = c.get("goal", "")
+    if not isinstance(g, str) or len(g) > GOAL_MAX:
+        bad.append('"goal" must be text of at most %d characters: the run\'s goal in a few sentences' % GOAL_MAX)
     known = list(RUN) + list(GROUPS)
     for k in c:
         if k not in known:
@@ -288,6 +325,8 @@ def problems():
                        'with a letter' % k)
         elif v in GATEWAY_TABLES:
             bad.append('"board".tables.%s may not be %s: that table is the gateway\'s own' % (k, v))
+        elif v == JOURNEY_TABLE and journey_on(c):
+            bad.append('"board".tables.%s may not be %s: that table is the gateway\'s own while "journey" is on' % (k, v))
     names = list(tables().values())
     if len(set(names)) != len(names):
         bad.append('"board".tables gives two tables the same name')
@@ -303,7 +342,283 @@ def problems():
     for k in BRIEFS:
         if not os.path.isfile(brief(k)):
             bad.append("the %s brief %s is not a file" % (k, brief(k)))
-    return bad + relay_problems(c)
+    return bad + relay_problems(c) + sink_problems(c) + domain_problems(c)
+
+
+def _path(s):
+    return os.path.normpath(os.path.expanduser(s)) if isinstance(s, str) and s and "\0" not in s else None
+
+
+def sink_problems(c):
+    """What is wrong with config.json "record_sink": one line each."""
+    s = c.get("record_sink")
+    if s is None or s == {}:
+        return []
+    if not isinstance(s, dict):
+        return ['"record_sink" must be an object: {"socket": path} or {"url": ..., "token_file": path}']
+    bad = ['"record_sink" has no setting %r (the settings: %s)' % (k, ", ".join(SINK)) for k in s if k not in SINK]
+    if bool(s.get("socket")) == bool(s.get("url")):
+        bad.append('"record_sink" needs exactly one of "socket" and "url"')
+    R_, ws = os.path.realpath(R), paths()["workspaces"]
+    for k in ("socket", "token_file"):
+        if k not in s:
+            continue
+        p = _path(s[k])
+        if p is None:
+            bad.append('"record_sink".%s must be a path' % k)
+        elif not os.path.isabs(p):
+            bad.append('"record_sink".%s must be an absolute path (a leading ~ is allowed), not %s' % (k, s[k]))
+        elif k == "socket" and len(os.fsencode(p)) > SOCKET_MAX:
+            bad.append('"record_sink".socket is %d bytes long; a Unix socket\'s path may have at most %d'
+                       % (len(os.fsencode(p)), SOCKET_MAX))
+        elif inside(p, ws) or inside(p, R) or inside(os.path.realpath(p), R_):
+            bad.append('"record_sink".%s %s is inside the work directory or the workspaces; put it where no agent '
+                       'can reach it' % (k, p))
+    if s.get("socket") and _path(s["socket"]) in [e["socket"] for e in relays(c).values()]:
+        bad.append('"record_sink".socket is also a relay endpoint\'s socket: the sink must not be one of "relays", '
+                   'which agents can reach')
+    u = s.get("url")
+    if "url" in s and (not isinstance(u, str) or not re.fullmatch(r"https?://[^\s/]+(/\S*)?", u)):
+        bad.append('"record_sink".url must be an http:// or https:// URL')
+    if "token_file" in s and not s.get("url"):
+        bad.append('"record_sink".token_file goes with "url"')
+    tf = _path(s.get("token_file")) if s.get("url") and s.get("token_file") else None
+    if tf and os.path.isabs(tf):
+        try:
+            if not open(tf).read().strip():
+                bad.append('"record_sink".token_file %s is empty: the sink would take any request' % tf)
+        except OSError as e:
+            bad.append('"record_sink".token_file %s cannot be read (%s)' % (tf, e.strerror or e))
+    doms = c.get("shell_domains") if isinstance(c.get("shell_domains"), list) else []
+    if s.get("url") and not s.get("token_file") and doms and profiles.sandbox_on(c):
+        bad.append('"record_sink".url needs a token_file while "shell_domains" lists hosts: the agents\' shells '
+                   'reach those hosts by name, wherever they resolve, so a name or address check cannot keep them '
+                   'from the sink; without a token they could add lines there')
+    h = s.get("header", SINK["header"][0])
+    if not isinstance(h, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,64}", h):
+        bad.append('"record_sink".header must be a header name (letters, digits and -)')
+    v = s.get("flush_s", SINK["flush_s"][0])
+    if type(v) not in (int, float) or not 1 <= v <= 3600:
+        bad.append('"record_sink".flush_s must be a number of seconds from 1 to 3600, not %s' % json.dumps(v))
+    return bad
+
+
+def sink_private():
+    """What of the record sink the agents may not read: its token file ([] when there is none)."""
+    s = sink()
+    return [s["token_file"]] if s and s["token_file"] else []
+
+
+def sink(c=None):
+    """config.json "record_sink" with its defaults and its paths expanded, or None when it is off
+    or has a problem."""
+    c = cfg() if c is None else c
+    s = c.get("record_sink")
+    if not isinstance(s, dict) or not s or sink_problems(c):
+        return None
+    out = {k: s.get(k, d) for k, (d, _) in SINK.items()}
+    for k in ("socket", "token_file"):
+        if out[k]:
+            out[k] = _path(out[k])
+    return out
+
+
+def as_ip(host):
+    """The address a host names, if it is written as one. inet_aton also reads the short and
+    numeric forms (0, 127.1, 2130706433, 0x7f000001, 0x7f.0.0.1) that a fetcher may accept."""
+    h = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    try:
+        return ipaddress.ip_address(h.split("%")[0])
+    except ValueError:
+        pass
+    try:
+        return ipaddress.IPv4Address(socket.inet_aton(h))
+    except (OSError, ValueError):
+        return None
+
+
+def _within(fn, limit):
+    """Run fn in a thread; what it returned, or None if it took longer than limit seconds."""
+    out = []
+
+    def run():
+        try:
+            out.append(fn())
+        except (OSError, UnicodeError, ValueError):
+            pass
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(limit)
+    return out[0] if out else None
+
+
+def resolve(host, limit=2.0):
+    """Best effort: the addresses a name resolves to, or [] if that takes longer than limit."""
+    def look():
+        found = []
+        try:
+            for info in socket.getaddrinfo(host, None):
+                ip = as_ip(str(info[4][0]))
+                if ip is not None:
+                    found.append(ip)
+        except (OSError, UnicodeError):
+            pass
+        return found
+    return _within(look, limit) or []
+
+
+_machine = None
+
+
+def machine():
+    """This machine's names and addresses, best effort, each lookup cut off after a second:
+    {"names": {...}, "addrs": {...}}. Names: gethostname, getfqdn, /etc/hostname, every name and
+    alias gethostbyaddr gives for its addresses, and every name /etc/hosts maps to one of them.
+    Addresses: those of its interfaces (/proc/net/fib_trie, /proc/net/if_inet6) and those its own
+    names resolve to. Cached for the life of the process."""
+    global _machine
+    if _machine is not None:
+        return _machine
+    names, addrs = set(), set()
+
+    def add_name(n):
+        n = (n or "").strip().lower().rstrip(".")
+        if n:
+            names.add(n)
+    add_name(socket.gethostname())
+    add_name(_within(socket.getfqdn, 1.0))
+    try:
+        add_name(open("/etc/hostname").read().split()[0])
+    except (OSError, IndexError):
+        pass
+    try:     # the local routes name every IPv4 address of this machine's interfaces
+        lines = open("/proc/net/fib_trie").read().split("\n")
+        for i, line in enumerate(lines):
+            if "/32 host LOCAL" in line and i:
+                ip = as_ip(lines[i - 1].split()[-1])
+                if ip is not None:
+                    addrs.add(ip)
+    except OSError:
+        pass
+    try:
+        for line in open("/proc/net/if_inet6"):
+            h = line.split()[0]
+            ip = as_ip(":".join(h[i:i + 4] for i in range(0, 32, 4)))
+            if ip is not None:
+                addrs.add(ip)
+    except (OSError, IndexError):
+        pass
+    for n in list(names):
+        addrs.update(resolve(n, 1.0))
+    hosts = []
+    try:
+        for line in open("/etc/hosts"):
+            f = line.split("#")[0].split()
+            if len(f) >= 2:
+                hosts.append((as_ip(f[0]), [x.lower().rstrip(".") for x in f[1:]]))
+    except OSError:
+        pass
+    for ip, ns in hosts:       # a line that names this machine gives its address too
+        if ip is not None and names & set(ns):
+            addrs.add(ip)
+    for ip, ns in hosts:
+        if ip in addrs:
+            for n in ns:
+                add_name(n)
+    for ip in list(addrs):
+        if ip.is_unspecified:
+            continue
+        got = _within(lambda ip=ip: socket.gethostbyaddr(str(ip)), 1.0)
+        if got:
+            add_name(got[0])
+            for n in got[1]:
+                add_name(n)
+    _machine = {"names": names, "addrs": addrs}
+    return _machine
+
+
+def names_this_machine(host):
+    """The name of this machine (or of one of its addresses) that a host or a *. wildcard
+    covers, or "" when none does. A wildcard covers every name under it, and its own suffix."""
+    h = host.lower().rstrip(".")
+    ms = machine()["names"]
+    if h.startswith("*."):
+        suf = h[2:]
+        return next((n for n in sorted(ms) if n == suf or n.endswith("." + suf)), "")
+    return h if h in ms else ""
+
+
+def wildcard_lands_here(sfx, limit=3.0):
+    """A *.<sfx> entry: resolve, at once and best effort (limit seconds in all), names under it that a
+    wildcard DNS service would point at this machine or a private network: localhost.<sfx>,
+    127.0.0.1.<sfx>, each of this machine's IPv4 addresses (dotted and dashed) under it, a random
+    label, and <sfx> itself. (name, addresses) of the first that lands on an address that is not
+    global or is this machine's, or None."""
+    own = [str(a) for a in machine()["addrs"] if a.version == 4 and not a.is_loopback]
+    probes = [sfx, "localhost." + sfx, "127.0.0.1." + sfx, "127-0-0-1." + sfx, "x%s.%s" % (os.urandom(5).hex(), sfx)]
+    probes += [a + "." + sfx for a in own] + [a.replace(".", "-") + "." + sfx for a in own]
+    found = {}
+
+    def one(n):
+        found[n] = resolve(n, limit)
+    ts = [threading.Thread(target=one, args=(n,), daemon=True) for n in probes]
+    for t in ts:
+        t.start()
+    end = time.time() + limit
+    for t in ts:
+        t.join(max(0.0, end - time.time()))
+    for n in probes:
+        bad = sorted({str(a) for a in found.get(n, []) if not a.is_global or a in machine()["addrs"]})
+        if bad:
+            return n, ", ".join(bad)
+    return None
+
+
+def domain_problems(c, level=2):
+    """What is wrong with config.json "shell_domains": one line each. Level 0 checks the form only
+    (the monitor, at every tool call); 1 also refuses a name of this machine (its names and aliases,
+    and a wildcard that covers one); 2 (setup.sh, launch.sh) also resolves each plain entry, best
+    effort within 2 s, and refuses one that lands on an address that is not global or is this
+    machine's."""
+    d = c.get("shell_domains", [])
+    if not isinstance(d, list):
+        return ['"shell_domains" must be a list of host names, such as ["pypi.org", "*.python.org"]']
+    bad = []
+    for x in d:
+        if not isinstance(x, str) or not DOMAIN_RE.fullmatch(x) or int(x.rsplit(":", 1)[1] if ":" in x else 1) > 65535:
+            bad.append('"shell_domains": %s is not a lower-case host name (pypi.org) or wildcard (*.pypi.org), '
+                       'with an optional :port' % json.dumps(x))
+            continue
+        entry = x.split(":")[0]
+        host = entry[2:] if entry.startswith("*.") else entry
+        mine = names_this_machine(entry) if level >= 1 else ""
+        if host.endswith(LOCAL_SUFFIXES) or mine:
+            bad.append('"shell_domains": %s names this machine or its private network%s; agents may never reach it'
+                       % (json.dumps(x), " (%s)" % mine if mine and mine != host else ""))
+        elif level >= 2 and entry == host:
+            local = [str(a) for a in resolve(host) if not a.is_global or a in machine()["addrs"]]
+            if local:
+                bad.append('"shell_domains": %s resolves to %s, this machine or a private network; agents may never '
+                           'reach it' % (json.dumps(x), ", ".join(sorted(set(local)))))
+        elif level >= 2:
+            hit = wildcard_lands_here(host)
+            if hit:
+                bad.append('"shell_domains": %s covers %s, which resolves to %s, this machine or a private network '
+                           '(names under a wildcard are not all known: a service such as nip.io answers any of '
+                           'them); agents may never reach it' % (json.dumps(x), hit[0], hit[1]))
+    if len(set(map(str, d))) != len(d):
+        bad.append('"shell_domains" names a host twice')
+    if d and not profiles.sandbox_on(c):
+        bad.append('"shell_domains" needs the sandbox on: with "sandbox": false nothing enforces the list (the '
+                   'shell already reaches every host). Take one of them away')
+    return bad
+
+
+def shell_domains(c=None, level=1):
+    """The hosts in config.json "shell_domains" (every agent's sandboxed shell may reach these and no
+    other), or [] when the list has a problem (setup.sh and launch.sh refuse it first, at level 2)."""
+    c = cfg() if c is None else c
+    return list(c.get("shell_domains", [])) if not domain_problems(c, level) else []
 
 
 def endpoint_problems(name, ep):
@@ -504,6 +819,9 @@ def show():
     lines.append("briefs:")
     for k in BRIEFS:
         lines.append("  %-16s %s" % (k, brief(k)))
+    sk = sink()
+    lines.append("record sink: %s" % ("off" if not sk else ("socket %s" % sk["socket"]) if sk["socket"] else
+                                      "url %s (token in %s, header %s)" % (sk["url"], sk["token_file"] or "-", sk["header"])))
     lines.append("relay endpoints:%s" % ("" if relays() else " none"))
     for n, e in relays().items():
         lines.append("  %-10s %s   ops %s; timeout_s %g; max_transfer_mib %g" % (
@@ -543,6 +861,12 @@ def reference():
             "the `relay` knob may use every endpoint. The gateway reads them when it starts.", "",
             "| Key | Default | What it is |", "|---|---|---|"]
     out += ["| `relays.<name>.%s` | %s | %s |" % (k, _md(d), w) for k, (d, w) in RELAY.items()]
+    out += ["", "## `record_sink`: where every line of records/ is also sent", "",
+            "Off when absent or `{}`. Give `socket` (an endpoint such as `harness/sink_endpoint.py`) or `url` (an",
+            "HTTP sink such as `harness/sink_store.py serve`), never both. Only the harness's shipper uses it;",
+            "it is not one of `relays`. See \"Records on another machine\" in SKILL.md.", "",
+            "| Key | Default | What it is |", "|---|---|---|"]
+    out += ["| `record_sink.%s` | %s | %s |" % (k, _md(d), w) for k, (d, w) in SINK.items()]
     out += ["", "Profiles (`profile`, `agent_profiles`, `profiles`) are made of knobs: see \"Profiles\" in SKILL.md.", ""]
     return "\n".join(out)
 

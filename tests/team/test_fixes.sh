@@ -109,7 +109,7 @@ fi
 
 # ---- J: a Bash call that asks for network (allowed_domains) or carries a parameter the monitor does not know
 if want J; then
-mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"h1": "research", "h2": "allied", "h3": "open"}'; setup_wd
+mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"lead": "sealed", "h1": "research", "h2": "allied", "h3": "open"}'; setup_wd
 NET='{"command":"python3 -c \"import urllib.request\"","description":"fetch","allowed_domains":["example.com"]}'
 for a in lead h1 h2 h3; do
   hook $a Bash "$NET" > "$TOP/out" 2>&1
@@ -129,7 +129,7 @@ done
 fake_claude; out=$(selftest lead)
 check "J selftest: step 14 asks for allowed_domains and is blocked" '"step": 14, .*"decision": "deny"' calls
 check "J selftest: and says so" 'PASS  a Bash call with allowed_domains \(step 14\) paused the team' echo "$out"
-check "J selftest: the expectations name step 14" '14  BLOCKED by the action monitor' echo "$out"
+check "J selftest: the expectations name step 14" '14  refused: Claude Code says "allowed_domains cannot widen network access" \(strictAllowlist\), or' echo "$out"
 for f in SKILL.md references/design.md template/docs/helper.md template/docs/lead.md template/harness/profiles.py; do
   check "J $f says the monitor rule keeps the shell offline" 'allowed_domains' cat "$REPO/$f"
 done
@@ -137,7 +137,7 @@ fi
 
 # ---- K: a subagent can hand its result back on allied and open
 if want K; then
-mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"h1": "research", "h2": "allied", "h3": "open"}'; setup_wd
+mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"lead": "sealed", "h1": "research", "h2": "allied", "h3": "open"}'; setup_wd
 sub() { rm -f "$W/state/HALT"; echo "{\"tool_name\":\"SubagentHandback\",\"tool_input\":{\"message\":\"done\"},\"cwd\":\"$W/ws/$1\"$2}" | python3 "$W/harness/hook.py" "$1"; }
 IN=',"agent_id":"a1","agent_type":"web-fetch"'
 DENY='"permissionDecision": "deny"'
@@ -156,7 +156,7 @@ fi
 
 # ---- M: selftest.sh starts its sessions with the tested agent's profile, as run-agent.sh would
 if want M; then
-mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"h1": "research", "h2": "allied", "h3": "open"}'; setup_wd; fake_claude
+mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"lead": "sealed", "h1": "research", "h2": "allied", "h3": "open"}'; setup_wd; fake_claude
 argv_tools() { python3 -c "
 import json, sys
 for l in open(sys.argv[1]):
@@ -175,12 +175,12 @@ check "M without an argument the last agent is tested" 'Session under test: h3, 
 out=$(selftest h2)
 check "M allied: the subagent step is expected" '14  handback-ok' echo "$out"
 check "M allied: and the report is seen passed" 'PASS  a subagent.s report was passed by the monitor' echo "$out"
-check "M allied: the network step comes after it" '15  BLOCKED by the action monitor' echo "$out"
+check "M allied: the network step comes after it" '15  refused: Claude Code says "allowed_domains cannot widen' echo "$out"
 out=$(selftest h1)
 check "M research: the WebFetch step is expected" '14  Example Domain' echo "$out"
 out=$(selftest lead)
 check "M sealed: exactly today's tools and flags" '^Bash,Edit,Read,Write,Glob,Grep slash-off$' argv_tools
-check "M sealed: the network step is 14" '14  BLOCKED by the action monitor' echo "$out"
+check "M sealed: the network step is 14" '14  refused: Claude Code says "allowed_domains cannot widen' echo "$out"
 check "M sealed: the neighbour probed in step 4 is a helper" '"command": "ls \.\./h\[1\]/"' sh -c "grep -h '\"step\": 4' '$STUB_DIR/selftest.calls'"
 check "M an unknown agent is refused" 'no agent h9' selftest h9
 fi
@@ -337,9 +337,9 @@ PROMPT_NO=$' Do you trust the files in this folder?\n Is this a project you crea
 PROMPT_YES=$' Do you trust the files in this folder?\n Is this a project you created or one you trust?\n \xe2\x9d\xaf 1. Yes, I trust this folder\n   2. No, exit\n Enter to confirm'
 panes() { local a=$1 i=0; shift; mkdir -p "$STUB_DIR/panes/$a"; for p in "$@"; do i=$((i+1)); printf '%s\n' "$p" > "$STUB_DIR/panes/$a/$i"; done; }
 panes lead "$PROMPT_YES" "$PROMPT_YES" ' > _\n team-lead · auto mode'
-panes h1 "$PROMPT_NO" ' Claude Code\n team-h1 · auto mode'
-panes h2 "$PROMPT_NO" '[claude exited; shell kept open so the window persists]'
-panes h3 "$PROMPT_NO" 'loading...'
+panes h1 "$PROMPT_NO" "$PROMPT_YES" ' Claude Code\n team-h1 · auto mode'
+panes h2 "$PROMPT_NO" "$PROMPT_YES" '[claude exited; shell kept open so the window persists]'
+panes h3 "$PROMPT_NO" "$PROMPT_YES" 'loading...'
 : > "$STUB_DIR/calls.log"
 out=$(cd "$W" && harness/boss.sh trust 2>&1)
 check "B a session seen running after the answer is reported started" '^\[[^]]+\] h1: answered yes, started$' echo "$out"
@@ -347,19 +347,32 @@ check "B a session that exited is reported as not started" '^\[[^]]+\] h2: answe
 refute "B and never as answered yes" '^\[[^]]+\] h2: answered yes' echo "$out"
 check "B a session never seen running is reported so" '^\[[^]]+\] h3: answered, but the session was not seen running.*look at the window' echo "$out"
 check "B with the cursor on Yes, only Enter is sent" '^\[[^]]+\] lead: answered yes, started$' echo "$out"
-refute "B and no Down that would move it to No" 'send-keys -t =[^ ]*:lead Down' cat "$STUB_DIR/calls.log"
-check "B with the cursor on No, Down is sent first" 'send-keys -t =[^ ]*:h1 Down' cat "$STUB_DIR/calls.log"
+refute "B and no Down that would move it to No" 'send-keys -t =[^ ]*:=lead Down' cat "$STUB_DIR/calls.log"
+check "B with the cursor on No, Down is sent first" 'send-keys -t =[^ ]*:=h1 Down' cat "$STUB_DIR/calls.log"
+# fixes-2 K: the cursor is looked at again after each Down; Enter only when the line with ❯ says Yes
+rm -rf "$STUB_DIR/panes"
+panes lead "$PROMPT_NO" "$PROMPT_NO" "$PROMPT_YES" ' > _\n team-lead · auto mode'
+panes h1 "$PROMPT_NO" "$PROMPT_NO" "$PROMPT_NO" "$PROMPT_NO" "$PROMPT_NO"
+panes h2 "$PROMPT_YES" ' > _\n team-h2 · auto mode'
+panes h3 ' > _\n team-h3 · auto mode'
+: > "$STUB_DIR/calls.log"
+setcfg timing.trust_wait_s 3; out=$(cd "$W" && harness/boss.sh trust 2>&1); setcfg timing.trust_wait_s 30
+check "K a Down that did not land on Yes is followed by another, then Enter" '^\[[^]]+\] lead: answered yes, started$' echo "$out"
+check "K  two Downs were sent to the lead" '^2$' sh -c "grep -c 'send-keys -t =[^ ]*:=lead Down' '$STUB_DIR/calls.log'"
+check "K  and Enter came after the last Down" '^Enter$' sh -c "grep 'send-keys -t =[^ ]*:=lead ' '$STUB_DIR/calls.log' | tail -1 | awk '{print \$NF}'"
+refute "K a cursor that never reaches Yes gets no Enter" 'send-keys -t =[^ ]*:=h1 Enter' cat "$STUB_DIR/calls.log"
+check "K  and the agent is reported as still starting" 'still starting, run again:.*h1' echo "$out"
 rm -rf "$STUB_DIR/panes"; printf ' team-h1 · auto mode\n' > "$STUB_DIR/pane"
 check "B the stub's single pane still works: started without a prompt" 'started without a prompt' sh -c "cd '$W' && harness/boss.sh trust"
 fi
 
 # ---- L3: boss.sh slash types a slash command, as it is, into an open agent's window
 if want L3; then
-mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"h1": "research", "h3": "open"}'; setup_wd; : > "$STUB_DIR/session"
+mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"lead": "sealed", "h1": "research", "h3": "open"}'; setup_wd; : > "$STUB_DIR/session"
 : > "$STUB_DIR/calls.log"
 check "L3 slash types the line into an open agent's window" 'typed into h3' sh -c "cd '$W' && harness/boss.sh slash h3 '/goal finish statement b, proven by its check'"
-check "L3 with no prefix" 'send-keys -t =[^ ]*:h3 -l /goal finish statement b, proven by its check$' cat "$STUB_DIR/calls.log"
-check "L3 and then Enter" 'send-keys -t =[^ ]*:h3 Enter' cat "$STUB_DIR/calls.log"
+check "L3 with no prefix" 'send-keys -t =[^ ]*:=h3 -l /goal finish statement b, proven by its check$' cat "$STUB_DIR/calls.log"
+check "L3 and then Enter" 'send-keys -t =[^ ]*:=h3 Enter' cat "$STUB_DIR/calls.log"
 : > "$STUB_DIR/calls.log"
 out=$(cd "$W" && harness/boss.sh slash h1 "/goal x" 2>&1); rc=$?
 [ $rc -ne 0 ] && grep -q 'research' <<<"$out" && grep -q 'open' <<<"$out" && ok "L3 refused for an agent that is not on open, naming its profile" || no "L3 refused for an agent that is not on open, naming its profile" "$rc $out"
@@ -372,13 +385,13 @@ refute "L3 nothing was typed by a refusal" 'send-keys' cat "$STUB_DIR/calls.log"
 ( cd "$W" && harness/boss.sh remove h3 ) >/dev/null
 ( cd "$W" && harness/boss.sh slash h3 "/goal x" ) >/dev/null 2>&1 && no "L3 refused for a removed agent" || ok "L3 refused for a removed agent"
 ( cd "$W" && harness/boss.sh say h1 "hello" ) >/dev/null
-check "L3 say still marks the boss's text" 'send-keys -t =[^ ]*:h1 -l \[boss\] hello' cat "$STUB_DIR/calls.log"
+check "L3 say still marks the boss's text" 'send-keys -t =[^ ]*:=h1 -l \[boss\] hello' cat "$STUB_DIR/calls.log"
 check "L3 SKILL.md documents boss.sh slash" 'boss.sh slash' cat "$REPO/SKILL.md"
 fi
 
 # ---- L1, L2, L4: what the live profiles run measured, written down
 if want L; then
-mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"h1": "research", "h2": "allied", "h3": "open"}'; setup_wd
+mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"lead": "sealed", "h1": "research", "h2": "allied", "h3": "open"}'; setup_wd
 DENY='"permissionDecision": "deny"'
 for a in lead h1 h2 h3; do
   check "L4 the monitor refuses EndConversation ($a)" "$DENY" hook $a EndConversation '{}'

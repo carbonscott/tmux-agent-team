@@ -39,7 +39,7 @@ done
 
 # 2. An inline knob object, on top of a base
 mk_workdir lead h1 h2 h3 h4
-setcfg agent_profiles '{"h1": {"web": true}, "h2": {"subagents": true}, "h3": {"base": "research", "skills": true}, "h4": {"base": "open", "web": false}}'
+setcfg agent_profiles '{"lead": "sealed", "h1": {"web": true}, "h2": {"subagents": true}, "h3": {"base": "research", "skills": true}, "h4": {"base": "open", "web": false}}'
 setup_wd || no "setup.sh accepts knob objects"
 launch >/dev/null 2>&1
 check "an empty base is sealed: web alone gives exactly sealed plus the web tools" '^Bash Edit Glob Grep Read WebFetch WebSearch Write \| slash-commands-off$' tools_of h1

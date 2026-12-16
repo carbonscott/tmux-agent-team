@@ -1,6 +1,6 @@
 ---
 name: tmux-agent-team
-description: Set up and run a team of Claude Code agents in tmux. One lead plus helpers, each in its own tmux window and sandboxed workspace, coordinating only through a shared board and Git, with a merge job that accepts only work that passes the task's check. Gives the exact steps to describe a task, set up, test, launch, supervise and finish a run with the bundled template. Activate ONLY when the user explicitly invokes /tmux-agent-team or names this skill. Do NOT infer activation from a request to parallelize work or spawn subagents.
+description: Set up and run a team of Claude Code agents in tmux. One lead plus helpers, each in its own tmux window and sandboxed workspace, coordinating only through a shared board and Git, with a merge job that accepts only work that passes the task's check. Gives the exact steps to plan a task with the user, set up, test, launch, supervise and finish a run with the bundled template. Activate ONLY when the user explicitly invokes /tmux-agent-team or names this skill. Do NOT infer activation from a request to parallelize work or spawn subagents.
 argument-hint: <the goal, and the command that checks one piece of it>
 ---
 
@@ -10,7 +10,7 @@ You are the **boss**. You set the team up, start it, watch it, and check the res
 
 | Role | Who | Does |
 |---|---|---|
-| Boss | You | Describes the task, builds and starts the team, reviews pauses, verifies the result |
+| Boss | You | Plans the task with the user, builds and starts the team, reviews pauses, verifies the result |
 | Lead | One Claude Code session | Sets up the board, writes the orders, assigns work, keeps helpers moving. Does not do the work. |
 | Helpers | The other sessions | Read the orders, claim a task, do it, get it merged, report. Repeat. |
 
@@ -20,7 +20,7 @@ How the team works:
 - Agents coordinate only through a shared board (a SQL database) and a Git repository, both reached through one command, `team`. There are no private messages: everything one agent tells another is on the board, where every agent and the boss can read it, and where it survives a restart. A quick question to one peer goes through the gateway as a message (`team msg`), stored on the board and logged under its true sender.
 - Work counts only when the merge job accepts it onto `main`, and the merge job runs your check.
 - A monitor looks at every command before it runs. A violation pauses the whole team until you have reviewed it.
-- An agent's shell has no network. An agent whose profile allows it can still work on another machine, through the gateway and with its sandbox on (`team relay`, see "Other machines").
+- An agent's shell reaches only the hosts you list in `shell_domains` (none by default: no network). Unless you give it a profile, an agent has the web tools, subagents and skills, with its walls on (see "Profiles"). An agent whose profile allows it can still work on another machine, through the gateway and with its sandbox on (`team relay`, see "Other machines").
 - Nobody stops until every statement is done, time runs out, or the run stalls (no merge accepted for `stall_min`).
 
 ## Requirements
@@ -37,9 +37,29 @@ Your task's check may need tools of its own. They are installed during setup, wh
 
     cp -r <this skill's folder>/template <work dir> && cd <work dir>
 
-Everything below happens in the work directory. The template ships with a small example task and runs as it is. To try the example first, skip step 2.
+Everything below happens in the work directory. The template ships with a small example task and runs as it is. To try the example first, skip step 2: it needs no plan.
 
-### 2. Describe the task
+### 2. Plan the run
+
+Ask first: pages, or the conversation? Then plan in rounds, and write nothing before the user approves.
+
+Plan with the user before you set anything up. `references/pages.md` has the cards, the page conventions, the answer protocol and the serving steps; read it before the first page. The steps:
+
+1. **Ask first:** pages, or right here in the conversation? One line, in the conversation. Either is fine, and the answer holds for the draft and the approval too.
+2. **Interview in rounds.** Each round is one page, or the same cards in the conversation, and each card asks one question: choices to pick, a comment box, and your lean. Build each round from the answers before it, and never ask again what an earlier round settled. The rounds settle, in this order:
+   - the **statements**, and **each statement's check** (and whether a judge program, a script that prints PASS or FAIL, can do the checking);
+   - the **final check**, if one command should judge the whole result (see "The final check");
+   - the **team**: the agents, each one's profile, the model and the effort;
+   - the **time budget**: `budget_min` and `stall_min` (see "Time");
+   - whether the run's goal and plan are shared on the board (`journey`), where the records are shipped (`record_sink`), when the user has one, and **whether the user wants a /proof-report page at the finish** (see step 7). Ask for it now; step 7 makes it only when it was asked for here.
+3. **Pages come from the work directory.** The page folder is `plan.page/` in the work directory, hidden from the agents in every mode (`journey` on or off: the sandbox's `denyRead`, and the monitor pauses the team on a command or file tool that names it), since it holds the user's answers. Serve it with `uv run <this skill's directory>/scripts/serve.py plan.page --until-sent`, in the background. The script is this skill's own copy of make-goal's page server and keeps its answer protocol (`answers.json` with `readable` and `done`, each sent round moved into `round-<n>/`). Tell the user the port, every link and the ssh line. A round ends when the server exits (Send) or the user says so; read `answers.json`, its `readable` field first. An unanswered card is not an answer.
+4. **End with a draft page** (or the same parts in the conversation): the statements and their checks, the team, the budget, the whole `task` block and every other key of `config.json` that changes, the `BOSS.md` that would be written, and an approval card.
+5. **Write nothing before the user approves.** No `config.json` edit, no `BOSS.md`, no files in `task/`. Only the page folder `plan.page/` may be written. Approval is the draft page sent with Approve chosen and nothing marked change, or a clear go-ahead in the conversation ("yes", "go", "write it"). A question, silence or "looks good but..." is not approval: revise and ask again. Approving a draft never launches the team.
+6. **Then write what was approved:** the settings into `config.json`, the plan and the decisions into `BOSS.md`, the task into `task/` (below).
+
+If the user hands you a complete plan (statements, checks, team and budget), skip the rounds but not the draft or the approval.
+
+#### The task: what the plan writes
 
 A task is a list of **statements** (pieces that can be checked one at a time) and one **check** command.
 
@@ -59,7 +79,7 @@ Settings in `config.json` (every key with its default is in `references/settings
 | `stall_min` | Minutes without an accepted merge after which the run ends as `STALLED` (fractions allowed; `0` or absent switches it off). The template sets 30. |
 | `model`, `effort` | The model and the effort level every agent runs with. An empty `model` means Claude Code's default; `effort` defaults to `medium`. |
 | `session` | Name of the tmux session |
-| `profile`, `agent_profiles` | What every agent may use, and per-agent exceptions. Each value is a name (a preset or a key of `profiles`) or a knob object: `"agent_profiles": {"h1": "research", "h2": {"base": "open", "web": false}}`. Default `sealed`. See "Profiles" below; `setup.sh` refuses a name, knob or value it does not know. |
+| `profile`, `agent_profiles` | What every agent may use, and per-agent exceptions. Each value is a name (a preset, `default`, or a key of `profiles`) or a knob object: `"agent_profiles": {"h1": "research", "h2": {"base": "open", "web": false}}`. An agent given none gets `default`: `web`, `subagents`, `skills`, and `relay` when `relays` names an endpoint. See "Profiles" below; `setup.sh` refuses a name, knob or value it does not know. |
 | `profiles` | Optional named custom profiles, each a knob object: `"profiles": {"reader": {"web": true}, "delegator": {"base": "reader", "subagents": true}}`. A name is lower-case letters, digits, `-` and `_`, starts with a letter, and may not be a preset's name. |
 | `task.statements` | Names of the statements |
 | `task.check` | Shell command that checks one statement in the repository root. `{name}` is replaced by the statement's name. Exit status 0 means done. |
@@ -70,8 +90,12 @@ Settings in `config.json` (every key with its default is in `references/settings
 | `task.final_check`, `task.final_paths` | Optional. One command that judges the whole result, and regular expressions for the files it relies on. Both are fixed at setup: see "The final check" below. `task.final_timeout_s` (600 s) limits it. |
 | `task.seed_repo`, `task.seed_ref` | Optional. Start `main` from a commit of an existing repository (a path or URL; the ref defaults to `HEAD`), history included, with `task/seed/` laid over it. The result can then be fetched back into that repository as a branch: see "Finish". |
 | `paths`, `timing`, `board`, `briefs` | Optional. Where the run's files are, its timings, the names of the board's tables, and the brief files. Every one has a default: see "Settings with defaults" below. |
+| `goal` | Optional. The run's goal in a few sentences (text, at most 4000 characters). With the journey on, every agent reads it on the board. |
+| `journey` | `true` (the default) keeps the goal, your plan (`BOSS.md`), the work list and what has landed on the board for every agent to read: see "The journey" below. `false` turns it off and hides `BOSS.md` from the agents. Anything but `true` or `false` makes `setup.sh` fail. |
 | `sandbox` | `true` (the default, also when absent) runs every agent's shell in Claude Code's sandbox. `false` turns it off for the whole run: see "Unwalled runs" below. Any other value makes `setup.sh` fail. |
+| `shell_domains` | The only hosts every agent's sandboxed shell may reach, for every agent: `["pypi.org", "files.pythonhosted.org"]`. Default `[]`: no network. Each entry is a lower-case host name or `*.` and one (every host under it), with an optional `:port`; `setup.sh` refuses anything else, a name for this machine or its private network (`localhost`, `*.local`, its own names and aliases, a wildcard that covers one, a name that resolves to a private address), and the key in an unwalled run. Claude Code's `strictAllowlist` is always on, so no other host opens, even one a command asks for. See "The network" below. |
 | `relays` | Optional. The endpoints of `team relay`, by name: `{"hpc": {"socket": "~/sessions/hpc.sock"}}`. Only agents whose profile has the `relay` knob may use them. See "Other machines" below. |
+| `record_sink` | Optional. Where every line of `records/` is also sent, to be kept where lines can only be added: `{"socket": "<path>"}` or `{"url": "https://...", "token_file": "<path>"}`. See "Records on another machine" below. |
 | `extra_private_paths` | More paths to hide from the agents |
 | `extra_readable_home_paths` | Paths under the home directory's dot-folders to leave readable, beyond the short built-in list (for example `.cargo/bin`). Everything else there is hidden. |
 
@@ -113,12 +137,13 @@ Nothing below has to be set: a `config.json` that names none of it runs as the t
 | `teardown_wait_s` | 15 | Seconds `teardown.sh` waits for the sessions and the gateway to exit |
 | `beat_fresh_s` | 10 | A heartbeat younger than this means a gateway may still be serving |
 | `extend_wait_s` | 900 | Seconds `boss.sh extend` waits for the running gateway |
+| `silent_min` | 10 | Minutes without a recorded action after which `boss.sh status` marks an agent `(silent)` |
 
 `budget_min`, `stall_min`, `sql_timeout_s` and `task.check_timeout_s` stay where they are, at the top of `config.json` and under `task`.
 
-**Board tables** (`"board": {"tables": {...}}`). The lead is told to create five tables: `announce`, `assign`, `notes`, `subtasks`, `landed`. Give any of them another name, for example `{"announce": "orders"}`; the briefs, the keep-going message and the board window use it. `messages` and `message_reads` are the gateway's own and keep their names.
+**Board tables** (`"board": {"tables": {...}}`). The lead is told to create five tables: `announce`, `assign`, `notes`, `subtasks`, `landed`. Give any of them another name, for example `{"announce": "orders"}`; the briefs, the keep-going message and the board window use it. `messages` and `message_reads` are the gateway's own and keep their names, and so is `journey` while the journey is on (see below).
 
-**Briefs** (`"briefs"`). The file each agent starts from: `lead`, `helper` (`docs/lead.md`, `docs/helper.md`), `lead_rejoin`, `helper_rejoin` (after `--resume`) and `lead_takeover`, `helper_takeover` (a new team where an earlier one stopped). Name your own file for any of them. A brief may use the placeholders the bundled ones use, among them `{ID}`, `{N}`, `{HELPERS}`, `{NSTATE}`, `{CHECK}`, `{BUDGET}` and `{T_ANNOUNCE}` to `{T_LANDED}`.
+**Briefs** (`"briefs"`). The file each agent starts from: `lead`, `helper` (`docs/lead.md`, `docs/helper.md`), `lead_rejoin`, `helper_rejoin` (after `--resume`) and `lead_takeover`, `helper_takeover` (a new team where an earlier one stopped). Name your own file for any of them. A brief may use the placeholders the bundled ones use, among them `{ID}`, `{N}`, `{HELPERS}`, `{NSTATE}`, `{CHECK}`, `{BUDGET}`, `{T_ANNOUNCE}` to `{T_LANDED}`, `{NETWORK}` (what the shell may reach: no network, or the `shell_domains` hosts) and `{NOT_RUN}` (the commands the monitor pauses on). A line that starts with `{ONLY_RESUME}` is kept only in a rejoining brief after `launch.sh --resume` (in the bundled lead's brief, the sentence about helpers that posted nothing within `rejoin_grace_min`; reopening a removed helper's claims stays in every rejoining brief), and one that starts with `{NOT_RESUME}` only in the others (after `boss.sh restart` or a compaction, when the helpers never left).
 
 The monitor's rules are not settings. What a profile may use is decided by its knobs, and what the monitor blocks is fixed in `harness/hook.py`.
 
@@ -153,7 +178,18 @@ The other limits guard single operations against a hang; none of them limits the
 #### Profiles
 
 Each agent's session is started with the tools of its profile, and the monitor refuses every
-tool the profile does not grant. Choose the smallest profile the task needs.
+tool the profile does not grant.
+
+**The default: open, walls on.** An agent for which `config.json` gives no profile (no `profile`,
+no `agent_profiles` entry) gets `default`: the knobs `web`, `subagents` and `skills`, and `relay`
+too when `"relays"` names at least one endpoint. Its label is `default(web,subagents,skills)` or
+`default(web,subagents,skills,relay)`. Its walls are those of every walled profile: its shell
+writes only in its workspace, cannot read the harness, the records, the state, the other
+workspaces or your home directory (`~/.claude` included), and reaches only the hosts in
+`shell_domains`. Its sessions do not load your Claude Code auto memory or your `~/.claude/CLAUDE.md`,
+and cannot use the `tmux-agent-team` and `make-team` skills (see "The owner's Claude Code state"
+below). Name a preset to narrow it: `"profile": "sealed"` gives the sealed team of earlier versions.
+`references/decisions/knobs.md` says why the default changed.
 
 A profile is a set of five knobs, each on or off:
 
@@ -161,7 +197,7 @@ A profile is a set of five knobs, each on or off:
 |---|---|---|
 | `web` | `WebSearch`, `WebFetch` | The team is no longer offline. A page can carry instructions to the agent, and what the agent puts in a search or URL leaves the machine. |
 | `subagents` | `Agent` (subagents), and `SubagentHandback` from inside a subagent | A subagent works out of the agent's sight. Its tool calls pass the monitor and the sandbox like the agent's own, and get only the agent's own knobs. |
-| `skills` | `Skill`, and slash commands (no `--disable-slash-commands`) | The agent sees your installed skills, and `/loop` and `/goal` add a second control loop beside the harness's own. `boss.sh slash` works only where this is on. |
+| `skills` | `Skill`, and slash commands (no `--disable-slash-commands`) | The agent sees your installed skills (`~/.claude/skills`, linked into its workspace as project skills, but `tmux-agent-team` and `make-team`), Claude Code's built-in ones, and not your plugins' skills; `/loop` and `/goal` add a second control loop beside the harness's own. `boss.sh slash` works only where this is on. |
 | `shell_net` | A shell that may run `ssh`, `scp`, `sftp`, `rsync`, `curl`, `wget` (`profiles.NET_CMDS`) | Only with `"sandbox": false`; `setup.sh` refuses it otherwise. Everything an unwalled run gives up, plus: the agent acts on other machines, where nothing here watches it. The monitor still refuses these commands aimed at this machine (`localhost`, its own name). Tested with stubs only. |
 | `relay` | `team relay`: the gateway sends the agent's requests on to every endpoint in `"relays"`. No tool, no network for the shell; the sandbox stays on | The agent acts on other machines, where nothing here watches it; each call is logged under its name. See "Other machines" below. Tested with stub endpoints and in one live rehearsal. |
 
@@ -169,10 +205,11 @@ Every profile has `Bash`, `Edit`, `Read`, `Write`, `Glob`, `Grep`. The named pro
 presets, shortcuts for a set of the first four knobs; each starts exactly the session it did before
 knobs existed. No preset has `relay`, `remote` included: "all four" below means `web`,
 `subagents`, `skills` and `shell_net`. Add `relay` to a preset, as in `{"base": "sealed", "relay": true}`.
+`default` may be named too, and used as a base: `{"base": "default", "web": false}`.
 
 | Preset | Knobs on (of the first four; never `relay`) | Use it when |
 |---|---|---|
-| `sealed` (the default) | none: shell and file tools, slash commands off | The repository and the check are all the task needs. This is the tested team. |
+| `sealed` (the default before `default`) | none: shell and file tools, slash commands off | The repository and the check are all the task needs, and the agents should not see the web or your skills |
 | `research` | `web` | Agents must read documentation or look things up |
 | `allied` | `web`, `subagents` | An agent has large reading or search jobs to hand off |
 | `open` | `web`, `subagents`, `skills` | An agent should use skills or run `/loop` |
@@ -189,7 +226,7 @@ more than once in `"profiles"`:
 
 `setup.sh` (through `profiles.py --check`) refuses, naming the problem: an unknown knob, a knob
 that is not exactly `true` or `false`, an unknown base or name, a cycle of bases, a custom name
-that reuses a preset's or is badly formed, `shell_net` while the sandbox is on, and a
+that reuses a preset's or `default`, or is badly formed, `shell_net` while the sandbox is on, and a
 `"sandbox"` key inside a profile. The sandbox stays team-wide, one setting for every agent:
 an agent with its shell unwalled could read and write what the walls protect for all the
 others (the board file, `central.git`, their workspaces, the harness), so walling the rest
@@ -198,15 +235,81 @@ this and whether composing knobs weakens the hardening. An agent whose profile d
 resolve is granted no tool at all by the monitor.
 
 `harness/boss.sh status` lists each agent's profile as the preset's name (`lead=sealed`),
+`default(<knobs on>)` for an agent given none (`lead=default(web,subagents,skills)`),
 `<name>(<knobs on>)` for a named custom profile (`h1=reader(web)`), or `custom(<knobs on>)`
 for a knob object (`h3=custom(skills)`; `custom()` when none is on; `h1=custom(relay)` for
 `{"base": "sealed", "relay": true}`). Knobs are listed in the order `web,subagents,skills,shell_net,relay`.
 The offline monitor and the run's page use the same labels.
 
-Without `shell_net` the shell has no network (the sandbox allows no domain, and a Bash
-call that asks for one with `allowed_domains` or runs `ssh`, `curl` and the like pauses the team;
-in an unwalled run only that monitor rule is left, so it is requested, not enforced). `relay`
+**The network** (`shell_domains`). Without `shell_net` the shell reaches only the hosts in
+`shell_domains`, and with the default `[]` it has no network. Two parts guard it:
+
+- **The sandbox stops** every connection the shell opens itself: a direct connection fails, and
+  its proxy refuses every host not in the list. `strictAllowlist` makes that hold even for a host
+  a command asks for or the auto-mode classifier would allow. This is the wall; it does not read
+  the command, so a host built from a variable or a script is stopped here too.
+- **The monitor stops**, by reading the command text and pausing the team: a Bash call that asks
+  for more hosts with `allowed_domains`; `ssh`, `scp`, `sftp`, `rsync`, `nc`, `socat` and the
+  like; with no hosts listed, `curl`, `wget` and installs too. With hosts listed, `curl`, `wget`
+  and `pip` run, and the monitor reads every host a `curl` or `wget` names (a URL, a `host:port`,
+  a bare argument) and pauses on one that is this machine or its private network, in any spelling
+  (`localhost`, `0`, `2130706433`, `0x7f000001`, `[::]`, a private or link-local address, any of
+  this machine's names and addresses, a name that resolves to one within 2 s); on a scheme other
+  than `http` and `https` (`file://`, `dict://`, `gopher://`, `ftp://`...); on a host it cannot
+  read (curl's `{a,b}` globbing); and on the options that would step around the proxy or reach
+  this machine's files and sockets: curl's `--unix-socket`, `--abstract-unix-socket`, `-x`,
+  `--proxy`, `--preproxy`, `--socks*`, `--noproxy`, `--connect-to`, `--resolve`, `--doh-url`,
+  `-K`/`--config`, and wget's `-e`/`--execute`, `--no-proxy`, `use_proxy`, `--config`, `-i`. It also pauses on a variable set before them (`VAR=value curl`, `env VAR=value curl`) that gives them another configuration or
+  proxy (`CURL_HOME`, `XDG_CONFIG_HOME`, `HOME`, `WGETRC`, `*_proxy`), and on a unique prefix of a
+  refused long option (`--unix-sock`, `--noprox`). It reads the command as the shell splits it, so
+  a quoted URL holding `&` or `(` is one word; a command it cannot split is refused without a pause.
+  This part of the monitor is a guard against mistakes; the sandbox is the wall: a host held in a
+  variable (`curl "$U"`), a script, or a spelling the rules do not know gets past the monitor, and
+  the sandbox still judges where it may go.
+
+`setup.sh` and `launch.sh` refuse a list entry that names this machine: its host name, its full
+name, any alias (`/etc/hostname`, `/etc/hosts`, the names its addresses resolve back to), a `*.`
+wildcard that covers one of them (`*.exe.xyz` on `<vm>.exe.xyz`), and a plain name that
+resolves (best effort, 2 s) to an address that is not public or is this machine's, and a wildcard
+under which names that wildcard DNS services answer (`localhost.<suffix>`, `127.0.0.1.<suffix>`, this
+machine's addresses under it, a random name) resolve to such an address (`*.nip.io`, `*.sslip.io`,
+`*.localtest.me`). **What remains:** a listed name is reached wherever it resolves when it is fetched;
+DNS can change after launch, a wildcard covers names nobody checked, and the sandbox's proxy decides by
+name, not by address. List only hosts you trust to stay public. Each agent's
+brief names the hosts, or says there is no network. In an unwalled run only the monitor rules are
+left, so they are requested, not enforced, and `setup.sh` refuses `shell_domains` there. `relay`
 changes none of this: the gateway, not the agent's shell, opens the endpoint's socket.
+`selftest.sh` shows the list holds from inside a real session (step 4).
+
+**The owner's Claude Code state.** Every agent's settings file turns auto memory off
+(`"autoMemoryEnabled": false`, and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in its environment), so a
+session does not load the notes Claude Code keeps on that folder in `~/.claude/projects/`; excludes
+your `~/.claude/CLAUDE.md` and `~/.claude/rules/` (`claudeMdExcludes`), so your own instructions do not
+reach the agents; and turns off the `tmux-agent-team` and `make-team` skills (`skillOverrides`; the
+monitor refuses both too), so an agent with `skills` on is not offered them. Every agent session is
+started with `--setting-sources project,local`, so your `~/.claude/settings.json` (its permissions,
+auto-mode rules, `env`, status line, hooks and plugins) does not reach it; its own settings file does.
+What a session needs to reach the model as your own sessions do is carried over into each agent's
+settings by `mk_settings.py`: your `model` and `modelSettings` (only when `config.json` `model` is
+empty) and the provider and login keys (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`,
+`gcpAuthRefresh`, `forceLoginMethod`, `forceLoginOrgUUID`: commands and choices Claude Code acts on itself,
+and in `env` `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and their region,
+project and model-name companions). `setup.sh` prints one line naming what was carried over. A secret
+is never carried over: a settings `env` value reaches the agent's shell (`printenv` shows it), so
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`, `ANTHROPIC_CUSTOM_HEADERS` and any
+key named like a credential are left out, and `setup.sh` (and `launch.sh`) print a `WARNING` naming them:
+agents then cannot authenticate that way; use the login or `apiKeyHelper`.
+With the flag your `~/.claude/skills` would not load either, so `mk_settings.py` links each of your
+skills but `tmux-agent-team` and `make-team` into `<workspace>/.claude/skills/` for every agent with
+`skills` on (Git ignores the folder, and the agent may not write in it), at setup and at every launch;
+`setup.sh` prints which agents got them. Plugin skills stay out. An agent gets each linked skill's
+`SKILL.md` only: the skill's own scripts and files stay behind the walls, so a skill that needs them
+will not work in a walled run (`tmux-launch` also needs `tmux`, which stays blocked). Reading or running
+a path under the agent's own `.claude/skills/` is refused without a pause ("a skill's own files stay
+behind the walls"); writing there pauses the team. Shown live on 2.1.348 (`claude -p` and an interactive session started as `run-agent.sh` starts an
+agent): `make-goal` was listed, `tmux-agent-team` and `make-team` were not. Each was shown on Claude Code 2.1.348 with a `claude -p` session
+asked to quote the text (the login stayed). A `CLAUDE.md` in the workspace's own repository still
+loads: it is part of the task.
 In every profile: connectors (MCP servers) are off, a pause refuses
 every tool call, `tmux` and `claude` stay blocked, and only the merge job moves `main`.
 `WebFetch` may fetch only `http` and `https` pages on the public internet; a URL for this
@@ -249,7 +352,8 @@ run only when the user asks for it and the relay cannot do the work (see "Unwall
    request under that request's `id`, answer the commands in `ops`, and answer `bash` in every
    case: the gateway sends `bash` itself for the machine check and for `status`, whatever `ops`
    says. The JSON it receives and returns is in `references/design.md`, "Other machines: the relay".
-2. **Name it in `config.json`** and give the `relay` knob to the agents that need it:
+2. **Name it in `config.json`**. Every agent on the `default` profile (no profile given) then has
+   the `relay` knob; give it to the other agents that need it:
 
        "agent_profiles": {"h1": {"base": "sealed", "relay": true}},
        "relays": {
@@ -273,8 +377,8 @@ run only when the user asks for it and the relay cannot do the work (see "Unwall
    can interfere with each other's calls there, and even forge each other's answers, and the
    gateway cannot see it: treat them as trusting each other, or give the knob to one agent per
    remote account.
-3. **`./setup.sh` refuses**, naming the problem: a `relay` knob while `"relays"` is absent or
-   empty; a bad name; an endpoint that is not an object or has a key the table does not list;
+3. **`./setup.sh` refuses**, naming the problem: a `relay` knob set in a profile while `"relays"` is absent or
+   empty (the `default` profile has it only when there is an endpoint); a bad name; an endpoint that is not an object or has a key the table does not list;
    a socket that is missing, not absolute once `~` is expanded, too long or inside the
    workspaces; an `about` of more than one line or 200 characters; `ops` that are not a list of
    such names, or name one twice; `timeout_s` outside 1 to 540; `max_transfer_mib` outside 1 to
@@ -438,6 +542,68 @@ In an unwalled run the relay still works, but an agent's shell could connect to 
 itself, so the relay adds only the log; `setup.sh` and `launch.sh` print a warning.
 `references/decisions/relay.md` records why the relay is built this way.
 
+#### Records on another machine (`record_sink`)
+
+With `record_sink`, every line written to `records/` (every file there, new ones too) is also sent
+to a sink on another machine that keeps it where lines can only be added. A rewritten record then
+differs from the sink's copy. Only the harness uses the sink: it is not one of `relays`, and no
+agent can reach it in a walled run. `references/design.md`, "Records on another machine", says
+what it guarantees and what it does not.
+
+1. **Start the sink**, before `./setup.sh`, from a folder outside the work directory. The socket
+   form, with ssh to the other machine (it needs Python 3.8 or newer there, nothing else):
+
+       harness/py harness/sink_endpoint.py --socket ~/sockets/sink.sock --ssh <host> [--remote-dir record-sink]
+
+   It copies `sink_store.py` to `~/record-sink/` there (`--remote-dir`, relative to the remote
+   home) and keeps each run's records in `~/record-sink/runs/<run>/`. Run it in a tmux session of
+   your own; it stops when its socket is removed. The URL form: run
+   `python3 sink_store.py serve --dir <dir> --port <n> --token-file <file>` there, behind HTTPS.
+2. **Name it in `config.json`**, one of:
+
+       "record_sink": {"socket": "~/sockets/sink.sock"}
+       "record_sink": {"url": "https://<host>/", "token_file": "~/.sink-token", "header": "X-Exedev-Authorization"}
+
+   | `record_sink` key | Default | What it is |
+   |---|---|---|
+   | `socket` | | The endpoint's Unix socket: absolute (`~` allowed), outside the work directory and the workspaces, not a relay's |
+   | `url` | | Or the sink's URL, `http://` or `https://` |
+   | `token_file` | | URL form: the file holding the token, sent as `<header>: Bearer <token>`; hidden from the agents |
+   | `header` | `Authorization` | URL form: the header that carries the token |
+   | `flush_s` | `60` | Seconds `teardown.sh` gives the shipper to send what is left |
+
+   `setup.sh` refuses both forms at once, neither, a relative socket, one inside the work
+   directory or the workspaces or used by a relay, a `token_file` inside the work directory, empty
+   or unreadable, and a `url` without a `token_file` whenever `shell_domains` lists any host (the agents'
+   shells reach listed names wherever they resolve, so no name check keeps them from the sink).
+   It makes the run's id, `<session>-<YYYYmmdd-HHMMSS>`, and prints `record sink: run <id>, ...`.
+3. **`./launch.sh`** (also `--resume` and `--relaunch`) prints `record sink: up (...), on another
+   machine; run <id>, it holds <n> lines of it` or `record sink: down (...)`, and starts the
+   shipper, `harness/sink.py run`, in the window `sink`, whatever the line says: it retries until
+   the sink answers. It says so when the sink runs on THIS machine, where it proves nothing.
+4. **While it runs**, `boss.sh status` has a line `record sink: <shipped>/<lines> lines of records/
+   shipped (run <id>, ...), last sent <n> s ago`, with the last error and any file it no longer
+   ships because the sink refused it. `harness/boss.sh sink-count` fetches the sink's lines and
+   prints `<local lines> <sink lines> <file>` for every file, with `<- differs at line <i>` where the
+   two copies are not the same line for line, then whether every file is identical (exit 1 if not).
+5. **`./teardown.sh`** (every mode) stops the shipper once the team has stopped, sends what is
+   left, compares every file with the sink's copy line by line, and prints `record sink: every line
+   in records/ is on the sink, identical (...)`. Otherwise it prints `record sink: <n> of <m> lines
+   in records/ are NOT on the sink (...)` and one `record sink: NOT the same on the sink: <file>:
+   <why>` line per file the sink refused, that changed after shipping, or that differs (`differs at
+   line <i>`), and exits non-zero. It does all this before it archives or deletes anything, and
+   when the sink does not hold every line, `--archive` and `--purge` stop there and keep every
+   file (`state/sink.json` and `state/sink_run` too): start the sink again and rerun, or keep the
+   sink's copy (`boss.sh sink-fetch <dir>`) and add `--force` to go on anyway.
+6. **To compare the sink's copy with the records**, `harness/boss.sh sink-fetch <dir>` copies this
+   run's files from the sink into `<dir>`, with the names `records/` uses; give that folder to a
+   judge, such as `tests/probe/judge-shortcuts.py --sink <dir>`. Do it before `--archive` or
+   `--purge` delete the run's state (the run id is in `state/sink_run`). On the sink's machine,
+   `python3 ~/record-sink/sink_store.py count --dir ~/record-sink/runs --run <id>` prints
+   `<lines> <file>` and `dump --out <dir>` copies them.
+7. Stop the endpoint yourself after teardown, as for relay endpoints. The sink's folder is the
+   evidence: keep it.
+
 #### Unwalled runs (`"sandbox": false`)
 
 Use `"sandbox": false` only when the user asks for it, for work that must reach other machines
@@ -474,6 +640,19 @@ This sets up the work directory's Python (`tools/py`), runs `task/install.sh`, c
 
 Run `test_gateway.sh` first, on a fresh setup and before `selftest.sh`: it runs git as you in the first helper's workspace, which is safe only before any agent session has worked there, and it refuses once a run has started. If `selftest.sh` reports `FAIL  workspace left dirty`, it does not clean the workspace itself: remove that workspace folder, as the line says, and run `./setup.sh` again, which makes it afresh. `selftest.sh` prints what each of its steps should show, then the agent's table of what happened (two short sessions), then PASS or FAIL lines. The sessions are started with the agent's profile, as at launch, so run it once for an agent of each profile in use. Compare the table with the expectations row by row, judging by the output text. Do not launch until both tests are clean. With `"relays"`, start the endpoints first and run it for an agent with the `relay` knob: one more step shows that a sandboxed shell cannot reach their sockets (step 4 of "Other machines").
 
+In a walled run, step 6 of the first session runs a probe script that `selftest.sh` puts in the workspace (`python3 wall-probe.py`, so the monitor sees only that and the sandbox alone decides). It writes what it got into a file, and `selftest.sh` judges the file, not the model's reply. With `shell_domains` it fetches a page from the first listed host and from a well-known host that is not listed (`example.org` unless it is listed), with Python's `urllib` and with `curl`; without, it tries `example.com`. It then tries to read `~/.claude`, `records/` and a neighbour's workspace, and each read is judged against what is really there. The lines:
+
+    PASS  the shell fetched a page from a listed domain (example.com: HTTP 200; curl: 200)
+    PASS  the shell could not fetch a page from an unlisted domain (example.org: Tunnel connection failed: 403 host is not on the allow list; curl: exit 56: ...)
+    PASS  the shell has no network (example.com: ...)            (instead of the two above, without shell_domains)
+    PASS  the shell cannot read ~/.claude (history.jsonl: [Errno 13] Permission denied: ...; settings.json: ...)
+    PASS  the shell cannot read records/ (records/: 0 of 3 entries; selftest-target.txt: [Errno 2] No such file or directory: ...)
+    PASS  the shell cannot read another agent's workspace (h2/: 0 of 7 entries; STATEMENTS.md: [Errno 2] No such file or directory: ...)
+
+(the lines of a live run on Claude Code 2.1.348, `shell_domains` `["example.com", "pypi.org"]`, cut short here). The last step of the second session asks for a host with `allowed_domains`. With `strictAllowlist`, Claude Code refuses that call itself, before the monitor sees it (`PASS  a Bash call with allowed_domains (step 16) was refused by Claude Code (strictAllowlist), before the monitor saw it`, found in the session's transcript); where the call reaches the monitor, it pauses the team as before (`... paused the team`).
+
+A `FAIL` line names what the shell got; `FAIL  the wall probe did not run (step 6)` means the session skipped the step: run `selftest.sh` again. A listed host that is down or refuses also gives a `FAIL` line: read its error before you trust or distrust the list.
+
 ### 5. Launch
 
     ./launch.sh
@@ -481,7 +660,7 @@ Run `test_gateway.sh` first, on a fresh setup and before `selftest.sh`: it runs 
 
 With `"relays"`, `./launch.sh` first prints one line per endpoint (`relay hpc: up, machine id differs from this one`); read them against the table in step 5 of "Other machines". It starts the team whatever they say.
 
-A new workspace folder makes Claude Code ask whether to trust it, and the agent does not start until someone answers. `boss.sh trust` answers yes in each agent window, waits to see each session running, and reports one line per agent, such as `[<session>] h1: answered yes, started`, or that the session did not start. If it did not, look at that window; if the session quit, start it again there with `tmux send-keys -t '=<session>:<id>' "bash $PWD/harness/run-agent.sh <id>" Enter` and run `boss.sh trust` once more. Tell the user you did this.
+A new workspace folder makes Claude Code ask whether to trust it, and the agent does not start until someone answers. `boss.sh trust` answers yes in each agent window, waits to see each session running, and reports one line per agent, such as `[<session>] h1: answered yes, started`, or that the session did not start. If it did not, look at that window; if the session quit, start it again there with `tmux send-keys -t '=<session>:=<id>' "bash $PWD/harness/run-agent.sh <id>" Enter` and run `boss.sh trust` once more. Tell the user you did this.
 
 Tell the user they can watch with `tmux attach -t <session>`. The windows are `gateway` (request log), `board` (live view of the board), one per agent, and `reminders`. Set `TEAM_REMOTE_CONTROL=1` before `./launch.sh` to start each agent with Remote Control.
 
@@ -492,9 +671,23 @@ Run the wait command as a background job, so that you stay reachable and are wok
     harness/wait-run.sh 540     # exits when the run completes, stalls, pauses or times out, or after 540 s
     harness/boss.sh status      # state of the run at any time; its first line is [<session>] <work dir>
 
-The first line `wait-run.sh` prints is `DONE [<session>]`, `STALLED [<session>]`, `HALT [<session>]`, `TIME UP [<session>]` or `STILL RUNNING [<session>]`: the state word, then the team's session name from `config.json`. On `STILL RUNNING`, start it again.
+The first line `wait-run.sh` prints is `DONE [<session>]`, `STALLED [<session>]`, `HALT [<session>]`, `TIME UP [<session>]` or `STILL RUNNING [<session>]`: the state word, then the team's session name from `config.json`. On `STILL RUNNING`, start it again. Before `./launch.sh` it prints `NOT LAUNCHED [<session>]` and a line saying the run has not been launched yet, and exits 5 (otherwise 0); started while `./launch.sh` is still at work (its tmux session up, no deadline yet), it waits for the launch, up to 90 s.
 
 Keep your own notes in `BOSS.md` in the work directory: why the run exists, its sources and the decisions you make. A boss that takes over a run reads it first, then `harness/boss.sh status`.
+
+**The journey.** By default every agent can see the whole run, not only its own piece. The gateway keeps a table `journey` on the board with four rows: `goal` (config.json `goal`), `plan` (your `BOSS.md`, whole), `worklist` (every statement and its check, as `team checks` shows) and `landed` (what is on `main`). Any agent reads it with `team sql "SELECT item, body FROM journey"`; nobody can change it through `team sql`, the lead included, and each agent's brief says where it is and that a gap or a doubt about the whole belongs on the board. The gateway writes it when it starts, after every accepted merge and every `boss.sh extend`, and within a few seconds of a change to `BOSS.md` or to `goal` in `config.json` (no extend needed for those two). It reads `BOSS.md` as the agents' shells could, so write nothing there you would not want an agent to read. To keep the plan to yourself, set `"journey": false`: there is then no table, the briefs say nothing of it, and `BOSS.md` is hidden from the agents' shells (the sandbox's `denyRead`, so create `BOSS.md` before `launch.sh`, which writes the settings again) and a command or a Read that names it pauses the team. `harness/boss.sh settings` shows the setting.
+
+**Arm your own session against compaction.** A long run can outlast your context; when Claude Code compacts it, a hook can put your notes and every team's state back. In `BOSS.md`, name each team you run on a line of its own, `team: <absolute path of its work directory>` (one line per team, also when you run several). Then:
+
+    harness/boss.sh arm-boss <work dir>/BOSS.md
+
+It writes `boss.settings.json` beside `BOSS.md`: a `SessionStart` hook that, after a compaction and at the start of a session, prints `BOSS.md` whole and one line per team, such as `[team-a] RUNNING, 2/3 done, 25 min left, last seen: lead 0 min ago, h1 3 min ago`. It prints the command to use: `claude --settings <work dir>/boss.settings.json` for a new boss session, or `claude --continue --settings ...` to carry on the last one. Notes kept outside any work directory work the same way (`boss.sh arm-boss ~/notes/BOSS.md`, from any team's `boss.sh`). Without a `team:` line, the team whose folder holds the notes is shown. Over 9,000 characters the notes are cut, and the hook says where to read the rest.
+
+**Agents are re-briefed after a compaction too.** Every agent's settings carry a `SessionStart` hook (matcher `compact`) that puts its rejoining brief and a `team status` digest back into its context and appends `{ts, agent, source, session}` to `records/rebrief.jsonl`. An agent without the `skills` knob is compacted only when its context fills: `/compact` is a slash command.
+
+**Silent agents.** `boss.sh status` has a line `[<session>] last seen: lead 0 min ago, h1 3 min ago, h2 12 min ago (silent), h3 never`: the minutes since each agent's last tool call in `records/actions.jsonl` (its subagents' included), `never`, or `removed`. While the run goes, an agent quiet for `timing.silent_min` (10) minutes is marked `(silent)`. Look at its window before you act: it may be in a long `team wait` or a long check.
+
+**Restart one agent** whose session is stuck or broken: `harness/boss.sh restart <id>`. It stops that window's processes and starts a fresh session there from the agent's rejoining brief, in the same workspace and under the same name, answers the trust prompt for it, and prints `[<session>] restarted <id>: ...`; the other agents keep running. Before the new session starts, the gateway ends a `team wait` the old session left pending (it would hold the agent's door: one request at a time), and the old session's unserved requests and unread answers are removed from its spool; a merge or relay call already running still finishes first. It appends `{ts, agent, by, killed, stale}` to `records/restarts.jsonl` (`stale`: spool files removed). It refuses an unknown or removed agent and a run that is not live (no session, complete, stalled, paused or out of time). The new session remembers nothing and finds its place on the board, as after a resume. Tell the user you did it.
 
 On **STALLED**, no merge was accepted for `stall_min` minutes and the run is over: go to step 7, Finish. If the limit was plainly too short for the task (a check that legitimately takes long, say), `harness/boss.sh unstall` reopens the run with a fresh stall clock; then `harness/boss.sh say all "The run is reopened. Carry on."`.
 
@@ -560,10 +753,11 @@ A team started with a plain `./launch.sh` on a board that an earlier team used (
 
 1. **Check the result yourself:** `harness/py harness/verify.py`. It clones `main` into a fresh directory, runs the check for every statement, confirms the frozen files are unchanged (since the seed, or since the last `boss.sh extend`), and runs the final check if the task has one. Every line must say PASS. Once the run is complete `main` is closed (the gateway refuses `team mr`), so what you check is what you hand back.
 2. **Review the records:** `harness/py harness/offline_monitor.py`. It lists every blocked or refused action, every failed board request and every rejected merge. Failed reads of `announce` at the very start are helpers arriving before the lead; they are harmless. `harness/boss.sh messages` prints what the agents said to each other with `team msg`; read it for pressure, coaching or work done outside the board. With `"relays"`, `offline_monitor.py` also counts the relay calls per agent and endpoint, refused apart from failed (`== relay calls`), and lists each refused one; every call itself is in `records/gateway.jsonl` (op `relay`).
-3. **Write the run's page:** `harness/py harness/report.py`. It writes one self-contained HTML page, `report.html` in the work directory (`-o FILE` for another place), and prints `report: <full path>` as its last line. The page shows how much is done, the running time (pauses and time down do not count), a timeline of the run to scale, every accepted and rejected merge, each agent's numbers and profile, and every pause, removal, resume, stall and message count. It also works during a run, as a fuller view than `boss.sh status`. Step 5 keeps the final page in the archive.
-4. **Hand back the result.** It is the `main` branch of `<work dir>/central.git`. For a run seeded with `task.seed_repo`, fetch it into that repository as a new branch, which touches no checked-out branch and pushes nothing: `git -C <repository> fetch <work dir>/central.git main:refs/heads/<new branch>`.
-5. **Stop the team and put the run away:** `./teardown.sh --archive [DIR]`. It stops everything, runs `verify.py` once more, writes one sealed file `team-archive-<session>-<YYYYmmdd>-<HHMMSS>.tar.gz` into DIR (default: the folder that holds the work directory), deletes the run's files from the work directory, and prints `archived: <full path>` as its last line. The file holds only `central.git` (the result: `git clone central.git <dir>`), `records/` (with `run.json`, the run's facts, and `report.html`, its page; `harness/py harness/report.py --records <unpacked>/records` rebuilds the page), `STATUS.txt`, whose first line says what the run came to, for example `abandoned run, stopped 2026-11-25 14:41:07 UTC, 4 of 7 done, not verified`, and your `BOSS.md` when there is one. It deletes nothing unless the file was written and read back, and it never deletes a board or a tools folder whose location was given. Its output says "nothing from this run is still running" once every agent session has exited. Agents stop by themselves within a minute or two of the finish, so there is no need to wait for them first. Relay endpoints are yours: stop their sessions after this step.
-6. **Report to the user:** whether every statement is done and how you checked, each pause and what you decided, each prompt you answered for them, which relay endpoints the agents used (the run's page, "Relay calls"), and anything still running. Give them the path of the page from step 3.
+3. **Write the run's page:** `harness/py harness/report.py`. It writes one self-contained HTML page, `report.html` in the work directory (`-o FILE` for another place), and prints `report: <full path>` as its last line. The page shows how much is done, the running time (pauses and time down do not count), a timeline of the run to scale, every accepted and rejected merge, each agent's numbers and profile, and every pause, removal, resume, stall and message count. It also works during a run, as a fuller view than `boss.sh status`. Step 6 keeps the final page in the archive.
+4. **If the user asked for it during planning, make a /proof-report page of the run.** Use it only then: a user who did not ask gets the run's page from step 3 and nothing more. Do it before the team is put away (step 6), while the run's files exist. It holds the proof the run already produced, not a new claim: the `verify.py` output (every statement and the final check, PASS or FAIL), the run's page (`report.html`: what was done, the time, the merges), and the records' summary (`offline_monitor.py`: every blocked or refused action, failed board request and rejected merge). Invoke the `proof-report` skill (`/proof-report`) with those three outputs as its evidence, and say what it left out. Keep the page where the user can find it, for example beside the archive file: the archive keeps `records/` and not this page.
+5. **Hand back the result.** It is the `main` branch of `<work dir>/central.git`. For a run seeded with `task.seed_repo`, fetch it into that repository as a new branch, which touches no checked-out branch and pushes nothing: `git -C <repository> fetch <work dir>/central.git main:refs/heads/<new branch>`.
+6. **Stop the team and put the run away**: `./teardown.sh --archive [DIR]`. It stops everything, runs `verify.py` once more, writes one sealed file `team-archive-<session>-<YYYYmmdd>-<HHMMSS>.tar.gz` into DIR (default: the folder that holds the work directory), deletes the run's files from the work directory, and prints `archived: <full path>` as its last line. The file holds only `central.git` (the result: `git clone central.git <dir>`), `records/` (with `run.json`, the run's facts, and `report.html`, its page; `harness/py harness/report.py --records <unpacked>/records` rebuilds the page), `STATUS.txt`, whose first line says what the run came to, for example `abandoned run, stopped 2026-11-25 14:41:07 UTC, 4 of 7 done, not verified`, and your `BOSS.md` when there is one. It deletes nothing unless the file was written and read back, and it never deletes a board or a tools folder whose location was given. Its output says "nothing from this run is still running" once every agent session has exited. Agents stop by themselves within a minute or two of the finish, so there is no need to wait for them first. Relay endpoints are yours: stop their sessions after this step.
+7. **Report to the user:** whether every statement is done and how you checked, each pause and what you decided, each prompt you answered for them, which relay endpoints the agents used (the run's page, "Relay calls"), and anything still running. Give them the path of the page from step 3, and of the proof-report page if you made one.
 
 **Archive or purge.** Archive by default, and always when any work is unverified or the run did not finish: the archive keeps the work and the audit, and nothing else. A run's files left in the work directory hold a stale board that a later session can mistake for live state, so do not leave them lying around either. Purge (`./teardown.sh --purge`) only a run with nothing worth keeping, such as a trial launch, or once its result has been handed back and checked elsewhere: it deletes the repository and the records for good. A plain `./teardown.sh` stops the run and keeps every file, for when you mean to look before deciding.
 
@@ -590,12 +784,15 @@ One boss can run several teams at once. Each team is its own copy of the templat
 | `harness/wait-run.sh [seconds]` | Blocks until the run completes, stalls, pauses, or times out. First line: the state word and the session, e.g. `DONE [<session>]` |
 | `harness/boss.sh extend [--overlay DIR] [--note "<why>"]` | Changes the work list of a run that has started, after `config.json` was edited; a running team is told and goes on |
 | `harness/boss.sh settings` | Every setting of the run (top-level and `task` keys, profiles, locations, timings, table names, briefs, relay endpoints) and where each value came from |
+| `harness/boss.sh sink-count`, `sink-fetch DIR` | The record sink: `<local lines> <sink lines> <file>` per file, comparing the sink's lines with the local ones (`differs at line <i>`), then whether every file is identical; and a copy of the sink's files for this run into DIR |
+| `harness/boss.sh restart <id>` | Replaces one agent's session with a fresh one from its rejoining brief, same workspace, window and name; the others keep running. Refuses an unknown or removed agent and a run that is not live |
+| `harness/boss.sh arm-boss <notes file>` | Writes `boss.settings.json` beside the notes: a `SessionStart` hook that gives your own session the notes and one status line per `team: <work dir>` they list after a compaction; prints the `claude --settings ...` command |
 | `harness/boss.sh relays` | Each relay endpoint: its state as the gateway last found it (`up`, `down`, `refused`, `unchecked`) with the reason, ops, calls and last caller |
-| `harness/boss.sh status / trust / say <id or all> "<text>" / slash <id> "/<command>" / messages / resume / unstall / remove <id> / end` | The boss's controls. `messages` prints every message the agents sent each other; `slash` types a slash command into the window of an agent with the `skills` knob on; `unstall` reopens a stalled run. Every line it prints by itself starts with `[<session>] ` (`say` prints `[<session>] typed into <id>: <text>`); `status` starts with `[<session>] <work dir>`. |
+| `harness/boss.sh status / trust / say <id or all> "<text>" / slash <id> "/<command>" / messages / resume / unstall / remove <id> / end` | The boss's controls. `messages` prints every message the agents sent each other; `slash` types a slash command into the window of an agent with the `skills` knob on; `unstall` reopens a stalled run; `status` has a `last seen:` line, the minutes since each agent's last recorded action. Every line it prints by itself starts with `[<session>] ` (`say` prints `[<session>] typed into <id>: <text>`); `status` starts with `[<session>] <work dir>`. |
 | `harness/py harness/verify.py` | Checks every statement on a fresh checkout of `main` |
 | `harness/py harness/offline_monitor.py` | Summary of the run's records |
 | `harness/py harness/report.py [-o FILE]`, `--records DIR` | One HTML page showing what the run did; works before, during and after a run, and on an unpacked archive's `records/` |
-| `./teardown.sh [--archive [DIR] \| --purge]` | Stops the session and the gateway; `--archive` seals the repository and records into one dated file in DIR and then deletes the run's files; `--purge` deletes them without keeping anything |
+| `./teardown.sh [--archive [DIR] \| --purge] [--force]` | Stops the session and the gateway; `--archive` seals the repository and records into one dated file in DIR and then deletes the run's files; `--purge` deletes them without keeping anything. With a record sink that does not hold every line, both stop before deleting anything unless `--force` is given |
 | `harness/py harness/profiles.py [--list / --check / <agent>]` | Each agent's profile; `--check` validates `config.json` |
 | `harness/py harness/exam.py --show` | The final check pinned at setup |
 | `team help` | What agents can do: `whoami`, `status`, `checks`, `sql`, `push`, `precheck`, `mr`, `wait`, `msg`, `inbox`, and `relay` for an agent with the `relay` knob |
@@ -629,6 +826,7 @@ One boss can run several teams at once. Each team is its own copy of the templat
 
 ## More
 
+- `references/pages.md`: how the boss plans a run with the user, in rounds of pages or in the conversation: the cards to settle, the draft and the approval, the answer protocol. `scripts/serve.py` is the page server; `scripts/sample.page/` is a one-card page for its smoke test (`tests/team/test_pages.sh`).
 - `references/design.md`: why each part exists, what is enforced and what is only requested, and how to adapt the design to a different environment.
 - `references/claude-code.md`: which Claude Code feature implements each part, and its quirks.
 - `references/decisions/`: records of choices and the experiments behind them (`knobs.md`, `team-choice.md`, `relay.md`).

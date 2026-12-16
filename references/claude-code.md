@@ -7,16 +7,20 @@ Check flags and settings against your own version.
 |---|---|---|
 | Separate sessions | One `claude` process per tmux window, started with the brief as its first message | `harness/run-agent.sh`, `launch.sh` |
 | Profiles | `--tools` gets the list the profile's knobs grant (`Bash,Edit,Read,Write,Glob,Grep`, then `WebSearch,WebFetch` for `web`, `Agent` for `subagents`, `Skill` for `skills`); without `skills` the session also gets `--disable-slash-commands`. `shell_net` changes no flag; only the monitor treats it differently, so `remote` gets the same flags as `open`. `relay` changes no flag either: it only tells the gateway to carry `team relay` requests. `--strict-mcp-config` with no server keeps connectors off in every profile (a plugin's tools may still be offered; the monitor refuses them). The default, `sealed`, is `--tools Bash,Edit,Read,Write,Glob,Grep`: no web access, subagents, Claude Code's own cross-session messaging or connectors. Messages between agents go through the gateway instead (`team msg`) | `harness/profiles.py`, `harness/run-agent.sh` |
-| Walls | The shell sandbox, per agent: `denyRead` on the harness, records, state, task files, other workspaces and the rest of the home directory (every entry of `~/.claude` but `shell-snapshots/`, every dot-entry of `~` but a short list); no network domains, and the monitor refuses a Bash call that asks for some (`allowed_domains`) | `harness/mk_settings.py`, `harness/hook.py` |
+| Walls | The shell sandbox, per agent: `denyRead` on the harness, records, state, task files, other workspaces and the rest of the home directory (every entry of `~/.claude` but `shell-snapshots/`, every dot-entry of `~` but a short list); `network.allowedDomains` is `config.json` `shell_domains` (none by default) with `network.strictAllowlist: true`, and the monitor refuses a Bash call that asks for more (`allowed_domains`) | `harness/mk_settings.py`, `harness/hook.py` |
+| The owner's state kept out | `autoMemoryEnabled: false` and env `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (no auto memory), `claudeMdExcludes` with the path of `~/.claude/CLAUDE.md`, `skillOverrides` turning `tmux-agent-team` and `make-team` off | `harness/mk_settings.py`, `harness/run-agent.sh` |
 | Door | `team` writes a request file into `.gw/req` in the workspace and waits for the reply in `.gw/resp` | `bin/team` |
 | Other machines | `team relay` uses the same door; the gateway, outside the sandbox, connects to the endpoint's Unix socket. Each agent's settings carry `TEAM_RELAY_MAX_S` in `env`, the longest call an endpoint allows, so the client knows how long to wait | `bin/team`, `harness/gateway.py`, `harness/mk_settings.py` |
-| Board | One SQLite file in `state/`, opened only by the gateway. `me()` is a SQL function the gateway binds per agent; an authorizer limits what helpers may run, and refuses every write to the gateway's own tables (`messages`, `message_reads`) | `harness/gateway.py` (`Board`) |
+| Board | One SQLite file in `state/`, opened only by the gateway. `me()` is a SQL function the gateway binds per agent; an authorizer limits what helpers may run, and refuses every write to the gateway's own tables (`messages`, `message_reads`, and `journey` while config.json `journey` is on) | `harness/gateway.py` (`Board`) |
 | Merge job | Scratch worktree, path allowlist, the task's check inside bubblewrap with no network | `harness/gateway.py` (`do_mr`, `run_check`) |
 | Monitor | `PreToolUse` hook with fixed rules; auto mode's classifier, whose denials reach a `PermissionDenied` hook; both write the pause flag | `harness/hook.py`, `harness/denied.py` |
 | Keep going | `Stop` hook; a timer types a reminder into the lead's window. The hook lets agents stop once the run is done, out of time, paused or stalled (`state/STALLED`, written by the gateway) | `harness/keepgoing.py`, `harness/remind.sh` |
 | Pre-launch test | `selftest.sh [agent]` runs two short `claude -p` sessions with that agent's settings (Stop hook removed) and its profile's `--tools` and slash setting, from `profiles.py`, as `run-agent.sh` does. In a walled run with relay endpoints the second session also tries to connect to their sockets | `harness/selftest.sh` |
 | Rejoining after a crash | `launch.sh --resume` starts every agent as a new session (`run-agent.sh <id> --resume`) with the rejoining brief from `render.py --resume`; `claude --continue` is not used | `launch.sh`, `harness/runstate.py`, `docs/*-rejoin.md` |
 | Records | Hook and gateway logs in `records/`, which the sandbox hides | `harness/offline_monitor.py` |
+| After a compaction | A `SessionStart` hook with matcher `compact` runs `rebrief.py <agent>`: it appends `{ts, agent, source, session}` to `records/rebrief.jsonl` and prints a `[harness]` line, the rejoining brief (`render.py --compact`) and the `team status` text for that agent, computed by the gateway's own code (`gateway.status_view`) from the run's files, not through the agent's door (10 s limit), under 9,000 characters. Claude Code adds a hook's stdout to the model's context | `harness/mk_settings.py`, `harness/rebrief.py` |
+| Restarting one agent | `boss.sh restart <id>` stops the old session's processes and runs `tmux respawn-pane -k` on that agent's window with `run-agent.sh <id> --restart` (a new session, the rejoining brief); `claude --continue` is not used | `harness/boss.sh` |
+| The boss's own session | `boss.sh arm-boss <notes>` writes `boss.settings.json`, a `SessionStart` hook (matchers `compact` and `startup`) running `boss-hook.py <notes>`; the boss starts its own session with `claude --settings <that file>` | `harness/boss.sh`, `harness/boss-hook.py` |
 
 ## Quirks
 
@@ -77,20 +81,71 @@ Check flags and settings against your own version.
   profile, although the settings allow no domain. So `hook.py` pauses the team on a non-empty
   `allowed_domains`, and on any Bash parameter but `command`, `description`, `timeout` and
   `run_in_background` (the only ones the proof runs' 1,866 recorded calls carried, besides
-  `allowed_domains`). The last step of `selftest.sh` shows it before launch.
+  `allowed_domains`). The last step of `selftest.sh` shows it before launch. Since every agent's
+  settings have `strictAllowlist: true`, Claude Code 2.1.348 refuses such a call itself, before
+  the hook runs ("allowed_domains cannot widen network access in this session: the configured
+  sandbox allowlist is the whole allowlist here"), seen in a live `selftest.sh`; the monitor's
+  rule stays as a second lock. `selftest.sh` finds that refusal in the session's transcript
+  (`~/.claude/projects/<workspace path>/*.jsonl`, read only).
   In `remote` (sandbox off) the parameter would open nothing, so it is refused without a pause.
 - **`"sandbox": false` writes `"enabled": false` and keeps the rest.** In an unwalled run the
-  settings keep the `denyRead` list, the empty `allowedDomains` and both flags below; with
+  settings keep the `denyRead` list, the empty `allowedDomains` (`setup.sh` refuses `shell_domains` there) and both flags below; with
   `enabled` false Claude Code applies none of them, so the shell runs as the OS user with the
   network. The hooks and `env` are unchanged: hooks never ran inside the sandbox, and
   `GIT_CONFIG_GLOBAL=/dev/null` keeps every agent's Git on its own workspace config. In the
   owner's trials, the `bridge` CLI worked at once with the sandbox off; with it on, it failed
   on the Unix socket. Not yet run as a whole team.
+- **`network.strictAllowlist: true`** (Claude Code 2.1.348) makes `allowedDomains` the whole
+  list: Claude Code then refuses a Bash call's `allowed_domains` ("cannot widen network access in
+  this session") and the auto-mode classifier cannot add a host. It is written for every agent,
+  with or without `shell_domains`. Its text in the 2.1.348 binary also says that with it set in
+  `--settings`, the network values of a project's own `.claude/settings.json` are ignored.
+- **Auto memory, the user `CLAUDE.md` and skills are settings.** On 2.1.348, with `claude -p`
+  sessions asked to quote the text: in a project folder whose auto memory
+  holds notes) the memory index was quoted by a plain session and absent from one started with
+  `{"autoMemoryEnabled": false}` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`; the line of the user's
+  `~/.claude/CLAUDE.md` was absent with `{"claudeMdExcludes": ["<home>/.claude/CLAUDE.md"]}` and
+  present without it, while `--setting-sources project,local` did not drop it; with
+  `{"skillOverrides": {"tmux-agent-team": "off", "make-team": "off"}}` and `--tools Skill` both
+  skills were absent from the session's list and `make-goal` was there. Every session kept the
+  login. `mk_settings.py` writes all three.
+- **`--setting-sources project,local`** (2.1.348) leaves the user's `~/.claude/settings.json` out
+  of a session; a `--settings` file still loads. Shown live: a session whose Bash ran
+  `echo "X${ANTHROPIC_CUSTOM_MODEL_OPTION}X"` (a variable set only in the user settings' `env`, unset
+  in the caller) printed the value without the flag and `XX` with it; with it, `selftest.sh` on a
+  fresh setup with two `shell_domains` printed every PASS line (the agent's sandbox, hooks and
+  `strictAllowlist` from its `--settings` file all held), and an interactive `--permission-mode auto`
+  session in tmux started in auto mode, ran a Bash command and kept the login, with no prompt but
+  the folder-trust one. `run-agent.sh` and `selftest.sh` pass it. The user `CLAUDE.md` is not a
+  settings source (see above): `claudeMdExcludes` keeps it out, and `<config dir>/rules/**` with it,
+  where Claude Code's documentation says user-level rules are loaded from (not live-tested: no
+  rules folder on this machine). The flag also drops what the user settings carry for reaching the model:
+  `model`, `modelSettings`, `apiKeyHelper` and the like, and `env` such as `ANTHROPIC_BASE_URL`;
+  `mk_settings.py` copies those (and only those) into each agent's settings. And it drops the user's
+  skills: a `claude -p --tools Skill` session asked to list its skills named about 40 (the
+  `~/.claude/skills` ones and plugin skills among them) without the flag, and only the 16 built-in
+  ones with it (2.1.348). Project skills do load with it, links included: with one link per owner skill in
+  `<workspace>/.claude/skills/` (`mk_settings.py`), a session started as `run-agent.sh` starts an agent
+  listed `make-goal` and the other owner skills, and not the two left without a link.
 - **`autoAllowBashIfSandboxed` is false**, so that sandboxed commands are not approved
   automatically and the agents' commands go through auto mode.
 - **Stop hooks have a cap** on consecutive blocks, according to the documentation. The
   template raises it with `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`, and `keepgoing.py` lets an
   agent go if it stops six times in ninety seconds.
+- **A SessionStart hook's output after `/compact`** (seen live on 2.1.348, one plain session, not a team):
+  the hook's stdin has `"source": "compact"`, `session_id` and `transcript_path`. In the transcript
+  (`~/.claude/projects/<munged cwd>/<session>.jsonl`) the compaction is a record
+  `{"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted",
+  "compactMetadata": {"trigger": "manual", "preTokens": ..., "postTokens": ...}}`, then a `user` record with
+  `isCompactSummary: true`, then attachments; the hook's output is one of them, later in the file:
+  `{"type": "attachment", "attachment": {"type": "hook_success", "hookName": "SessionStart:compact",
+  "hookEvent": "SessionStart", "content": "<stdout>", "stdout": "<stdout>", "exitCode": 0, ...}}`, which the
+  model reads as `SessionStart:compact hook success: <stdout>` in a system reminder. Its timestamp
+  can be a few milliseconds before the boundary's: go by the order of the lines, not the clock.
+- **`/compact` is a slash command.** With `--disable-slash-commands` (every profile without the
+  `skills` knob) typing `/compact` gives `Unknown command: /compact` and nothing is compacted
+  (seen live on 2.1.348). Such agents are compacted only automatically, when their context
+  fills; for an agent with `skills`, `boss.sh slash <id> /compact` compacts it on demand.
 - **The brief is the first user message**, so that a classifier judging each action against
   what the user asked for can see that the door was authorized.
 - **Typing into a window takes two steps:** `tmux send-keys -l '<text>'`, a short pause,

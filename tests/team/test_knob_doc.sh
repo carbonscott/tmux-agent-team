@@ -30,7 +30,7 @@ mk_workdir lead h1 h2 h3
 setcfg profiles '{"reader": {"web": true}, "delegator": {"base": "reader", "subagents": true}}'
 setcfg agent_profiles '{"h1": "reader", "h2": {"base": "open", "web": false}, "h3": {}}'
 setup_wd || no "setup.sh accepts the documented example"
-check "profiles.py lists lead=sealed, as documented" '(^| )lead=sealed( |$)' sh -c "cd '$W' && python3 harness/profiles.py --list"
+check "profiles.py lists lead=default(web,subagents,skills), as documented" '(^| )lead=default\(web,subagents,skills\)( |$)' sh -c "cd '$W' && python3 harness/profiles.py --list"
 check "profiles.py lists h1=reader(web), as documented" 'h1=reader\(web\)' sh -c "cd '$W' && python3 harness/profiles.py --list"
 check "{\"base\": \"open\", \"web\": false} is subagents+skills, as documented" 'h2=custom\(subagents,skills\)' sh -c "cd '$W' && python3 harness/profiles.py --list"
 check "an empty object is custom(), as documented" 'h3=custom\(\)' sh -c "cd '$W' && python3 harness/profiles.py --list"

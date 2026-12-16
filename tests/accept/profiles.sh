@@ -22,8 +22,8 @@ PY
 hook() { rm -f "$W/state/HALT"; echo "{\"tool_name\":\"$2\",\"tool_input\":$3,\"cwd\":\"$W/ws/$1\"}" | python3 "$W/harness/hook.py" "$1"; }
 DENY='"permissionDecision": "deny"'
 
-mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"h1": "research", "h2": "allied", "h3": "open"}'; setup_wd; launch >/dev/null 2>&1
-check "sealed is the default: exactly the six tools, slash commands off" '^Bash Edit Glob Grep Read Write \| slash-commands-off$' tools_of lead
+mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"lead": "sealed", "h1": "research", "h2": "allied", "h3": "open"}'; setup_wd; launch >/dev/null 2>&1
+check "sealed (no longer the default; see tests/team/test_walls.sh): exactly the six tools, slash commands off" '^Bash Edit Glob Grep Read Write \| slash-commands-off$' tools_of lead
 t=$(tools_of h1)
 check "research adds the web tools" 'WebFetch.*WebSearch' echo "$t"
 check "research keeps the six" 'Bash Edit Glob Grep Read' echo "$t"

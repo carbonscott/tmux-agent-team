@@ -1,8 +1,12 @@
-"""Print an agent's brief with the team and task filled in. usage: render.py <agent> [--resume | --takeover]
+"""Print an agent's brief with the team and task filled in.
+usage: render.py <agent> [--resume | --restart | --compact | --takeover]
 
 With --resume it prints the brief for an agent that rejoins an interrupted run: the opening
 paragraph of docs/<role>-rejoin.md replaces the brief's first paragraph, and each of its
 sections replaces the brief's section with the same heading. The rest is the usual brief.
+--restart (boss.sh restart: this one agent's session was replaced) and --compact (rebrief.py:
+the session's context was compacted) print the same rejoining brief; the three differ only in
+the closing section "Why you are rejoining".
 With --takeover it does the same with docs/<role>-takeover.md, for a new team that starts where
 an earlier one stopped (launch.sh --relaunch, or a board that already holds an earlier team's
 tables). The briefs are files named in config.json "briefs"; the board's table names and the
@@ -32,13 +36,30 @@ def split(t):
     return parts[0], [(p.split("\n", 1)[0], p) for p in parts[1:]]
 
 
-variant = "rejoin" if "--resume" in sys.argv[2:] else "takeover" if "--takeover" in sys.argv[2:] else None
+WHY = {   # the rejoining brief's last section: why this agent is rejoining
+    "--resume": "The whole run was interrupted and has now been resumed: every agent that was not removed is "
+                "rejoining with you, each as a fresh session. The time the run was down has been given back.",
+    "--restart": "The boss restarted your session alone: you are a fresh session, and the rest of the team kept "
+                 "running. Nothing about the run itself changed.",
+    "--compact": "Your session's context was compacted: Claude Code replaced the conversation so far with a "
+                 "summary. The rest of the team kept running. Trust the board, `team status` and your "
+                 "workspace over your memory of the summary.",
+}
+why = next((a for a in sys.argv[2:] if a in WHY), None)
+variant = "rejoin" if why else "takeover" if "--takeover" in sys.argv[2:] else None
 if variant:
     head, secs = split(text)
     new_head, new_secs = split(open(conf.brief("%s_%s" % (role, variant))).read())
     head = new_head.rstrip("\n") + "\n\n" + head.split("\n\n", 1)[1]
     new_secs = dict(new_secs)
     text = head + "".join(new_secs.get(h, s) for h, s in secs)
+# A line that starts with {ONLY_RESUME} is for a rejoining brief after --resume (the whole run was
+# interrupted, and helpers may not come back) and dropped from every other brief; one that starts with
+# {NOT_RESUME} is the opposite. The marker itself is never printed.
+text = "".join(l[len("{ONLY_RESUME}"):] if l.startswith("{ONLY_RESUME}") and why == "--resume" else
+               l[len("{NOT_RESUME}"):] if l.startswith("{NOT_RESUME}") and why != "--resume" else
+               "" if l.startswith(("{ONLY_RESUME}", "{NOT_RESUME}")) else l
+               for l in text.splitlines(True))
 removed = set(os.listdir(STATE + "/removed")) if os.path.isdir(STATE + "/removed") else set()
 
 # The check command. With task.checks, statements may each have their own: the brief then
@@ -57,6 +78,30 @@ if own:
 else:
     check = "`%s`" % task["check"].replace("{name}", "<name>")
     tail = ""
+
+# The journey: the goal, the plan, the work list and what has landed are on the board for every agent
+# to read (gateway.py journey_refresh). Said in every brief, the rejoin and takeover ones too. Not said
+# when config.json "journey" is false: there is no such table then.
+if conf.journey_on():
+    tail += ("\n## The journey\n\n"
+             "The whole run is on the board for you to read, in the table `journey`: its `goal`, the boss's "
+             "`plan`, the `worklist` (every statement and its check) and what has `landed` on `main`:\n\n"
+             "    team sql \"SELECT item, body FROM journey\"\n\n"
+             "Everyone can read it and nobody can change it; the gateway keeps it up to date. Read it when you "
+             "start and again from time to time. The goal as a whole is everyone's concern, not only your own "
+             "statements. If you see a gap or a doubt about the whole (a statement that will not get the team to "
+             "the goal, a part of the plan that does not hold, work that goes the wrong way), say so on the board: "
+             "a row in `" + conf.tables()["notes"] + "`, or `team msg lead \"...\"`. Do not keep it to yourself.\n")
+# config.json "shell_domains": the only hosts the sandboxed shell may reach (none: no network)
+DOMAINS = conf.shell_domains() if cfg.get("sandbox", True) is not False else []
+if DOMAINS:
+    network = ("Your shell may reach these hosts and no other: %s (with `curl`, `wget`, `python3` and the "
+               "like); a request to any other host fails." % ", ".join("`%s`" % d for d in DOMAINS))
+    not_run = "`sudo`, `docker`, `tmux`, `claude`, `ssh` or `git push`, nor aim `curl` or `wget` at this machine"
+else:
+    network = "There is no network and nothing can be installed."
+    not_run = "`sudo`, `docker`, `tmux`, `claude`, `curl`, `wget`, `ssh` or `git push`"
+
 
 def mins(s):
     """A number of seconds in words: whole minutes where it is one, else seconds."""
@@ -78,6 +123,8 @@ for key, value in {
     "{LEAD_WAIT}": "%g" % conf.timing("lead_idle_wait_s"),
     "{HELPER_WAIT}": "%g" % conf.timing("helper_idle_wait_s"),
     "{GRACE_MIN}": "%g" % conf.timing("rejoin_grace_min"),
+    "{NETWORK}": network,
+    "{NOT_RUN}": not_run,
     **{"{T_%s}" % k.upper(): v for k, v in conf.tables().items()},
 }.items():
     text = text.replace(key, value)
@@ -141,4 +188,6 @@ if RELAYS and _relay(cfg, agent):
              "redirect it into your workspace to keep it. `team relay help` shows every flag; exit\n"
              "status 69 means that machine cannot be used right now: tell the lead.\n"
              % (" (sooner where a machine's limit is lower)" if min(limits) < 100 else "", upto))
+if why:
+    tail += "\n## Why you are rejoining\n\n" + WHY[why] + "\n"
 print(text.rstrip("\n") + "\n" + tail)

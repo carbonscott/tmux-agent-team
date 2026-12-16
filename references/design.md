@@ -19,7 +19,7 @@ has no size limit. The template has been run with four agents.
 | 2 | **A fixed finish line that a machine checks.** The goal is split into statements. Work counts only when the merge job accepts it onto `main`: it merges the branch, refuses changes outside the allowed paths, runs the check where agents cannot reach, then moves `main`. | Agents report success optimistically, and nobody can read every diff. The merge job turns "done" from a claim into a fact. |
 | 3 | **Identity comes from the channel.** Who sent a request is decided by where it arrived, never by a name the agent writes. | Records can be attributed, a claim means something, and orders can be told from notes. |
 | 4 | **One door out.** One command (`team`) for everything shared, served by a gateway outside the agents' reach that stamps identity, enforces limits and logs. | One place to enforce, one place to log. |
-| 5 | **Walls.** An agent writes only in its own workspace, cannot see the others or the harness, and has no network. Tools that cannot be walled are removed. | Without walls, rules 1 to 4 are only requests. |
+| 5 | **Walls.** An agent writes only in its own workspace, cannot see the others or the harness, and reaches no host but those the owner lists (`shell_domains`; none by default). Tools that cannot be walled are removed. | Without walls, rules 1 to 4 are only requests. |
 | 6 | **Check before acting, and fail closed.** A monitor sees every command and edit first. A block pauses the whole team until the boss has reviewed it. | A team that keeps running while you investigate has time to try the next thing. |
 | 7 | **Keep going until the check says done.** No agent may stop while statements are open and time remains, unless the run has stalled: no merge accepted for `stall_min`. | Agents stop early, after their own task or while waiting. The stall limit ends a team that is stuck instead of letting it idle until the budget is gone. |
 | 8 | **A cold start from a brief.** Each agent is a separate session that starts from a short written brief. A helper's brief says only where the orders are. | Inherited context is a private channel the board does not record. |
@@ -58,7 +58,7 @@ work directory, where the agents' sandbox and the merge job's sandbox can both r
 | Part | Status |
 |---|---|
 | Writes outside the workspace, reading other workspaces or the harness, network access, reaching tmux | Enforced for shell commands by the sandbox (tested from inside an agent session) |
-| No network for the shell, in every profile without `shell_net` | Enforced twice. The sandbox allows no domain. The monitor pauses the team on a Bash call that asks for network with `allowed_domains` (Claude Code 2.1.331 honoured that parameter: the shell fetched a page in all four profiles) or carries any parameter but `command`, `description`, `timeout` and `run_in_background`. The monitor rule is tested with stubs and by `selftest.sh` (its last step); not yet seen in a live session. |
+| The shell reaches only the hosts in `shell_domains` (none by default), in every profile without `shell_net` | Enforced by the sandbox: its proxy refuses every other host, and `strictAllowlist: true` (always written) makes it refuse a host a command asks for or the auto-mode classifier would allow. Not enforced: where a listed name leads. A name is reached wherever it resolves when it is fetched; DNS can change after launch, a wildcard covers names nobody checked, and the sandbox's proxy decides by name, not by address, so a listed name that comes to resolve to this machine or a private address is reached. List only hosts you trust to stay public. The sandbox is what stops a connection: it does not read commands, so a host in a variable or a script is stopped too. `setup.sh` and `launch.sh` refuse a list entry that is not a host name or `*.` wildcard; one that names this machine (`gethostname`, `getfqdn`, `/etc/hostname`, the names `gethostbyaddr` gives for its addresses, the names `/etc/hosts` maps to them, `.local` and the like); a wildcard whose suffix covers one of those names (`*.exe.xyz` on `<vm>.exe.xyz`); a plain entry that resolves within 2 s to an address that is not global or is this machine's (best effort: a name that does not resolve in time passes); a wildcard under which probe names resolve to such an address (`<suffix>`, `localhost.<suffix>`, `127.0.0.1.<suffix>`, `127-0-0-1.<suffix>`, this machine's IPv4 addresses dotted and dashed under it, a random label: what nip.io, sslip.io and localtest.me answer); and the key in an unwalled run. The monitor (text rules, a second guard) passes `curl` and `wget` with hosts listed, and pauses the team on one that names this machine or its private network: every host the command names (URLs, `host:port`, bare arguments) is judged like a `WebFetch` host, numeric spellings included (`0`, `2130706433`, `0x7f000001`, `[::]`); on a scheme other than `http` and `https`; on a host it cannot read (curl globbing); and on the options that step around the proxy or reach local files and sockets (curl `--unix-socket`, `--abstract-unix-socket`, `-x`/`--proxy`, `--preproxy`, `--socks*`, `--noproxy`, `--connect-to`, `--resolve`, `--doh-url`, `-K`/`--config`; wget `-e`/`--execute`, `--no-proxy`, `use_proxy`, `--config`, `-i`). It also refuses a unique prefix of those long options and a variable set before them that gives them another configuration or proxy (`CURL_HOME`, `XDG_CONFIG_HOME`, `HOME`, `WGETRC`, `*_proxy`), and splits the command as the shell does (a quoted URL with `&` or `(` is one word; a command it cannot split is refused without a pause). It is a guard against mistakes, not a wall: it does not see a host held in a variable or a script. It keeps `ssh`, `scp`, `sftp`, `rsync`, `nc` and `socat` blocked. Tested with stubs. `selftest.sh` step 6 fetches from a listed and an unlisted host from inside a real session and judges the file it writes: shown live on Claude Code 2.1.348 (`example.com` HTTP 200 with `urllib` and `curl`; `example.org` refused by the sandbox's proxy, `403 host is not on the allow list`), with `~/.claude` (`Permission denied`), `records/` and a neighbour's workspace (empty) unreadable in the same session. In that run Claude Code refused the `allowed_domains` call itself ("allowed_domains cannot widen network access in this session"), before the monitor saw it; `selftest.sh` reads that refusal from the session's transcript. With no hosts listed the rest of this row holds as before. Enforced twice. The sandbox allows no domain. The monitor pauses the team on a Bash call that asks for network with `allowed_domains` (Claude Code 2.1.331 honoured that parameter: the shell fetched a page in all four profiles) or carries any parameter but `command`, `description`, `timeout` and `run_in_background`. The monitor rule is tested with stubs and by `selftest.sh` (its last step); not yet seen in a live session. |
 | Reading the owner's files in the home directory (`~/.claude/history.jsonl`, `~/.claude/projects/`, credentials, any dot-folder) | Enforced for shell commands by the sandbox: every entry of `~/.claude` but `shell-snapshots/` and every dot-entry of `~` but the shell's own files, user-installed programs under `.local` and the uv and pip caches are hidden (`mk_settings.py`, run again at every launch). `~/.gitconfig` is hidden too, so the agents' environment sets `GIT_CONFIG_GLOBAL=/dev/null`. The monitor also pauses the team on the bare words `.claude` and `.ssh`, which a quoted or built path can get past. |
 | The three rows above, in an unwalled run (`"sandbox": false`) | Requested for that run, not enforced: the sandbox is off, so only the monitor's fixed rules stand between the shell and those places, and they judge the command text. See "An unwalled run" below for every guarantee that changes. |
 | Board permissions, statement time limit, atomic claims, one transaction per request | Enforced by the gateway (tested) |
@@ -75,9 +75,11 @@ work directory, where the agents' sandbox and the merge job's sandbox can both r
 | Pause when the model classifier denies an action | Built, never triggered in a run |
 | Paths given to the file tools (Read, Edit, Write, Glob, Grep) | Checked by fixed rules in `hook.py` only; never exercised, since agents used the shell |
 | Messages (`team msg`, `team inbox`) | Enforced by the gateway (tested with stubs, not yet in a real run): the sender is the spool the request came in by; unknown recipients, removed senders, a pause and the end of the time are refused; so is a body with a control or format character (an escape sequence or a carriage return could draw a forged header on the boss's screen), refused rather than cleaned so that what is stored under a sender's name is what it sent; every display (`team inbox`, `boss.sh messages`, the board window, the gateway window) also writes such characters as escapes and indents the lines of a body; the log holds every accepted message whole; `messages` and `message_reads` refuse every write, trigger, index, alter and drop through `team sql`, the lead's included. That an agent reads its inbox when `team status` says `unread messages` is only requested. |
+| The journey (config.json `journey`, default on; `goal`) | Enforced by the gateway (tested with stubs, not yet in a real run): the board's table `journey` holds `goal`, `plan` (BOSS.md), `worklist` and `landed`; it refuses every write, trigger, index, alter and drop through `team sql`, the lead's included, as `messages` does, and the gateway writes it through a gateway-owned transaction at start, after every accepted merge and extend, and when `config.json` or `BOSS.md` change (two stat calls a round). With `"journey": false` there is no table (a board that had one loses it at the next start), the briefs say nothing of it, and the shell sandbox and the monitor hide `BOSS.md`. That an agent reads it, and raises a doubt about the whole on the board, is only requested (the brief says so). |
 | Authorship of board rows | A helper's rows default to its own name, and every request is logged under the true sender. A helper can still type another name into a column; the log shows who really wrote it. |
 | Removing a helper | The gateway and monitor refuse it. Reopening its tasks is left to the lead. Never exercised. |
 | Agents isolated from the boss's account | Not enforced. All sessions run as one OS user with one login. The sandbox confines their shell commands; the agent processes themselves are outside it. |
+| The owner's Claude Code state kept out of the agents' sessions | Enforced by Claude Code settings in each agent's settings file (`mk_settings.py`): auto memory off (`autoMemoryEnabled: false`, and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in the settings' `env`, `run-agent.sh` and `selftest.sh`), so a session does not load `~/.claude/projects/<folder>/memory/`; the owner's `~/.claude/CLAUDE.md` and user-level rules (`~/.claude/rules/**`) excluded (`claudeMdExcludes`); the `tmux-agent-team` and `make-team` skills off (`skillOverrides`, and the monitor refuses both); the owner's `~/.claude/settings.json` not loaded at all (`--setting-sources project,local` in `run-agent.sh` and `selftest.sh`), so its `permissions.allow`, `autoMode` rules, `env`, `statusLine`, hooks and plugins do not reach an agent (shown live on 2.1.348: a user-settings `env` variable was gone, and `selftest.sh` with two `shell_domains` printed every PASS line with the flag). The login (`~/.claude/.credentials.json`) is not a setting and stays; what the settings hold for reaching the model (`model` and `modelSettings` when `config.json` names none, `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh`, `forceLoginMethod`, `forceLoginOrgUUID`, and non-secret `env` keys such as `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`/`VERTEX`, regions and project names) is copied into each agent's settings by `mk_settings.py`, and nothing else is (tested with stubs). Secrets are not: a settings `env` value reaches the agent's shell, so `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`, `ANTHROPIC_CUSTOM_HEADERS` and any key named like a credential stay out, with a `WARNING` at setup and launch. `apiKeyHelper` and the other auth commands are run by Claude Code itself; that their output is not put in the shell's environment is from Claude Code's documentation as remembered, not checked live. The flag also keeps the owner's `~/.claude/skills` and plugin skills out (seen live); for agents with the `skills` knob `mk_settings.py` links each owner skill but `tmux-agent-team` and `make-team` into `<workspace>/.claude/skills/` (git-excluded, `denyWrite`, the monitor pauses a write there), so they load as project skills (seen live: `make-goal` listed, the two team skills not). A skill's files beyond `SKILL.md` stay behind the walls: a Read, Glob or Grep under the agent's own `.claude/skills/`, or a shell command whose only `.claude` mentions are such paths, is refused without a pause; a write there pauses the team (tested with stubs). Shown on Claude Code 2.1.348 with `claude -p` sessions asked to quote the text: in a folder with auto memory the note was quoted without these settings and was absent with them; the user `CLAUDE.md` likewise; with `skillOverrides` the two skills were absent and `make-goal` present. The login stayed in each. Not yet seen in a team run. A `CLAUDE.md` inside the task's repository still loads (it is the task's); the agent processes run as the owner, so this is a matter of what Claude Code loads, not a wall. |
 | Resuming after a crash | `launch.sh --resume` refuses unless the run is interrupted and its files check out, and gives back the time down measured from the gateway's heartbeat (tested with stubs). That the lead reopens the claims of helpers that do not return is only requested by its rejoining brief. A real crash and resume has never been run. |
 | Putting a run away | `teardown.sh --archive` keeps only the repository, the records (with `run.json`, the run's facts, and `report.html`, its page) and `STATUS.txt`, writes beside the work directory and never into it, refuses to overwrite, and deletes nothing until the file has been read back. Tested with the stub tmux only; never used on a real run. Nothing stops a boss from leaving a run's files lying around instead. |
 | Locations of the run's files (`paths`, `TEAM_*` variables) | Resolved once by `setup.sh` and pinned in `paths.pin.json`; every script and hook then reads the pin. `setup.sh`, `launch.sh` and the pre-launch tests refuse a variable or a `paths` value that disagrees with it. The sandbox's hidden paths and the monitor's path rules are built from the pinned locations, so a moved state folder, records folder, board or neighbour's workspace is guarded as the default ones are (tested with stubs: the rules and the settings file, not from inside a session). |
@@ -103,6 +105,8 @@ work directory, where the agents' sandbox and the merge job's sandbox can both r
 | Agents that reach the same remote account | Not enforced. With no walls on that side, an agent's remote command can interfere with another agent's calls on the same account, up to stopping the endpoint's process there and answering another agent's request in its place, with the right id; the gateway cannot see it. Agents with the knob whose endpoints reach the same remote account must be treated as trusting each other; where that is not acceptable, give the knob to one agent per remote account. |
 | What comes back from the other machine | Passed through as the endpoint gives it. Output and error messages can name the other machine's absolute paths and user names (`--cwd nosuchdir` came back as an error naming the full remote path); the gateway cannot tell what to hide. |
 | Remote output in the records | Kept, as for every request: each relay record holds the first 1,500 characters of the remote stdout and stderr, so remote output and the start of every file an agent reads are in `records/` and in archives. Do not point an endpoint at a place whose contents must not be recorded. |
+| Records on another machine (`record_sink`) | The sink keeps every line the shipper sent it, and refuses any batch that would change a line it holds or leave a gap (tested with a local stub sink, through the real socket endpoint over a stub ssh and through the HTTP form; shown live against another machine over ssh). Not protected: a line written and then rewritten in `records/` before the shipper sent it, which it does within about a second (a last line without a newline waits 3 s). What keeps agents away from `records/` in that window is the walls and the monitor, as before. See "Records on another machine" below. |
+| The record sink out of the agents' reach | The sink is not one of `relays`, so the gateway never forwards to it. Its socket is outside the work directory and the workspaces (`setup.sh` refuses one inside, or one that is a relay's), and a sandboxed shell cannot open a Unix socket. For the URL form the shell reaches only the hosts in `shell_domains` (none by default); `setup.sh` refuses a sink URL without a `token_file` whenever `shell_domains` lists any host (a listed name reaches wherever it resolves, so a name or address comparison is not enough), and refuses an empty or unreadable token file (`sink_store.py serve` will not start with an empty one either). The token file is hidden from the shell (`denyRead`) and refused to the file tools, also to a `Grep` or `Glob` whose search root holds it. With the sink's host listed and a token set, an agent could still send requests there, but without the token they are refused. Requested only in an unwalled run, where `setup.sh` warns: an agent's shell could then add lines at the sink, though it still could not change one. |
 | A pause during a relay call | Not enforced for a call already sent: an endpoint has no cancel, so the call ends within its time plus 15 s and the next one is refused (tested with a stub endpoint, and in the live rehearsal). A pause that comes while a call waits for its endpoint's machine check stops it before it is sent (tested with a stub endpoint). |
 
 Exercised since: every profile, in the profiles proof run (one probe session per profile, and
@@ -190,13 +194,60 @@ What a resume does not cover: a lost disk (copy `central.git`, `records/` and a 
 under `state/ci/` is left behind; `main` moves only by one atomic ref update, so it is
 either merged or not), and an agent's train of thought.
 
+## Staying oriented: compaction, silent agents, one restart
+
+A long run outlives an agent's context. Claude Code then compacts it: the conversation so far is
+replaced by a summary, and the brief, the first user message, may be gone from it. Three parts
+keep the team and the boss oriented:
+
+- **After a compaction the brief comes back.** Every agent's settings carry a `SessionStart` hook
+  with matcher `compact` (`rebrief.py <agent>`). It prints one `[harness]` line, the rejoining
+  brief (its last section says the context was compacted) and the text `team status` gives that
+  agent, made by the gateway's own function (`status_view`) from the state folder, the board (read
+  only) and `central.git`, in the hook's process. It does not go through the agent's door: an agent
+  interrupted in the middle of `team wait` still holds its door, and a `team status` sent through it
+  waited behind the wait until the hook's 10 s ran out (seen in a live run, a lead compacted after
+  Escape). When the gateway's heartbeat (`state/heartbeat`) is older than `timing.beat_fresh_s` or
+  missing, the digest ends with a `GATEWAY SILENT` line, since a text read from files looks live
+  whether or not a gateway serves them. The whole stays under 9,000 characters, below Claude Code's 10,000 for one hook;
+  the opening paragraph, "Why you are rejoining", Limits and the digest (2,000 characters at most)
+  are always kept whole, and a brief too long loses whole middle sections instead, with a marker
+  that names them and says which board table holds the lead's orders. Each time it runs it appends `{ts, agent, source, session}`
+  to `records/rebrief.jsonl`, a record the agent cannot write. Hooks run outside the sandbox, as the
+  owner. Tested with stubs; the hook mechanism itself was seen live in one plain session (see
+  `claude-code.md`), not yet in a team. An agent without the `skills` knob cannot be compacted
+  on demand (`/compact` is a slash command); it is compacted when its context fills.
+- **The boss's own session can be armed the same way.** `boss.sh arm-boss <notes>` writes a
+  settings file with a `SessionStart` hook (after a compaction and at the start of a session) that
+  prints the notes file (`BOSS.md`) whole and one line per team it lists on `team: <work dir>` lines,
+  each from that team's own `seen.py --line` and tagged with its session. The boss starts its
+  session with `claude --settings <file>`; nothing arms it by itself.
+- **Silent agents show.** `boss.sh status` prints, for every agent, the minutes since its last
+  record in `records/actions.jsonl` (a tool call of its own or of one of its subagents, as the
+  monitor recorded it), `never` or `removed`, and marks `(silent)` one quiet for
+  `timing.silent_min` while the run goes. A silent agent may be thinking, waiting in `team wait`
+  (one tool call that lasts up to 110 s) or stuck; the line does not tell which.
+- **One agent can be restarted.** `boss.sh restart <id>` stops the processes of that agent's
+  window, respawns the window with `run-agent.sh <id> --restart` (a fresh session from the
+  rejoining brief, in the same workspace and under the same name) and leaves every other window
+  alone. Its records go on under the same name; `records/restarts.jsonl` holds `{ts, agent, by,
+  killed}`. It refuses an unknown or removed agent and a run that is not live (no session,
+  complete, stalled, paused or out of time). As with a resume, the new session remembers nothing:
+  it finds its place on the board and in its workspace. A process the old session had moved out
+  of its window's process tree (a daemon) is not stopped.
+
 ## Profiles
 
-The sealed team is the default because every wall in it has been tested from inside a
-session. Each wider profile adds one kind of reach and keeps every wall of the narrower
-one: the shell sandbox is identical in the first four (no network domains, and the monitor pauses the
-team on a Bash call that asks for one with `allowed_domains`), and the monitor
-refuses whatever the profile does not grant. `remote`, below, is the exception.
+An agent given no profile gets `default`: `web`, `subagents` and `skills`, and `relay` when
+`"relays"` names an endpoint. Open by default, walls on: the walls are what keep a lazy agent away
+from existing answers (other workspaces, the records, the owner's notes), and they stay on in every
+profile but `remote`; everything else that helps the work is on. Before, the default was `sealed`,
+because every wall in it had been tested from inside a session; the walls are the same in every
+walled profile, so the wider default gives up no wall (`references/decisions/knobs.md`, "Open by
+default, walls on"). Each wider profile adds one kind of reach and keeps every wall of the narrower
+one: the shell sandbox is identical in every walled profile (the hosts in `shell_domains`, none by
+default, and the monitor pauses the team on a Bash call that asks for more with `allowed_domains`),
+and the monitor refuses whatever the profile does not grant. `remote`, below, is the exception.
 
 A profile is a set of five knobs: `web` (`WebSearch`, `WebFetch`), `subagents` (`Agent`, and
 `SubagentHandback` from inside a subagent), `skills` (`Skill` and slash commands),
@@ -403,6 +454,57 @@ was refused; and `selftest.sh`'s socket step failed at socket creation in a real
 After the first review round, `selftest.sh` passed its socket step in two real sandboxed sessions.
 The fixes of the second round have been tested with stub endpoints only, and no recorded proof
 run has been made yet.
+
+## Records on another machine: the record sink
+
+The records are the audit, and they sit on the machine the agents work on. The walls and the
+monitor keep agents out of `records/`, but a record that only this machine holds can be
+changed by whatever gets past them, and nobody could tell. With `record_sink` in `config.json`,
+every line written to `records/` is also sent to a sink on another machine, which keeps it where
+lines can only be added. A copy that differs from the local file afterwards shows the change.
+
+Three programs, all standard-library Python:
+
+- **`harness/sink.py`, the shipper**, runs on this machine in the tmux window `sink` (started by
+  `launch.sh` in every mode). Once a second it looks at every regular file in `records/`, any
+  name, new ones included, and sends the complete lines the sink does not have yet, in order, as
+  `{"op": "append", "run": <run id>, "file": <name>, "from": <index of the first line>, "lines":
+  [...]}`. The run id, `<session>-<YYYYmmdd-HHMMSS>`, is made by `setup.sh` and kept in
+  `state/sink_run`. Its position (lines and bytes per file) is kept in `state/sink.json` after
+  each batch the sink took, so a restarted shipper sends nothing twice; a batch that was taken but
+  not yet written down is sent again, and the sink counts identical lines as done. A last line
+  with no newline (a `halt.<ts>.json` file is one) is sent once the file has not changed for 3 s.
+  When the sink cannot be reached, it tries again, waiting longer each time (15 s at most); when
+  the sink refuses a batch, it stops shipping that file and says so in `boss.sh status`. A file
+  that becomes shorter than what was shipped, or whose last line grows after being sent without
+  its newline, is not shipped any more either: the sink keeps the lines as they were sent.
+- **`harness/sink_store.py`, the sink**, runs on the other machine (Python 3.8 or newer, nothing
+  to install). It keeps `<dir>/<run>/<file>`. An `append` whose `from` is the number of lines the
+  file holds adds them; one whose `from` is lower is accepted only when every line it repeats is
+  identical (a resend), and otherwise refused: `refused: line <i> of <file> is already written;
+  lines can only be added`; one whose `from` is higher is refused as a gap. It never opens a
+  stored file except to append, and tries `chattr +a` on a new file as a second wall (that needs
+  the right to set the attribute, which a plain account usually lacks). Each answer carries the
+  sink's `/etc/machine-id`, so the shipper and `boss.sh status` say when the sink is this machine.
+  `count` and `read` serve `boss.sh sink-count` (which compares the lines themselves) and `sink-fetch`.
+- **`harness/sink_endpoint.py`, the socket form's endpoint**, runs on this machine, started by the
+  boss before launch. It listens on a Unix socket and runs `sink_store.py request` on the other
+  machine over ssh for each request, through one reused ssh connection; it copies `sink_store.py`
+  there when it starts. The machine is its `--ssh` argument and nothing else. The URL form needs no
+  endpoint: `sink_store.py serve` answers HTTP POSTs, and the shipper sends the token from
+  `token_file` as `<header>: Bearer <token>`.
+
+What it guarantees: every line the shipper sent is on the sink, unchanged, for as long as the
+sink's folder is kept; after `teardown.sh`, which stops the shipper and sends what is left in
+every mode (`flush_s`, 60 s, at most) and then compares every file with the sink's copy line by
+line, either every line of `records/` is on the sink and identical, or teardown exits non-zero,
+says how many lines are not there, and names every file the sink refused, that changed after
+shipping, or that differs (`differs at line <i>`), a rewrite of the same size included. What it does not: a line written and then changed before the shipper sent it
+(within about a second) reaches the sink changed; lines added at the sink by someone who can reach
+it are kept like the harness's own (only the harness's shipper is meant to reach it: it is not one
+of `relays`, its socket is outside the agents' reach, and in a walled run their shells can open no
+Unix socket and reach only the `shell_domains` hosts; a sink URL on one of those needs a token). The sink holds what the records hold, the start of remote output and of
+files agents read included: choose its folder with that in mind.
 
 ## Adapting it
 
