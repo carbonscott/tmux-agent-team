@@ -42,7 +42,7 @@ Four agents finish it in about two minutes.
 
 | Path | What it is |
 |---|---|
-| `SKILL.md` | The runbook the boss follows: describe a task, set up, test, launch, supervise, finish |
+| `SKILL.md` | The runbook the boss follows: describe a task, set up, hand the run to a boss session (`harness/launch-boss.sh`), test, launch, supervise, finish |
 | `template/` | The team, ready to copy: gateway and merge job, monitor hooks, briefs, scripts, and the example task under `template/task/` |
 | `references/design.md` | Why each part exists, what is enforced and what is only requested, how to adapt it |
 | `references/claude-code.md` | Which Claude Code feature implements each part, and its quirks |

@@ -20,7 +20,8 @@
 #                               A running team is told and goes on; see harness/extend.py
 #   boss.sh arm-boss <notes>    write boss.settings.json beside the boss's notes file (BOSS.md): a SessionStart hook
 #                               that prints the notes and one status line per team they list (team: <work dir>)
-#                               after a compaction; prints the claude command that uses it
+#                               at the start and after a compaction, resume or /clear; prints the claude command
+#                               that uses it (harness/launch-boss.sh arms the notes and starts that session in tmux)
 #   boss.sh settings            every setting of this run (locations, timings, table names, briefs)
 #   boss.sh relays              each relay endpoint (config.json "relays"): up, down, refused or unchecked, as the gateway
 #                               last found it, and its ops, calls and last caller
@@ -190,7 +191,7 @@ open(sys.argv[1]+'/restarts.jsonl','a').write(json.dumps(dict(ts=round(time.time
               say "$a" "The boss changed the work list. Run team status and team checks, bring in main (git fetch origin main && git merge origin/main) and read STATEMENTS.md again. The run goes on."
             done
           else p "no team is running: ./launch.sh --relaunch starts a new one on this work list"; fi;;
-  arm-boss) # a settings file for the boss's own session: a SessionStart hook (after a compaction, and at the start)
+  arm-boss) # a settings file for the boss's own session: a SessionStart hook (at the start, and after a compaction, resume or /clear)
           # that prints the notes file and one status line per team it lists (team: <work dir>); see boss-hook.py
           [ -f "${2:-}" ] || { p "refused: give the boss's notes file, e.g. boss.sh arm-boss $R/BOSS.md (it must exist)"; exit 1; }
           out=$("$R/harness/py" - "$R" "$2" <<'PY'
@@ -199,7 +200,7 @@ R, notes = sys.argv[1], os.path.abspath(sys.argv[2])
 cmd = "%s %s %s" % (shlex.quote(R + "/harness/py"), shlex.quote(R + "/harness/boss-hook.py"), shlex.quote(notes))
 hook = [{"type": "command", "command": cmd, "timeout": 120}]
 path = os.path.join(os.path.dirname(notes), "boss.settings.json")
-json.dump({"hooks": {"SessionStart": [{"matcher": "compact", "hooks": hook}, {"matcher": "startup", "hooks": hook}]}},
+json.dump({"hooks": {"SessionStart": [{"matcher": m, "hooks": hook} for m in ("compact", "startup", "resume", "clear")]}},
           open(path, "w"), indent=1)
 sys.path.insert(0, R + "/harness")
 bh = __import__("boss-hook")
@@ -209,11 +210,12 @@ print(" ".join(teams))
 PY
 ) || exit 1
           f=$(sed -n 1p <<<"$out"); teams=$(sed -n 2p <<<"$out")
-          p "wrote $f: a SessionStart hook (after a compaction, and at the start of a session) that prints $(cd "$(dirname "$2")" && pwd)/$(basename "$2") and one status line per team"
+          p "wrote $f: a SessionStart hook (at the start of a session, and after a compaction, resume or /clear) that prints $(cd "$(dirname "$2")" && pwd)/$(basename "$2") and one status line per team"
           if grep -qE '^\s*([-*]\s+)?team:' "$2"; then p "teams listed in it: ${teams:-none}"
           else p "it lists no team (lines 'team: <work dir>'), so the hook shows this one: ${teams:-none}. Add one line per team you run: team: $R"; fi
           p "start the boss session with:            claude --settings $f"
-          p "or carry on its last conversation with: claude --continue --settings $f";;
+          p "or carry on its last conversation with: claude --continue --settings $f"
+          p "or hand the run to a new boss session in tmux: harness/launch-boss.sh (SKILL.md, step 3)";;
   settings) "$R/harness/py" "$R/harness/conf.py" --show;;
   relays) "$R/harness/py" "$R/harness/relays.py" table;;
   sink-count) "$R/harness/py" "$R/harness/sink.py" count;;
