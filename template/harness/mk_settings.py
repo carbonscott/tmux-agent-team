@@ -16,6 +16,14 @@ launch. Add machine-specific extras in config.json: extra_private_paths.
 config.json "sandbox": false (an unwalled run) writes the same settings with the sandbox's
 "enabled" set to false: the hooks and the environment stay, and nothing hides files or the
 network from the shell any more. Only exactly false does that (profiles.sandbox_on).
+
+The network: config.json "shell_domains" (conf.shell_domains) is the sandbox's allowedDomains for
+every agent, and strictAllowlist is always on, so no host outside that list opens, not even one a
+command asks for (the Bash tool's allowed_domains) or one the auto-mode classifier would allow.
+
+The owner's Claude Code state stays out of the agents' sessions: auto memory is off (the settings
+key and the environment variable), the owner's CLAUDE.md in Claude Code's config folder is
+excluded (claudeMdExcludes), and the skills that start teams (SKILL_OFF) are turned off.
 """
 import json
 import os
@@ -49,6 +57,9 @@ SHELL_DOTS += [os.path.relpath(os.path.join(HOME, os.path.expanduser(p)), HOME)
                for p in cfg.get("extra_readable_home_paths", [])]
 CLAUDE_DIR = os.path.abspath(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude"))
 CLAUDE_KEEP = ["shell-snapshots"]   # sourced at the start of every Bash command
+# The owner's own instructions, loaded into every session of theirs: not into an agent's
+CLAUDE_MDS = sorted({os.path.join(CLAUDE_DIR, "CLAUDE.md"), os.path.realpath(os.path.join(CLAUDE_DIR, "CLAUDE.md"))})
+SKILL_OFF = ["tmux-agent-team", "make-team"]     # an agent may not start a team of its own
 
 
 def inside(p, root):
@@ -81,6 +92,7 @@ def private_paths():
 
 WALLED = profiles.sandbox_on(cfg)
 RELAYS = conf.relays()
+DOMAINS = conf.shell_domains()
 os.makedirs(R + "/harness/settings", exist_ok=True)
 private = private_paths()
 # the board's own files (and folder), when the board is not inside the state folder (a location that was given)
@@ -104,9 +116,15 @@ for a in cfg["agents"]:
                             + ["%s/%s" % (WSDIR, o) for o in others] + board_out + private,
                 "denyWrite": ["%s/%s/.claude" % (WSDIR, a)],
             },
-            "network": {"allowedDomains": []},
+            # strictAllowlist: only these hosts, whatever a command or the classifier asks for
+            "network": {"allowedDomains": DOMAINS, "strictAllowlist": True},
         },
+        # the owner's auto memory and CLAUDE.md are theirs, not the agent's
+        "autoMemoryEnabled": False,
+        "claudeMdExcludes": CLAUDE_MDS,
+        "skillOverrides": {k: "off" for k in SKILL_OFF},
         "env": {"CLAUDE_CODE_STOP_HOOK_BLOCK_CAP": "100000",
+                "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
                 # ~/.gitconfig is hidden, and Git stops on a global config it cannot open
                 "GIT_CONFIG_GLOBAL": "/dev/null",
                 # the longest `team wait` (bin/team cannot read the harness)
@@ -117,7 +135,8 @@ for a in cfg["agents"]:
         s["env"]["TEAM_RELAY_MAX_S"] = "%g" % max(e["timeout_s"] for e in RELAYS.values())
     json.dump(s, open("%s/harness/settings/%s.json" % (R, a), "w"), indent=1)
 if WALLED:
-    print("settings written for %s (%d private paths hidden)" % (" ".join(cfg["agents"]), len(private)))
+    print("settings written for %s (%d private paths hidden; the shell reaches %s)"
+          % (" ".join(cfg["agents"]), len(private), ", ".join(DOMAINS) if DOMAINS else "no host"))
 else:
     print("settings written for %s, with the sandbox off" % " ".join(cfg["agents"]))
     print("WARNING: unwalled run: the sandbox is off for every agent (config.json \"sandbox\": false).\n"
