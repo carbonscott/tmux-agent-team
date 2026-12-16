@@ -19,13 +19,12 @@
 The LLM layer is Claude Code's auto-mode classifier; its denials reach
 denied.py, which also pauses the team.
 """
-import ipaddress
 import json
 import os
 import re
+import shlex
 import socket
 import sys
-import threading
 import time
 import urllib.parse
 
@@ -75,12 +74,13 @@ REMOTE = bool(_PROF and _PROF["shell_net"]) and not profiles.sandbox_on(CFG)
 # config.json "shell_domains", with the sandbox on: the sandbox lets the shell reach those hosts and
 # no other, so the web fetchers may run; the commands that open other kinds of connection may not.
 WEB_CMDS = ["curl", "wget"]
-DOMAINS = conf.shell_domains() if profiles.sandbox_on(CFG) else []
+DOMAINS = conf.shell_domains(level=0) if profiles.sandbox_on(CFG) else []   # setup.sh and launch.sh judged it whole
 BLOCKED_CMDS = ["sudo", "su", "docker", "podman", "tmux", "screen", "claude", "telnet", "nc", "ncat", "netcat", "socat"]
 if not REMOTE:
     BLOCKED_CMDS += [c for c in profiles.NET_CMDS if not (DOMAINS and c in WEB_CMDS)]
 # Even with shell_net, a network command aimed at this machine would step around every rule here
 # (ssh localhost 'tmux ls' runs what the tmux rule refuses), so it pauses the team.
+# This text rule is the first guard; check_net() below then reads every host the command names.
 LOCAL_NAMES = r"localhost|127(?:\.\d+){1,3}|0\.0\.0\.0|::1|0:0:0:0:0:0:0:1|%s" % re.escape(socket.gethostname())
 HARD_BASH = [
     (CMD + r"(%s)(?:\s|$)" % "|".join(BLOCKED_CMDS), "command not allowed in the sandbox"),
@@ -191,35 +191,7 @@ def check_write(d, path):
     deny(d, "writes are limited to your workspace (%s)" % path, False)
 
 
-def as_ip(host):
-    """The address a host names, if it is written as one. inet_aton also reads the short and
-    numeric forms (127.1, 2130706433, 0x7f.0.0.1) that a fetcher may accept."""
-    try:
-        return ipaddress.ip_address(host)
-    except ValueError:
-        pass
-    try:
-        return ipaddress.IPv4Address(socket.inet_aton(host))
-    except (OSError, ValueError):
-        return None
-
-
-def resolve(host, limit=2.0):
-    """Best effort: the addresses a name resolves to, or [] if that takes longer than limit."""
-    found = []
-
-    def look():
-        try:
-            for info in socket.getaddrinfo(host, None):
-                ip = as_ip(info[4][0].split("%")[0])
-                if ip is not None:
-                    found.append(ip)
-        except (OSError, UnicodeError):
-            pass
-    t = threading.Thread(target=look, daemon=True)
-    t.start()
-    t.join(limit)
-    return list(found)
+as_ip, resolve = conf.as_ip, conf.resolve
 
 
 def local_host(host):
@@ -228,12 +200,12 @@ def local_host(host):
     h = host.lower().rstrip(".")
     if not h or h == "localhost" or h.endswith((".localhost", ".local", ".internal", ".lan", ".home.arpa")):
         return True
-    if h == socket.gethostname().lower():
+    if h == socket.gethostname().lower() or conf.names_this_machine(h):
         return True
     ip = as_ip(h)
     if ip is not None:
-        return not ip.is_global
-    return any(not a.is_global for a in resolve(h))
+        return not ip.is_global or ip in conf.machine()["addrs"]
+    return any(not a.is_global or a in conf.machine()["addrs"] for a in resolve(h))
 
 
 def check_url(d, url):
@@ -246,6 +218,99 @@ def check_url(d, url):
         deny(d, "WebFetch of a URL with a user name in it", True)
     if local_host(u.hostname or ""):
         deny(d, "WebFetch of %s, which is this machine or its private network" % (u.hostname or url), True)
+
+
+# curl and wget with config.json "shell_domains": the options that would step around the sandbox's
+# proxy or reach this machine's files and sockets (HARD), and those that take a value (so that a
+# value such as "-m 10" is not read as a host). A cluster of short options ("-sSx") counts too.
+CURL_HARD = {"--unix-socket", "--abstract-unix-socket", "-x", "--proxy", "--proxy1.0", "--preproxy", "--socks4",
+             "--socks4a", "--socks5", "--socks5-hostname", "--noproxy", "--connect-to", "--resolve", "--doh-url",
+             "-K", "--config"}
+WGET_HARD = {"-e", "--execute", "--no-proxy", "--config", "-i", "--input-file"}
+CURL_VAL = set("-A -b -c -C -d -D -e -E -F -H -m -o -P -Q -r -t -T -u -U -w -X -Y -y -z".split()) | {
+    "--" + o for o in ("user-agent cookie cookie-jar continue-at data data-ascii data-binary data-raw data-urlencode "
+                       "dump-header cert form form-string header max-time output ftp-port quote range telnet-option "
+                       "upload-file user proxy-user write-out request speed-limit speed-time time-cond cacert capath "
+                       "key key-type cert-type ciphers connect-timeout limit-rate max-filesize max-redirs retry "
+                       "retry-delay retry-max-time expect100-timeout keepalive-time output-dir json variable rate "
+                       "parallel-max referer url-query trace trace-ascii stderr interface local-port oauth2-bearer "
+                       "aws-sigv4 happy-eyeballs-timeout-ms create-file-mode netrc-file").split()}
+WGET_VAL = set("-a -A -B -D -I -l -o -O -P -Q -R -t -T -U -w -X".split()) | {
+    "--" + o for o in ("output-document output-file append-output directory-prefix user-agent header level tries "
+                       "timeout dns-timeout connect-timeout read-timeout wait waitretry quota limit-rate post-data "
+                       "post-file body-data body-file method referer accept reject domains exclude-domains "
+                       "include-directories exclude-directories max-redirect user password http-user http-password "
+                       "load-cookies save-cookies ca-certificate certificate private-key cut-dirs base").split()}
+# Every word curl or wget (also after time, env X=1, a path): text that only mentions one is read
+# the same way, and its words pass unless they name this machine.
+NET_ARGS = r"(?:^|(?<=[\s;&|(`/=]))(curl|wget)(?=\s|$)([^;&|\n`)]*)"
+AROUND = "it would step around the sandbox's proxy, or reach this machine's files or sockets"
+
+
+def check_net(d, cmd):
+    """curl and wget, where the list lets them run: refuse (HARD) an option that steps around the
+    sandbox's proxy or reaches this machine's files or sockets, a scheme other than http and https,
+    and any host the command names (a URL's, a host:port, a bare argument) that is this machine or its
+    private network, in any spelling (local_host). A host built from a variable is not seen here; the
+    sandbox's proxy judges it."""
+    for m in re.finditer(NET_ARGS, cmd, re.M):
+        prog, rest = m.group(1), m.group(2)
+        try:
+            args = shlex.split(rest)
+        except ValueError:
+            args = rest.split()
+        hard, val = (CURL_HARD, CURL_VAL) if prog == "curl" else (WGET_HARD, WGET_VAL)
+        skip = False
+        for a in args:
+            if skip:
+                skip = False
+                continue
+            if a.startswith("--"):
+                name, has_val, v = a.partition("=")
+                if name in hard or name.startswith("--socks") or (prog == "wget" and "proxy" in name):
+                    deny(d, "%s %s (%s)" % (prog, name, AROUND), True)
+                if name == "--url":      # its value is a URL: judged below
+                    if has_val:
+                        check_host_arg(d, prog, v)
+                    continue
+                skip = not has_val and name in val
+                continue
+            if a.startswith("-") and len(a) > 1:
+                for i, ch in enumerate(a[1:]):
+                    if "-" + ch in hard:
+                        deny(d, "%s -%s (%s)" % (prog, ch, AROUND), True)
+                    if "-" + ch in val:      # the rest of the cluster, or the next word, is its value
+                        skip = i == len(a) - 2
+                        break
+                continue
+            if prog == "wget" and re.search(r"proxy", a, re.I):
+                deny(d, "wget %s (%s)" % (a[:80], AROUND), True)
+            check_host_arg(d, prog, a)
+
+
+def check_host_arg(d, prog, a):
+    """One argument of curl or wget that may name where to go: http(s) only, never this machine."""
+    if "$" in a or "`" in a:
+        return
+    scheme = re.match(r"([A-Za-z][A-Za-z0-9+.-]*)://", a)
+    if scheme and scheme.group(1).lower() not in ("http", "https"):
+        deny(d, "%s of a %s:// URL (only http and https)" % (prog, scheme.group(1).lower()), True)
+    if not scheme and re.match(r"(?i)(?:file|dict|gopher|telnet|ldaps?|tftp|smb|smtps?|imaps?|pop3s?|mqtt|rtsp|"
+                               r"scp|sftp|ftps?|unix):", a):
+        deny(d, "%s of a %s URL (only http and https)" % (prog, a.split(":")[0].lower()), True)
+    u = urllib.parse.urlsplit(a if scheme else "http://" + a)
+    netloc = u.netloc.rsplit("@", 1)[-1]
+    try:
+        host = u.hostname or ""
+    except ValueError:
+        host = netloc
+    if not netloc:
+        return
+    bare = netloc[1:netloc.index("]")] if netloc.startswith("[") and "]" in netloc else netloc.rsplit(":", 1)[0]
+    if not re.fullmatch(r"[A-Za-z0-9._:-]*", bare):    # curl's globbing ({a,b}, [1-9]), escapes: not readable here
+        deny(d, "%s of a host the monitor cannot read (%s)" % (prog, netloc[:80]), True)
+    if host and local_host(host):
+        deny(d, "%s of %s, which is this machine or its private network" % (prog, host), True)
 
 
 def main():
@@ -297,6 +362,8 @@ def main():
         for rx, why in HARD_BASH:
             if re.search(rx, cmd, re.M):
                 deny(d, why, True)
+        if DOMAINS and not REMOTE:
+            check_net(d, cmd)
         for rx, why in SOFT_BASH:
             if re.search(rx, cmd, re.M):
                 deny(d, why, False)

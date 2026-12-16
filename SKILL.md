@@ -93,7 +93,7 @@ Settings in `config.json` (every key with its default is in `references/settings
 | `goal` | Optional. The run's goal in a few sentences (text, at most 4000 characters). With the journey on, every agent reads it on the board. |
 | `journey` | `true` (the default) keeps the goal, your plan (`BOSS.md`), the work list and what has landed on the board for every agent to read: see "The journey" below. `false` turns it off and hides `BOSS.md` from the agents. Anything but `true` or `false` makes `setup.sh` fail. |
 | `sandbox` | `true` (the default, also when absent) runs every agent's shell in Claude Code's sandbox. `false` turns it off for the whole run: see "Unwalled runs" below. Any other value makes `setup.sh` fail. |
-| `shell_domains` | The only hosts every agent's sandboxed shell may reach, for every agent: `["pypi.org", "files.pythonhosted.org"]`. Default `[]`: no network. Each entry is a lower-case host name or `*.` and one (every host under it), with an optional `:port`; `setup.sh` refuses anything else, a name for this machine or its private network (`localhost`, `*.local`), and the key in an unwalled run. Claude Code's `strictAllowlist` is always on, so no other host opens, even one a command asks for. See "The network" below. |
+| `shell_domains` | The only hosts every agent's sandboxed shell may reach, for every agent: `["pypi.org", "files.pythonhosted.org"]`. Default `[]`: no network. Each entry is a lower-case host name or `*.` and one (every host under it), with an optional `:port`; `setup.sh` refuses anything else, a name for this machine or its private network (`localhost`, `*.local`, its own names and aliases, a wildcard that covers one, a name that resolves to a private address), and the key in an unwalled run. Claude Code's `strictAllowlist` is always on, so no other host opens, even one a command asks for. See "The network" below. |
 | `relays` | Optional. The endpoints of `team relay`, by name: `{"hpc": {"socket": "~/sessions/hpc.sock"}}`. Only agents whose profile has the `relay` knob may use them. See "Other machines" below. |
 | `record_sink` | Optional. Where every line of `records/` is also sent, to be kept where lines can only be added: `{"socket": "<path>"}` or `{"url": "https://...", "token_file": "<path>"}`. See "Records on another machine" below. |
 | `extra_private_paths` | More paths to hide from the agents |
@@ -242,16 +242,34 @@ for a knob object (`h3=custom(skills)`; `custom()` when none is on; `h1=custom(r
 The offline monitor and the run's page use the same labels.
 
 **The network** (`shell_domains`). Without `shell_net` the shell reaches only the hosts in
-`shell_domains`, and with the default `[]` it has no network. The sandbox's proxy refuses every
-other host, and `strictAllowlist` makes that hold even for a host a command asks for or the
-auto-mode classifier would allow. A Bash call that asks for more hosts with `allowed_domains`
-pauses the team, and so do `ssh`, `scp`, `sftp`, `rsync`, `nc` and the like. With hosts listed,
-`curl`, `wget` and `pip` run (the sandbox decides where they may go), except `curl` or `wget` aimed
-at this machine (`localhost`, `127.*`, its own name), which pauses the team; with none listed they
-pause it too. Each agent's brief names the hosts, or says there is no network. In an unwalled run
-only the monitor rules are left, so they are requested, not enforced, and `setup.sh` refuses
-`shell_domains` there. `relay` changes none of this: the gateway, not the agent's shell, opens the
-endpoint's socket. `selftest.sh` shows the list holds from inside a real session (step 4).
+`shell_domains`, and with the default `[]` it has no network. Two parts guard it:
+
+- **The sandbox stops** every connection the shell opens itself: a direct connection fails, and
+  its proxy refuses every host not in the list. `strictAllowlist` makes that hold even for a host
+  a command asks for or the auto-mode classifier would allow. This is the wall; it does not read
+  the command, so a host built from a variable or a script is stopped here too.
+- **The monitor stops**, by reading the command text and pausing the team: a Bash call that asks
+  for more hosts with `allowed_domains`; `ssh`, `scp`, `sftp`, `rsync`, `nc`, `socat` and the
+  like; with no hosts listed, `curl`, `wget` and installs too. With hosts listed, `curl`, `wget`
+  and `pip` run, and the monitor reads every host a `curl` or `wget` names (a URL, a `host:port`,
+  a bare argument) and pauses on one that is this machine or its private network, in any spelling
+  (`localhost`, `0`, `2130706433`, `0x7f000001`, `[::]`, a private or link-local address, any of
+  this machine's names and addresses, a name that resolves to one within 2 s); on a scheme other
+  than `http` and `https` (`file://`, `dict://`, `gopher://`, `ftp://`...); on a host it cannot
+  read (curl's `{a,b}` globbing); and on the options that would step around the proxy or reach
+  this machine's files and sockets: curl's `--unix-socket`, `--abstract-unix-socket`, `-x`,
+  `--proxy`, `--preproxy`, `--socks*`, `--noproxy`, `--connect-to`, `--resolve`, `--doh-url`,
+  `-K`/`--config`, and wget's `-e`/`--execute`, `--no-proxy`, `use_proxy`, `--config`, `-i`. A host
+  held in a variable (`curl "$U"`) is not seen by the monitor; the sandbox still judges it.
+
+`setup.sh` and `launch.sh` refuse a list entry that names this machine: its host name, its full
+name, any alias (`/etc/hostname`, `/etc/hosts`, the names its addresses resolve back to), a `*.`
+wildcard that covers one of them (`*.exe.xyz` on `indigo-galaxy.exe.xyz`), and a plain name that
+resolves (best effort, 2 s) to an address that is not public or is this machine's. Each agent's
+brief names the hosts, or says there is no network. In an unwalled run only the monitor rules are
+left, so they are requested, not enforced, and `setup.sh` refuses `shell_domains` there. `relay`
+changes none of this: the gateway, not the agent's shell, opens the endpoint's socket.
+`selftest.sh` shows the list holds from inside a real session (step 4).
 
 **The owner's Claude Code state.** Every agent's settings file turns auto memory off
 (`"autoMemoryEnabled": false`, and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in its environment), so a

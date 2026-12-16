@@ -35,12 +35,14 @@ endpoints of `team relay` ("relays", each with the keys in RELAY) are read when 
 The record sink ("record_sink", with the keys in SINK) is read by harness/sink.py, the shipper.
 """
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import shlex
 import socket
 import sys
+import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import profiles  # noqa: E402
@@ -408,24 +410,157 @@ def sink(c=None):
     return out
 
 
-    
+def as_ip(host):
+    """The address a host names, if it is written as one. inet_aton also reads the short and
+    numeric forms (0, 127.1, 2130706433, 0x7f000001, 0x7f.0.0.1) that a fetcher may accept."""
+    h = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    try:
+        return ipaddress.ip_address(h.split("%")[0])
+    except ValueError:
+        pass
+    try:
+        return ipaddress.IPv4Address(socket.inet_aton(h))
+    except (OSError, ValueError):
+        return None
 
-def domain_problems(c):
-    """What is wrong with config.json "shell_domains": one line each."""
+
+def _within(fn, limit):
+    """Run fn in a thread; what it returned, or None if it took longer than limit seconds."""
+    out = []
+
+    def run():
+        try:
+            out.append(fn())
+        except (OSError, UnicodeError, ValueError):
+            pass
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(limit)
+    return out[0] if out else None
+
+
+def resolve(host, limit=2.0):
+    """Best effort: the addresses a name resolves to, or [] if that takes longer than limit."""
+    def look():
+        found = []
+        try:
+            for info in socket.getaddrinfo(host, None):
+                ip = as_ip(str(info[4][0]))
+                if ip is not None:
+                    found.append(ip)
+        except (OSError, UnicodeError):
+            pass
+        return found
+    return _within(look, limit) or []
+
+
+_machine = None
+
+
+def machine():
+    """This machine's names and addresses, best effort, each lookup cut off after a second:
+    {"names": {...}, "addrs": {...}}. Names: gethostname, getfqdn, /etc/hostname, every name and
+    alias gethostbyaddr gives for its addresses, and every name /etc/hosts maps to one of them.
+    Addresses: those of its interfaces (/proc/net/fib_trie, /proc/net/if_inet6) and those its own
+    names resolve to. Cached for the life of the process."""
+    global _machine
+    if _machine is not None:
+        return _machine
+    names, addrs = set(), set()
+
+    def add_name(n):
+        n = (n or "").strip().lower().rstrip(".")
+        if n:
+            names.add(n)
+    add_name(socket.gethostname())
+    add_name(_within(socket.getfqdn, 1.0))
+    try:
+        add_name(open("/etc/hostname").read().split()[0])
+    except (OSError, IndexError):
+        pass
+    try:     # the local routes name every IPv4 address of this machine's interfaces
+        lines = open("/proc/net/fib_trie").read().split("\n")
+        for i, line in enumerate(lines):
+            if "/32 host LOCAL" in line and i:
+                ip = as_ip(lines[i - 1].split()[-1])
+                if ip is not None:
+                    addrs.add(ip)
+    except OSError:
+        pass
+    try:
+        for line in open("/proc/net/if_inet6"):
+            h = line.split()[0]
+            ip = as_ip(":".join(h[i:i + 4] for i in range(0, 32, 4)))
+            if ip is not None:
+                addrs.add(ip)
+    except (OSError, IndexError):
+        pass
+    for n in list(names):
+        addrs.update(resolve(n, 1.0))
+    hosts = []
+    try:
+        for line in open("/etc/hosts"):
+            f = line.split("#")[0].split()
+            if len(f) >= 2:
+                hosts.append((as_ip(f[0]), [x.lower().rstrip(".") for x in f[1:]]))
+    except OSError:
+        pass
+    for ip, ns in hosts:       # a line that names this machine gives its address too
+        if ip is not None and names & set(ns):
+            addrs.add(ip)
+    for ip, ns in hosts:
+        if ip in addrs:
+            for n in ns:
+                add_name(n)
+    for ip in list(addrs):
+        if ip.is_unspecified:
+            continue
+        got = _within(lambda ip=ip: socket.gethostbyaddr(str(ip)), 1.0)
+        if got:
+            add_name(got[0])
+            for n in got[1]:
+                add_name(n)
+    _machine = {"names": names, "addrs": addrs}
+    return _machine
+
+
+def names_this_machine(host):
+    """The name of this machine (or of one of its addresses) that a host or a *. wildcard
+    covers, or "" when none does. A wildcard covers every name under it, and its own suffix."""
+    h = host.lower().rstrip(".")
+    ms = machine()["names"]
+    if h.startswith("*."):
+        suf = h[2:]
+        return next((n for n in sorted(ms) if n == suf or n.endswith("." + suf)), "")
+    return h if h in ms else ""
+
+
+def domain_problems(c, level=2):
+    """What is wrong with config.json "shell_domains": one line each. Level 0 checks the form only
+    (the monitor, at every tool call); 1 also refuses a name of this machine (its names and aliases,
+    and a wildcard that covers one); 2 (setup.sh, launch.sh) also resolves each plain entry, best
+    effort within 2 s, and refuses one that lands on an address that is not global or is this
+    machine's."""
     d = c.get("shell_domains", [])
     if not isinstance(d, list):
         return ['"shell_domains" must be a list of host names, such as ["pypi.org", "*.python.org"]']
     bad = []
-    me = socket.gethostname().lower()
     for x in d:
         if not isinstance(x, str) or not DOMAIN_RE.fullmatch(x) or int(x.rsplit(":", 1)[1] if ":" in x else 1) > 65535:
             bad.append('"shell_domains": %s is not a lower-case host name (pypi.org) or wildcard (*.pypi.org), '
                        'with an optional :port' % json.dumps(x))
             continue
-        host = x.split(":")[0].lstrip("*.")
-        if host.endswith(LOCAL_SUFFIXES) or host == me:
-            bad.append('"shell_domains": %s names this machine or its private network; agents may never reach it'
-                       % json.dumps(x))
+        entry = x.split(":")[0]
+        host = entry[2:] if entry.startswith("*.") else entry
+        mine = names_this_machine(entry) if level >= 1 else ""
+        if host.endswith(LOCAL_SUFFIXES) or mine:
+            bad.append('"shell_domains": %s names this machine or its private network%s; agents may never reach it'
+                       % (json.dumps(x), " (%s)" % mine if mine and mine != host else ""))
+        elif level >= 2 and entry == host:
+            local = [str(a) for a in resolve(host) if not a.is_global or a in machine()["addrs"]]
+            if local:
+                bad.append('"shell_domains": %s resolves to %s, this machine or a private network; agents may never '
+                           'reach it' % (json.dumps(x), ", ".join(sorted(set(local)))))
     if len(set(map(str, d))) != len(d):
         bad.append('"shell_domains" names a host twice')
     if d and not profiles.sandbox_on(c):
@@ -434,11 +569,11 @@ def domain_problems(c):
     return bad
 
 
-def shell_domains(c=None):
+def shell_domains(c=None, level=1):
     """The hosts in config.json "shell_domains" (every agent's sandboxed shell may reach these and no
-    other), or [] when the list has a problem (setup.sh refuses it first)."""
+    other), or [] when the list has a problem (setup.sh and launch.sh refuse it first, at level 2)."""
     c = cfg() if c is None else c
-    return list(c.get("shell_domains", [])) if not domain_problems(c) else []
+    return list(c.get("shell_domains", [])) if not domain_problems(c, level) else []
 
 
 def endpoint_problems(name, ep):
