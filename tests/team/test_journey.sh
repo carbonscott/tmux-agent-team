@@ -127,6 +127,22 @@ mk_workdir lead h1; printf '# Plan\n' > "$W/BOSS.md"; setup_wd >/dev/null
 refute "journey on: BOSS.md is not in the shell's denyRead" 'BOSS.md' sh -c "cd '$W' && python3 harness/mk_settings.py >/dev/null && cat harness/settings/h1.json"
 refute "journey on: the monitor does not block the name" 'BLOCKED' sh -c "echo '{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls BOSS.md\"},\"cwd\":\"$W/ws/h1\"}' | python3 '$W/harness/hook.py' h1"
 
+# fixes-1 #2: plan.page/ (the user's interview answers, the draft with the BOSS.md text) is hidden in
+# every mode, journey on included
+for j in true false; do
+  mk_workdir lead h1; setcfg journey $j; setup_wd >/dev/null
+  mkdir -p "$W/plan.page/round-1"; echo '{"readable": "answers"}' > "$W/plan.page/answers.json"; echo '<p>draft</p>' > "$W/plan.page/index.html"
+  check "journey $j: plan.page/ is in the shell's denyRead" "\"$W/plan.page\"" sh -c "cd '$W' && python3 harness/mk_settings.py >/dev/null && cat harness/settings/h1.json"
+  check "journey $j: the monitor blocks Read of plan.page/answers.json" 'BLOCKED by the action monitor' sh -c "echo '{\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"$W/plan.page/answers.json\"},\"cwd\":\"$W/ws/h1\"}' | python3 '$W/harness/hook.py' h1"
+  rm -f "$W/state/HALT"
+  check "journey $j: the monitor blocks a shell that names plan.page" 'BLOCKED by the action monitor' sh -c "echo '{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cat ../../plan.page/round-1/answers.json\"},\"cwd\":\"$W/ws/h1\"}' | python3 '$W/harness/hook.py' h1"
+  rm -f "$W/state/HALT"
+  check "journey $j: and a Grep inside it" 'BLOCKED by the action monitor' sh -c "echo '{\"tool_name\":\"Grep\",\"tool_input\":{\"pattern\":\"x\",\"path\":\"$W/plan.page\"},\"cwd\":\"$W/ws/h1\"}' | python3 '$W/harness/hook.py' h1"
+  rm -f "$W/state/HALT"
+done
+mk_workdir lead h1; setup_wd >/dev/null
+refute "no plan.page/: nothing is named for it (only an existing path can be)" 'plan.page' sh -c "cd '$W' && python3 harness/mk_settings.py >/dev/null && cat harness/settings/h1.json"
+
 # ============ journey turned off on a board that had it: the table goes away
 mk_workdir lead h1; setup_wd; launch >/dev/null 2>&1; start_gateway
 check "the table exists with the journey on" 'goal' as h1 team sql "SELECT item FROM journey"

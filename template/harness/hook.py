@@ -58,6 +58,7 @@ if os.environ.get("CLAUDE_CONFIG_DIR"):
     SENSITIVE.append(os.path.realpath(os.environ["CLAUDE_CONFIG_DIR"]))
 if not conf.journey_on():   # the boss's plan is the boss's own when the journey is off (mk_settings.py hides it too)
     SENSITIVE.append(R + "/BOSS.md")
+SENSITIVE.append(R + "/plan.page")     # the user's interview answers and the draft: private in every mode
 READ_OK = [WS, R + "/bin", R + "/docs", R + "/tools", _P["tools"], os.path.realpath(_P["tools"]), _P["central"]]
 try:   # the one resolver (profiles.resolve): a profile that does not resolve grants nothing, not even Read
     _PROF = profiles.resolve(CFG, AGENT)
@@ -101,6 +102,7 @@ if os.path.basename(BOARD) != "board.db":   # a board whose location was given: 
                       "reaching the board directly (use `team sql`)"))
 if not conf.journey_on():
     HARD_BASH.append((r"(?<![\w.-])BOSS\.md\b", "reading the boss's notes (the journey is off)"))
+HARD_BASH.append((r"(?<![\w-])plan\.page\b", "reading the planning pages (the user's interview answers)"))
 if REMOTE or DOMAINS:
     HARD_BASH.append((CMD + r"(?:%s)\s[^;&|\n]*?(?<![\w.-])(?:[\w.-]+@)?\[?(?i:%s)\]?(?![\w.-])"
                       % ("|".join(profiles.NET_CMDS if REMOTE else WEB_CMDS), LOCAL_NAMES),
