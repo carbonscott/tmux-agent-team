@@ -113,6 +113,7 @@ Nothing below has to be set: a `config.json` that names none of it runs as the t
 | `teardown_wait_s` | 15 | Seconds `teardown.sh` waits for the sessions and the gateway to exit |
 | `beat_fresh_s` | 10 | A heartbeat younger than this means a gateway may still be serving |
 | `extend_wait_s` | 900 | Seconds `boss.sh extend` waits for the running gateway |
+| `silent_min` | 10 | Minutes without a recorded action after which `boss.sh status` marks an agent `(silent)` |
 
 `budget_min`, `stall_min`, `sql_timeout_s` and `task.check_timeout_s` stay where they are, at the top of `config.json` and under `task`.
 

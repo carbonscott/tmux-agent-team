@@ -1,6 +1,7 @@
 #!/bin/bash
 # The boss's controls.
-#   boss.sh status              run state, and the blocked action if the team is paused
+#   boss.sh status              run state, each agent's last recorded action (last seen: h1 3 min ago, ...),
+#                               and the blocked action if the team is paused
 #   boss.sh trust               answer "yes" to the workspace trust prompt in every agent window (waits for it),
 #                               then wait to see each session running, and say so
 #   boss.sh say <id|all> "..."  type a message into an agent's window
@@ -26,6 +27,7 @@ case "${1:-status}" in
   status) p "$R"
           "$R/harness/py" "$R/harness/board.py" --brief
           p "profiles: $("$R/harness/py" "$R/harness/profiles.py" --list)"
+          p "$("$R/harness/py" "$R/harness/seen.py")"    # minutes since each agent's last recorded action
           rl=$("$R/harness/py" "$R/harness/relays.py" line 2>/dev/null); [ -n "$rl" ] && p "$rl"
           w=$("$R/harness/py" -c 'import json, sys
 if json.load(open(sys.argv[1])).get("sandbox", True) is False:
@@ -102,5 +104,5 @@ for f, need in (('deadline', True), ('stall_from', False)):
           else p "no team is running: ./launch.sh --relaunch starts a new one on this work list"; fi;;
   settings) "$R/harness/py" "$R/harness/conf.py" --show;;
   relays) "$R/harness/py" "$R/harness/relays.py" table;;
-  *)      sed -n 2,20p "$0";;
+  *)      sed -n "2,/^R=/{/^#/p}" "$0";;
 esac

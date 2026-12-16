@@ -76,6 +76,7 @@ setup.sh pins the result in paths.pin.json.
 | `timing.teardown_wait_s` | `15` | seconds teardown.sh waits for the sessions and the gateway to exit |
 | `timing.beat_fresh_s` | `10` | a heartbeat younger than this means a gateway may still be serving |
 | `timing.extend_wait_s` | `900` | seconds boss.sh extend waits for the running gateway to apply a new work list |
+| `timing.silent_min` | `10` | minutes without a recorded action after which boss.sh status marks an agent (silent) |
 
 ## `board.tables`: the names of the lead's tables
 
