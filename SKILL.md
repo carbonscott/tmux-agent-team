@@ -292,10 +292,13 @@ auto-mode rules, `env`, status line, hooks and plugins) does not reach it; its o
 What a session needs to reach the model as your own sessions do is carried over into each agent's
 settings by `mk_settings.py`: your `model` and `modelSettings` (only when `config.json` `model` is
 empty) and the provider and login keys (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`,
-`gcpAuthRefresh`, `forceLoginMethod`, `forceLoginOrgUUID`, and in `env` `ANTHROPIC_BASE_URL`,
-`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and
-their region, project and model-name companions). `setup.sh` prints one line naming what was carried
-over. A key such as `ANTHROPIC_API_KEY` then sits in `harness/settings/`, which the agents cannot read.
+`gcpAuthRefresh`, `forceLoginMethod`, `forceLoginOrgUUID`: commands and choices Claude Code acts on itself,
+and in `env` `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and their region,
+project and model-name companions). `setup.sh` prints one line naming what was carried over. A secret
+is never carried over: a settings `env` value reaches the agent's shell (`printenv` shows it), so
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`, `ANTHROPIC_CUSTOM_HEADERS` and any
+key named like a credential are left out, and `setup.sh` (and `launch.sh`) print a `WARNING` naming them:
+agents then cannot authenticate that way; use the login or `apiKeyHelper`.
 With the flag your `~/.claude/skills` would not load either, so `mk_settings.py` links each of your
 skills but `tmux-agent-team` and `make-team` into `<workspace>/.claude/skills/` for every agent with
 `skills` on (Git ignores the folder, and the agent may not write in it), at setup and at every launch;

@@ -117,12 +117,16 @@ setup_wd && ok "an empty shell_domains is fine in an unwalled run" || no "an emp
 cc=$TOP/cc; mkdir -p "$cc"
 cat > "$cc/settings.json" <<'JSON'
 {"model": "opus", "modelSettings": {"claude-opus-5": {"effortLevel": "medium"}}, "apiKeyHelper": "/opt/key.sh",
- "env": {"ANTHROPIC_BASE_URL": "https://gw.example/", "CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_DEFAULT_OPUS_MODEL": "o5", "SECRET_OTHER": "x"},
+ "env": {"ANTHROPIC_BASE_URL": "https://gw.example/", "CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_DEFAULT_OPUS_MODEL": "o5", "SECRET_OTHER": "x",
+         "ANTHROPIC_API_KEY": "sk-live-secret", "ANTHROPIC_AUTH_TOKEN": "tok-secret", "AWS_BEARER_TOKEN_BEDROCK": "b-secret"},
  "permissions": {"allow": ["Bash"]}, "hooks": {"Stop": []}, "statusLine": {"type": "command", "command": "x"},
  "sandbox": {"enabled": false}, "enabledPlugins": {"p@m": true}}
 JSON
 mk_workdir lead h1; CLAUDE_CONFIG_DIR=$cc setup_wd; out=$(cat "$TOP/setup.log")
 check "setup.sh says what was carried over" "carried over from $cc/settings.json into every agent's settings: apiKeyHelper, model, modelSettings, env ANTHROPIC_BASE_URL, env ANTHROPIC_DEFAULT_OPUS_MODEL, env CLAUDE_CODE_USE_BEDROCK" echo "$out"
+# fixes-3 3: a secret env value is never carried over (it would reach the agent's shell), and setup says so
+check "setup.sh warns that the secret env keys were NOT carried over" "^WARNING: $cc/settings.json holds ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, AWS_BEARER_TOKEN_BEDROCK in its \"env\": NOT carried over" echo "$out"
+refute "no secret value is in any agent's settings" 'sk-live-secret|tok-secret|b-secret' sh -c "cat '$W'/harness/settings/*.json"
 check "the model is carried over (config.json names none)" '^"opus"$' sbx h1 "s['model']"
 check "and its modelSettings" '"effortLevel": "medium"' sbx h1 "s['modelSettings']"
 check "and the provider and login keys" '^\["/opt/key.sh", "https://gw.example/", "1"\]$' sbx h1 "[s['apiKeyHelper'], s['env']['ANTHROPIC_BASE_URL'], s['env']['CLAUDE_CODE_USE_BEDROCK']]"

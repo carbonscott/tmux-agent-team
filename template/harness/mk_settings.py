@@ -36,6 +36,7 @@ is linked into <workspace>/.claude/skills/ (link_skills()).
 """
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -78,11 +79,15 @@ SKILL_OFF = ["tmux-agent-team", "make-team"]     # an agent may not start a team
 # the provider or authenticate (CARRY, and CARRY_ENV in its "env"). Nothing else.
 CARRY = ["apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "forceLoginMethod",
          "forceLoginOrgUUID"]
-CARRY_ENV = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
+# Never a secret: a settings "env" value reaches the agent's shell (printenv would show it). The keys
+# whose value is a credential (SECRET_ENV, and any name that looks like one) are left out, with a warning.
+SECRET_ENV = re.compile(r"ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_CUSTOM_HEADERS|AWS_BEARER_TOKEN_BEDROCK|"
+                        r".*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|SESSION).*", re.I)
+CARRY_ENV = ["ANTHROPIC_BASE_URL",
              "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
              "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_SKIP_VERTEX_AUTH", "ANTHROPIC_BEDROCK_BASE_URL",
              "ANTHROPIC_VERTEX_BASE_URL", "ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION", "AWS_REGION",
-             "AWS_PROFILE", "AWS_BEARER_TOKEN_BEDROCK"]
+             "AWS_PROFILE"]
 CARRY_MODEL_ENV = ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
                    "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_CUSTOM_MODEL_OPTION",
                    "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME", "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION"]
@@ -136,8 +141,10 @@ def carried():
     if not cfg.get("model"):
         top.update({k: u[k] for k in ("model", "modelSettings") if k in u})
         keys += CARRY_MODEL_ENV
-    ev = {k: str(env[k]) for k in keys if k in env}
-    return top, ev, sorted(top) + ["env " + k for k in sorted(ev)]
+    ev = {k: str(env[k]) for k in keys if k in env and not SECRET_ENV.fullmatch(k)}
+    secret = sorted(k for k in env if SECRET_ENV.fullmatch(k) and (k.startswith(("ANTHROPIC_", "AWS_", "CLAUDE_"))
+                                                                   or k in ("GOOGLE_APPLICATION_CREDENTIALS",)))
+    return top, ev, sorted(top) + ["env " + k for k in sorted(ev)], secret
 
 
 def inside(p, root):
@@ -185,7 +192,7 @@ plan_out += [R + "/plan.page"] if os.path.exists(R + "/plan.page") else []
 SINK = conf.sink()
 board_out += conf.sink_private()     # config.json "record_sink": its token file is hidden too
 HOOK_S = int(conf.timing("hook_timeout_s"))
-CARRY_TOP, CARRY_ENVS, CARRIED = carried()
+CARRY_TOP, CARRY_ENVS, CARRIED, SECRETS = carried()
 SKILLS = user_skills()
 linked = {}
 for a in cfg["agents"]:
@@ -238,6 +245,10 @@ for a in cfg["agents"]:
 with_skills = [a for a in cfg["agents"] if linked.get(a)]
 print("your skills (%s/skills, %d, not %s) linked for the agents with the skills knob: %s"
       % (CLAUDE_DIR, len(SKILLS), " or ".join(SKILL_OFF), " ".join(with_skills) if with_skills else "none"))
+if SECRETS:
+    print("WARNING: %s/settings.json holds %s in its \"env\": NOT carried over, since a settings env value reaches\n"
+          "  the agent's shell. Agents may not authenticate that way: use the login, or apiKeyHelper (a command\n"
+          "  Claude Code runs itself), instead." % (CLAUDE_DIR, ", ".join(SECRETS)))
 print("carried over from %s/settings.json into every agent's settings: %s"
       % (CLAUDE_DIR, ", ".join(CARRIED) if CARRIED else "nothing (no model, provider or login keys there)"))
 if WALLED:
