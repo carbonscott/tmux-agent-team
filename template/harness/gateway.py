@@ -1723,6 +1723,32 @@ def relay_door(agent):
     return None
 
 
+def status_answer(agent, board):
+    """`team status` for an agent that is neither paused nor removed: (exit status, text)."""
+    n = board.unread()
+    return (OVER if run_over() else 0), status_text(agent) + (
+        "\nunread messages: %d (read them: team inbox)" % n if n else "")
+
+
+def status_view(agent):
+    """What `team status` would answer this agent now, (exit status, text), read from the run's files
+    and the board without going through the agent's door. For rebrief.py, in its own process: a
+    compacted agent may still hold its door with a `team wait`, and its `team status` would queue
+    behind it. Not for the serving gateway (it reads the applied work list from state/)."""
+    global STATEMENTS
+    try:
+        STATEMENTS = list(json.load(open(STATE + "/statements.json")))   # the list the gateway applied
+    except (OSError, ValueError, TypeError):
+        pass
+    h = halted()
+    if h:
+        return PAUSED, ("TEAM PAUSED by the action monitor (%s: %s). Stop working and wait for the boss."
+                        % (h.get("agent"), h.get("reason")))
+    if is_removed(agent):
+        return OVER, "You have been removed from the team by the boss. Stop working."
+    return status_answer(agent, Board(agent))
+
+
 # -------------------------------------------------------------------- serve
 def is_removed(agent):
     return os.path.exists("%s/removed/%s" % (STATE, agent))
@@ -1759,9 +1785,7 @@ def handle(agent, board, req):
     if stalled() is not None and op != "status":
         return OVER, stall_msg(), op
     if op == "status":
-        n = board.unread()
-        return (OVER if run_over() else 0), status_text(agent) + (
-            "\nunread messages: %d (read them: team inbox)" % n if n else ""), op
+        return status_answer(agent, board) + (op,)
     if op == "inbox":
         return do_inbox(board, bool(req.get("all")))
     if op == "checks":

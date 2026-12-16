@@ -202,9 +202,12 @@ keep the team and the boss oriented:
 
 - **After a compaction the brief comes back.** Every agent's settings carry a `SessionStart` hook
   with matcher `compact` (`rebrief.py <agent>`). It prints one `[harness]` line, the rejoining
-  brief (its last section says the context was compacted) and the answer of a real `team status`,
-  run in the agent's workspace through the gateway as that agent, so it is the gateway's own view
-  and not a copy. The whole stays under 9,000 characters, below Claude Code's 10,000 for one hook;
+  brief (its last section says the context was compacted) and the text `team status` gives that
+  agent, made by the gateway's own function (`status_view`) from the state folder, the board (read
+  only) and `central.git`, in the hook's process. It does not go through the agent's door: an agent
+  interrupted in the middle of `team wait` still holds its door, and a `team status` sent through it
+  waited behind the wait until the hook's 10 s ran out (seen in a live run, a lead compacted after
+  Escape). The whole stays under 9,000 characters, below Claude Code's 10,000 for one hook;
   the opening paragraph, "Why you are rejoining", Limits and the digest (2,000 characters at most)
   are always kept whole, and a brief too long loses whole middle sections instead, with a marker
   that names them and says which board table holds the lead's orders. Each time it runs it appends `{ts, agent, source, session}`
