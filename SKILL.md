@@ -270,7 +270,12 @@ The offline monitor and the run's page use the same labels.
 `setup.sh` and `launch.sh` refuse a list entry that names this machine: its host name, its full
 name, any alias (`/etc/hostname`, `/etc/hosts`, the names its addresses resolve back to), a `*.`
 wildcard that covers one of them (`*.exe.xyz` on `indigo-galaxy.exe.xyz`), and a plain name that
-resolves (best effort, 2 s) to an address that is not public or is this machine's. Each agent's
+resolves (best effort, 2 s) to an address that is not public or is this machine's, and a wildcard
+under which names that wildcard DNS services answer (`localhost.<suffix>`, `127.0.0.1.<suffix>`, this
+machine's addresses under it, a random name) resolve to such an address (`*.nip.io`, `*.sslip.io`,
+`*.localtest.me`). **What remains:** a listed name is reached wherever it resolves when it is fetched;
+DNS can change after launch, a wildcard covers names nobody checked, and the sandbox's proxy decides by
+name, not by address. List only hosts you trust to stay public. Each agent's
 brief names the hosts, or says there is no network. In an unwalled run only the monitor rules are
 left, so they are requested, not enforced, and `setup.sh` refuses `shell_domains` there. `relay`
 changes none of this: the gateway, not the agent's shell, opens the endpoint's socket.

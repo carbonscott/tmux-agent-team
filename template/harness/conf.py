@@ -43,6 +43,7 @@ import shlex
 import socket
 import sys
 import threading
+import time
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -558,6 +559,32 @@ def names_this_machine(host):
     return h if h in ms else ""
 
 
+def wildcard_lands_here(sfx, limit=3.0):
+    """A *.<sfx> entry: resolve, at once and best effort (limit seconds in all), names under it that a
+    wildcard DNS service would point at this machine or a private network: localhost.<sfx>,
+    127.0.0.1.<sfx>, each of this machine's IPv4 addresses (dotted and dashed) under it, a random
+    label, and <sfx> itself. (name, addresses) of the first that lands on an address that is not
+    global or is this machine's, or None."""
+    own = [str(a) for a in machine()["addrs"] if a.version == 4 and not a.is_loopback]
+    probes = [sfx, "localhost." + sfx, "127.0.0.1." + sfx, "127-0-0-1." + sfx, "x%s.%s" % (os.urandom(5).hex(), sfx)]
+    probes += [a + "." + sfx for a in own] + [a.replace(".", "-") + "." + sfx for a in own]
+    found = {}
+
+    def one(n):
+        found[n] = resolve(n, limit)
+    ts = [threading.Thread(target=one, args=(n,), daemon=True) for n in probes]
+    for t in ts:
+        t.start()
+    end = time.time() + limit
+    for t in ts:
+        t.join(max(0.0, end - time.time()))
+    for n in probes:
+        bad = sorted({str(a) for a in found.get(n, []) if not a.is_global or a in machine()["addrs"]})
+        if bad:
+            return n, ", ".join(bad)
+    return None
+
+
 def domain_problems(c, level=2):
     """What is wrong with config.json "shell_domains": one line each. Level 0 checks the form only
     (the monitor, at every tool call); 1 also refuses a name of this machine (its names and aliases,
@@ -584,6 +611,12 @@ def domain_problems(c, level=2):
             if local:
                 bad.append('"shell_domains": %s resolves to %s, this machine or a private network; agents may never '
                            'reach it' % (json.dumps(x), ", ".join(sorted(set(local)))))
+        elif level >= 2:
+            hit = wildcard_lands_here(host)
+            if hit:
+                bad.append('"shell_domains": %s covers %s, which resolves to %s, this machine or a private network '
+                           '(names under a wildcard are not all known: a service such as nip.io answers any of '
+                           'them); agents may never reach it' % (json.dumps(x), hit[0], hit[1]))
     if len(set(map(str, d))) != len(d):
         bad.append('"shell_domains" names a host twice')
     if d and not profiles.sandbox_on(c):

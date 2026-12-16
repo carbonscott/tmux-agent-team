@@ -84,10 +84,22 @@ done
 # nor resolve to a private address
 fq=$(python3 -c "import socket; print(socket.getfqdn().lower())")
 wild=$(python3 -c "import sys; n=sys.argv[1].split('.'); print('*.' + '.'.join(n[1:]) if len(n) > 2 else '')" "$fq")
-for bad in "[\"$fq\"]" ${wild:+"[\"$wild\"]"} '["localtest.me"]'; do
+for bad in "[\"$fq\"]" ${wild:+"[\"$wild\"]"}; do
   mk_workdir lead h1; setcfg shell_domains "$bad"
   check "setup.sh refuses shell_domains $bad (this machine)" 'names this machine|resolves to .*this machine or a private network' setup_wd
 done
+# fixes-2 B: names resolved, wildcards too (probe names under them, as a wildcard DNS service answers);
+# these need DNS, so they run only where public names resolve
+if python3 -c "import socket; socket.getaddrinfo('localtest.me', None)" 2>/dev/null; then
+  for bad in '["localtest.me"]' '["*.localtest.me"]' '["*.nip.io"]' '["*.sslip.io"]'; do
+    mk_workdir lead h1; setcfg shell_domains "$bad"
+    check "setup.sh refuses shell_domains $bad (it resolves here)" 'resolves to .*this machine or a private network' setup_wd
+  done
+  mk_workdir lead h1; setcfg shell_domains '["*.pythonhosted.org", "*.github.com"]'
+  setup_wd >/dev/null && ok "public wildcards are accepted (*.pythonhosted.org, *.github.com)" || no "public wildcards are accepted"
+else
+  ok "(no DNS here: the resolution checks of shell_domains are not tried)"
+fi
 ip_name=$(awk -v h="$(hostname)" '$1 !~ /^(#|127|::1)/ { for (i=2;i<=NF;i++) if ($i != h && $i ~ /\./) { print $i; exit } }' /etc/hosts)
 if [ -n "$ip_name" ]; then
   mk_workdir lead h1; setcfg shell_domains "[\"$ip_name\"]"
@@ -170,6 +182,7 @@ export ALL_PROXY=socks5://x:1; curl https://pypi.org/
 "curl" http://localhost/
 cu''rl http://localhost/
 CMDS
+check "SKILL.md says a listed name is reached wherever it resolves" 'wherever it resolves when it is fetched' cat "$REPO/SKILL.md"
 check "SKILL.md calls the option checks a guard against mistakes" 'a guard against mistakes; the sandbox is the wall' cat "$REPO/SKILL.md"
 mk_workdir lead h1 h2; setcfg shell_domains '["pypi.org", "example.com"]'; setup_wd
 for c in "ssh pypi.org" "scp x pypi.org:y" "sftp pypi.org" "rsync -a . pypi.org:x" "nc pypi.org 443"; do
