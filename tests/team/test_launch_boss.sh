@@ -9,14 +9,15 @@
 sess() { python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['session'])" "$1/config.json"; }
 mk_workdir lead h1; setup_wd; S=$(sess "$W"); B=boss-$S
 LB="$W/harness/launch-boss.sh"
-# play Claude Code starting the session: after $1 seconds, run the hook from boss.settings.json (source startup)
-play_start() { ( sleep "$1"; c=$(python3 -c "import json; print(json.load(open('$W/boss.settings.json'))['hooks']['SessionStart'][1]['hooks'][0]['command'])")
-  echo '{"session_id": "boss-test", "source": "startup", "hook_event_name": "SessionStart"}' | sh -c "$c" > "$STUB_DIR/hook.out" ) & }
+# play Claude Code starting the session: after $1 seconds, run every hook from boss.settings.json for source startup
+# (the live hook, then one per part of the brief), as Claude Code would
+play_start() { ( sleep "$1"; python3 -c "import json; [print(x['command']) for x in json.load(open('$W/boss.settings.json'))['hooks']['SessionStart'][1]['hooks']]" |
+  while read -r c; do echo '{"session_id": "boss-test", "source": "startup", "hook_event_name": "SessionStart"}' | sh -c "$c"; done > "$STUB_DIR/hook.out" ) & }
 reset_stub() { rm -rf "$STUB_DIR/session" "$STUB_DIR/pane" "$STUB_DIR/panes" "$STUB_DIR/calls.log"; }
 
 # refused without notes; nothing started
 out=$(bash "$LB" 2>&1); rc=$?
-check "without BOSS.md it is refused and says what to write" "^\[$S\] refused: no notes file at $W/BOSS.md\. Write the approved plan into it first .* team: $W\$" echo "$out"
+check "without BOSS.md it is refused and says what to write" "^\[$S\] refused: no notes file at $W/BOSS.md\. Write the brief into it first .* team: $W\$" echo "$out"
 [ $rc -eq 1 ] && ok "and exits 1" || no "and exits 1" "rc=$rc"
 refute "and starts nothing" 'new-session' cat "$STUB_DIR/calls.log"
 out=$(bash "$LB" --bogus 2>&1); rc=$?
@@ -39,7 +40,7 @@ EOF
 reset_stub; echo "some screen of a starting session" > "$STUB_DIR/pane"; play_start 2
 out=$(BOSS_START_WAIT_S=15 bash "$LB" 2>&1); rc=$?
 [ $rc -eq 0 ] && ok "a start confirmed by the hook exits 0" || no "a start confirmed by the hook exits 0" "rc=$rc $out"
-check "it arms the notes first" "^\[$S\] wrote $W/boss.settings.json: a SessionStart hook" echo "$out"
+check "it arms the notes first" "^\[$S\] wrote $W/boss.settings.json: SessionStart hooks" echo "$out"
 refute "without the arm-boss hint to start claude by hand" 'start the boss session with:' echo "$out"
 refute "nor its hint to run launch-boss.sh (this is launch-boss.sh)" 'or hand the run to a new boss session' echo "$out"
 check "boss.settings.json has the hook for startup, compact, resume and clear" '^compact,startup,resume,clear .*/harness/boss-hook\.py .*/BOSS\.md$' python3 -c "
@@ -53,7 +54,7 @@ check "and to go on from step 4 before the launch" 'before\\ the\\ launch\\ that
 check "the hook ran at the start and printed the notes" 'MARKER-approved-plan' cat "$STUB_DIR/hook.out"
 check "with the team's status line" "^\[$S\] " cat "$STUB_DIR/hook.out"
 check "and its record says startup" '"source": "startup", "session": "boss-test"' tail -1 "$W/boss-hook.jsonl"
-check "the script says the session is up and the hook printed the notes" "^\[$S\] the boss session is up, and its SessionStart hook printed BOSS.md" echo "$out"
+check "the script says the session is up and the hooks printed the notes" "^\[$S\] the boss session is up, and its SessionStart hooks printed BOSS.md" echo "$out"
 check "it says how to attach" "^\[$S\]   attach: tmux attach -t $B\$" echo "$out"
 check "and that the boss session has the run now" "the boss session has the run now" echo "$out"
 
@@ -100,8 +101,8 @@ check "and says which record it waited for" "could not confirm that $B started: 
 
 # notes kept elsewhere; no claude on PATH
 reset_stub; mkdir -p "$TOP/notes"; printf '# elsewhere\nteam: %s\nMARKER-elsewhere\n' "$W" > "$TOP/notes/BOSS.md"
-( sleep 2; c=$(python3 -c "import json; print(json.load(open('$TOP/notes/boss.settings.json'))['hooks']['SessionStart'][1]['hooks'][0]['command'])")
-  echo '{"source": "startup"}' | sh -c "$c" > "$STUB_DIR/hook.out" ) &
+( sleep 2; python3 -c "import json; [print(x['command']) for x in json.load(open('$TOP/notes/boss.settings.json'))['hooks']['SessionStart'][1]['hooks']]" |
+  while read -r c; do echo '{"source": "startup"}' | sh -c "$c"; done > "$STUB_DIR/hook.out" ) &
 out=$(BOSS_START_WAIT_S=15 bash "$LB" --notes "$TOP/notes/BOSS.md" 2>&1); rc=$?
 [ $rc -eq 0 ] && ok "--notes elsewhere starts" || no "--notes elsewhere starts" "rc=$rc $out"
 check "with the settings beside those notes" "--settings $TOP/notes/boss.settings.json" grep new-session "$STUB_DIR/calls.log"

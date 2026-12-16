@@ -5,9 +5,10 @@
 #
 # usage: harness/launch-boss.sh [--notes FILE] [--trust] [--no-rc] [--prompt TEXT] [-- <claude arguments>]
 #
-#   1. Arms the notes (boss.sh arm-boss): boss.settings.json beside them, a SessionStart hook that prints
-#      the notes and one status line per team at the start of the session and again after every
-#      compaction, resume or /clear. The boss starts from the same brief it gets back after a compaction.
+#   1. Arms the notes (boss.sh arm-boss): boss.settings.json beside them, SessionStart hooks that print
+#      the brief (the notes above "## Log", a hook per part), the log's newest lines and one status line
+#      per team at the start of the session and again after every compaction, resume or /clear. The boss
+#      starts from the same brief it gets back after a compaction.
 #   2. Starts `claude --name boss-<session> --remote-control boss-<session> --settings <that file>` in the
 #      tmux session boss-<session>, in the work directory. Its first message loads this skill
 #      (/tmux-agent-team) and says to go on from the first step not yet done.
@@ -40,7 +41,7 @@ while [ $# -gt 0 ]; do
     *) p "refused: unknown option $1"; sed -n '6p' "$0" | sed 's/^# //'; exit 1;;
   esac
 done
-[ -f "$notes" ] || { p "refused: no notes file at $notes. Write the approved plan into it first (SKILL.md, step 2), with a line team: $R"; exit 1; }
+[ -f "$notes" ] || { p "refused: no notes file at $notes. Write the brief into it first (SKILL.md, step 3): the approved plan and its decisions, with a line team: $R"; exit 1; }
 notes=$(cd "$(dirname "$notes")" && pwd)/$(basename "$notes")
 for bin in tmux claude; do command -v "$bin" >/dev/null || { p "$bin not found on PATH"; exit 2; }; done
 T=(tmux); [ -n "${BOSS_TMUX_SOCKET:-}" ] && T=(tmux -L "$BOSS_TMUX_SOCKET")
@@ -57,7 +58,7 @@ log=$(dirname "$notes")/boss-hook.jsonl
 before=$( [ -f "$log" ] && wc -l < "$log" || echo 0 )
 
 # 2. start the session
-[ -n "$prompt" ] || prompt="/tmux-agent-team You are the boss of the team in $R. A planning session made this run's plan with the user, and the user approved it. Your SessionStart hook has just printed your notes ($notes): why the run exists, the approved plan and its decisions, and one status line for the team. Do not plan again. Go on from the first step not yet done (the status line and the log at the end of your notes say where the run is): before the launch that is step 4, Test before launch; then launch, watch and finish as this skill says. Keep your notes in $notes, and add new log lines at its end."
+[ -n "$prompt" ] || prompt="/tmux-agent-team You are the boss of the team in $R. A planning session made this run's plan with the user, and the user approved it. Your SessionStart hooks have just printed your brief (your notes, $notes, above their line \"## Log\", in one or more parts): why the run exists, the approved plan and its decisions; then the newest lines of your log and one status line for the team. Do not plan again. Go on from the first step not yet done (the status line and your log say where the run is): before the launch that is step 4, Test before launch; then launch, watch and finish as this skill says. Leave your brief as it is, and add new log lines at the end of $notes, under \"## Log\"."
 args=(claude --name "$B")
 [ -n "$rc" ] && args+=(--remote-control "$B")
 args+=(--settings "$settings" "${extra[@]}" -- "$prompt")
@@ -93,7 +94,7 @@ if ! started; then
   "${T[@]}" capture-pane -p -t "=$B:" 2>/dev/null | grep -v '^\s*$' | tail -8 | sed 's/^/    /'
   exit 5
 fi
-p "the boss session is up, and its SessionStart hook printed $(basename "$notes") (a startup line in $log)"
+p "the boss session is up, and its SessionStart hooks printed $(basename "$notes") (a startup line in $log)"
 if [ -n "$rc" ]; then
   for _ in $(seq 15); do
     "${T[@]}" capture-pane -p -t "=$B:" 2>/dev/null | grep -q "remote-control is active" && { p "  Remote Control: $B (active)"; rc=seen; break; }

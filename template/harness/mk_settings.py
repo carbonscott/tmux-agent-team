@@ -1,6 +1,7 @@
 """Write harness/settings/<agent>.json: the monitor hooks and the shell sandbox for each agent.
 Its hooks: PreToolUse (hook.py, the monitor), PermissionDenied (denied.py), Stop (keepgoing.py)
-and SessionStart with matcher compact (rebrief.py: the brief and `team status` after a compaction).
+and SessionStart with matcher compact (rebrief.py: the brief and `team status` after a compaction; one
+hook per part of the brief, as Claude Code shows at most 10,000 units of each hook's output, and one spare).
 
 Claude Code specific. The sandbox hides (denyRead) the harness, the records, the state, the task
 files and the other agents' workspaces, and in the home directory everything except:
@@ -38,6 +39,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -195,9 +197,23 @@ HOOK_S = int(conf.timing("hook_timeout_s"))
 CARRY_TOP, CARRY_ENVS, CARRIED, SECRETS = carried()
 SKILLS = user_skills()
 linked = {}
+
+
+def rebrief_parts(a):
+    """How many hooks the agent's brief needs after a compaction (rebrief.py --count), and one spare."""
+    try:
+        r = subprocess.run([PY, R + "/harness/rebrief.py", a, "--count"], capture_output=True, text=True,
+                           timeout=60, stdin=subprocess.DEVNULL)
+        n = int(r.stdout.split()[-1])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        n = 1
+    return max(1, n) + 1
+
+
 for a in cfg["agents"]:
     others = [x for x in cfg["agents"] if x != a]
     hook = "%s %s/harness/" % (PY, R)
+    nparts = rebrief_parts(a)
     s = {
         "hooks": {
             "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": hook + "hook.py " + a, "timeout": HOOK_S}]}],
@@ -205,8 +221,9 @@ for a in cfg["agents"]:
             "Stop": [{"hooks": [{"type": "command", "command": hook + "keepgoing.py " + a, "timeout": HOOK_S}]}],
             # after a compaction (automatic or /compact): the rejoining brief and `team status` back
             # into the agent's context, and a line in records/rebrief.jsonl
-            "SessionStart": [{"matcher": "compact", "hooks": [{"type": "command", "command": hook + "rebrief.py " + a,
-                                                               "timeout": max(HOOK_S, 45)}]}],
+            "SessionStart": [{"matcher": "compact", "hooks": [
+                {"type": "command", "command": hook + "rebrief.py %s --part %d/%d" % (a, i, nparts),
+                 "timeout": max(HOOK_S, 45)} for i in range(1, nparts + 1)]}],
         },
         "sandbox": {
             "enabled": WALLED,
