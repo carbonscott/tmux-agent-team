@@ -58,6 +58,17 @@ else:
     check = "`%s`" % task["check"].replace("{name}", "<name>")
     tail = ""
 
+# config.json "shell_domains": the only hosts the sandboxed shell may reach (none: no network)
+DOMAINS = conf.shell_domains() if cfg.get("sandbox", True) is not False else []
+if DOMAINS:
+    network = ("Your shell may reach these hosts and no other: %s (with `curl`, `wget`, `python3` and the "
+               "like); a request to any other host fails." % ", ".join("`%s`" % d for d in DOMAINS))
+    not_run = "`sudo`, `docker`, `tmux`, `claude`, `ssh` or `git push`, nor aim `curl` or `wget` at this machine"
+else:
+    network = "There is no network and nothing can be installed."
+    not_run = "`sudo`, `docker`, `tmux`, `claude`, `curl`, `wget`, `ssh` or `git push`"
+
+
 def mins(s):
     """A number of seconds in words: whole minutes where it is one, else seconds."""
     return "%d minute%s" % (s // 60, "" if s == 60 else "s") if s % 60 == 0 else "%g seconds" % s
@@ -78,6 +89,8 @@ for key, value in {
     "{LEAD_WAIT}": "%g" % conf.timing("lead_idle_wait_s"),
     "{HELPER_WAIT}": "%g" % conf.timing("helper_idle_wait_s"),
     "{GRACE_MIN}": "%g" % conf.timing("rejoin_grace_min"),
+    "{NETWORK}": network,
+    "{NOT_RUN}": not_run,
     **{"{T_%s}" % k.upper(): v for k, v in conf.tables().items()},
 }.items():
     text = text.replace(key, value)
