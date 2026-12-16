@@ -102,8 +102,10 @@ rb() { ( cd "$W" && python3 harness/render.py lead "$@" ); }
 check "--resume: the lead reopens the claims of helpers that do not come back" 'posted nothing within [0-9]+ minutes' rb --resume
 check "--resume: then keeps the team moving as step 4" '^4\. \*\*Keep the team moving' rb --resume
 for v in --restart --compact; do
-  refute "$v: no step about helpers that did not come back" 'posted nothing within|does not come back' rb $v
-  check "$v: keeping the team moving is step 3" '^3\. \*\*Keep the team moving' rb $v
+  refute "$v: no sentence about helpers that posted nothing in the grace time" 'posted nothing within' rb $v
+  # fixes-2 E: the removed helpers' claims are reopened after every kind of rejoin
+  check "$v: the removed helpers' claims are still reopened" 'Removed by the boss earlier, not coming back: .*Reopen every claim a removed helper holds' rb $v
+  check "$v: keeping the team moving is still step 4" '^4\. \*\*Keep the team moving' rb $v
 done
 for v in --resume --restart --compact ""; do
   refute "render.py lead ${v:-(first brief)}: no marker is printed" 'ONLY_RESUME|NOT_RESUME' rb $v
