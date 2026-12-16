@@ -1,6 +1,14 @@
 #!/bin/bash
 # Team test for wait_tag: what the acceptance test does not cover.
 . "$(dirname "$0")/../lib.sh"
+# fixes-1 #11: before ./launch.sh, a plain line and exit 5, not a traceback
+mk_workdir; out=$(cd / && "$W/harness/wait-run.sh" 1 2>&1); rc=$?
+check "before setup: NOT LAUNCHED, tagged" '^NOT LAUNCHED \[tat-' head -1 <<<"$out"
+setup_wd >/dev/null; out=$(cd / && "$W/harness/wait-run.sh" 1 2>&1); rc=$?
+check "after setup, before launch: NOT LAUNCHED, tagged" '^NOT LAUNCHED \[tat-' head -1 <<<"$out"
+check "  and says to launch first" 'has not been launched yet .*run ./launch.sh first' echo "$out"
+refute "  with no traceback" 'Traceback|FileNotFoundError|No such file' echo "$out"
+[ $rc -eq 5 ] && ok "  and exits 5" || no "  and exits 5" "rc=$rc"
 mk_workdir; setcfg session '"my team.x"'; setup_wd; launch >/dev/null 2>&1
 S='my team\.x'
 check "a session name with a space and a dot is printed as is" "^STILL RUNNING \[$S\]\$" sh -c "cd / && '$W/harness/wait-run.sh' 0 | head -1"
