@@ -635,17 +635,19 @@ change the flag before `--resume`.
 
 This sets up the work directory's Python (`tools/py`), runs `task/install.sh`, creates the central repository from `task/seed/`, and makes one workspace and one settings file per agent. With `"relays"` it checks every endpoint's settings first (step 3 of "Other machines").
 
-**Hand the run over.** A long run outlasts a context, and the planning session's context is already full of the planning. Start a fresh boss session whose whole brief is its notes. A hook gives it the same brief at its start and after every compaction.
+**Hand the run over.** A long run outlasts a context, and the planning session's context is already full of the planning. Start a fresh boss session whose whole brief is its notes. Hooks give it the same brief at its start and after every compaction.
 
-First make `BOSS.md` (step 2 wrote the approved plan into it) enough for a session that has seen none of this conversation:
+`BOSS.md` has two parts. **The brief** is everything above its line `## Log`. Write it now, once, for a session that has seen none of this conversation, and leave it as it is for the rest of the run:
 
 - a line `team: <absolute path of this work directory>`;
-- why the run exists, the approved plan and every decision, with the reasons the boss will need;
-- the sources, and anything the user said the boss must keep to;
+- why the run exists, the approved plan and every decision, with who made it and the reasons the boss will need;
+- anything the user said the boss must keep to or must not do;
 - what the user wants at the finish (a proof page, a report) and what the boss may decide alone;
-- a `## Log` section at the end. Its first line says the run was planned, approved and set up in the planning session.
+- for anything long (sources, data, a design, earlier reports), a path or a URL and one line on what is there, not the text itself. The boss reads it when it needs it. An agent reaches only its own workspace and the hosts in `shell_domains`, so a pointer meant for the agents must lead there.
 
-Long notes are cut in the middle, at line ends: the start (the plan) and the end (the newest log lines) are kept. So keep the plan near the top, and add log lines at the end. With `"journey"` on, every agent reads `BOSS.md` too; what only the boss may read needs `"journey": false`. Then:
+**The log** is the line `## Log` and what follows it: the boss adds its log lines there while the run goes. Its first line says the run was planned, approved and set up in the planning session.
+
+Claude Code shows the model at most 10,000 characters of each hook's output, so the brief is split into parts, each printed by a hook of its own (`references/claude-code.md`). A brief of up to about 8,000 characters is one part. Every part comes back after every compaction, so a brief of more than four parts gets a warning: point to files instead. A live hook prints the newest log lines (about 3,000 characters) and the teams' status lines. With `"journey"` on, every agent reads `BOSS.md` too; what only the boss may read needs `"journey": false`. Then:
 
     harness/launch-boss.sh [--trust] [--no-rc] [-- <arguments for claude>]
 
@@ -713,15 +715,16 @@ Keep your own notes in `BOSS.md` in the work directory: why the run exists, its 
 
     harness/boss.sh arm-boss <work dir>/BOSS.md
 
-It writes `boss.settings.json` beside `BOSS.md`. That file holds a `SessionStart` hook that runs at the start of a session and after a compaction, a resume or `/clear`. It prints:
+It writes `boss.settings.json` beside `BOSS.md`, and adds a line `## Log` at the end of `BOSS.md` if it has none. The file holds `SessionStart` hooks that run at the start of a session and after a compaction, a resume or `/clear`:
 
-- a line on how to load this skill again;
-- `BOSS.md`;
-- one line per team, such as `[team-a] RUNNING, 2/3 done, 25 min left, last seen: lead 0 min ago, h1 3 min ago`.
+- one hook per part of the brief (`BOSS.md` above `## Log`), and one spare that prints nothing unless the brief grows. Each part says its number and which lines of `BOSS.md` it holds, since hooks finish in any order;
+- a live hook: a line on how to load this skill again, the newest lines of the log, and one line per team, such as `[team-a] RUNNING, 2/3 done, 25 min left, last seen: lead 0 min ago, h1 3 min ago`.
 
-**A session that is already running does not take the hook up.** Claude Code reads `--settings` only when a session starts, so arming yourself mid-run protects nothing until a new session starts with the file. Either hand the run to a new boss session (`harness/launch-boss.sh`: it starts from `BOSS.md` and the status lines, and only the conversation is lost), or carry on the same conversation with `claude --resume <session id> --settings <work dir>/boss.settings.json`. arm-boss also prints `claude --settings ...` and `claude --continue --settings ...`. Notes kept outside any work directory work the same way (`boss.sh arm-boss ~/notes/BOSS.md`, from any team's `boss.sh`). Without a `team:` line, the team whose folder holds the notes is shown. The whole is kept under 9,000 characters. Long notes are cut in the middle, at line ends: their start and their end (the newest log lines) are shown, with a line that names the lines left out and where to read them.
+The number of part hooks is fixed when the file is written: run arm-boss again after you change the brief, and start a new session with it. A brief that has grown past its hooks is not lost: the last part hook names the lines it leaves out and where to read them.
 
-**Agents are re-briefed after a compaction too.** Every agent's settings carry a `SessionStart` hook (matcher `compact`) that puts its rejoining brief and a `team status` digest back into its context and appends `{ts, agent, source, session}` to `records/rebrief.jsonl`. An agent without the `skills` knob is compacted only when its context fills: `/compact` is a slash command.
+**A session that is already running does not take the hook up.** Claude Code reads `--settings` only when a session starts, so arming yourself mid-run protects nothing until a new session starts with the file. Either hand the run to a new boss session (`harness/launch-boss.sh`: it starts from `BOSS.md` and the status lines, and only the conversation is lost), or carry on the same conversation with `claude --resume <session id> --settings <work dir>/boss.settings.json`. arm-boss also prints `claude --settings ...` and `claude --continue --settings ...`. Notes kept outside any work directory work the same way (`boss.sh arm-boss ~/notes/BOSS.md`, from any team's `boss.sh`). Without a `team:` line, the team whose folder holds the notes is shown. Each hook's output is kept under 9,000 characters as Claude Code counts them (an emoji counts as two).
+
+**Agents are re-briefed after a compaction too.** Every agent's settings carry `SessionStart` hooks (matcher `compact`) that put its rejoining brief and a `team status` digest back into its context and append `{ts, agent, source, session}` to `records/rebrief.jsonl`. The first hook holds the brief's opening, "Why you are rejoining", Limits, the digest and the sections that fit beside them; the sections it has no room for come in the next hooks, one per part (written by `setup.sh` and `launch.sh`, with one spare). An agent without the `skills` knob is compacted only when its context fills: `/compact` is a slash command.
 
 **Silent agents.** `boss.sh status` has a line `[<session>] last seen: lead 0 min ago, h1 3 min ago, h2 12 min ago (silent), h3 never`: the minutes since each agent's last tool call in `records/actions.jsonl` (its subagents' included), `never`, or `removed`. While the run goes, an agent quiet for `timing.silent_min` (10) minutes is marked `(silent)`. Look at its window before you act: it may be in a long `team wait` or a long check.
 
@@ -825,7 +828,7 @@ One boss can run several teams at once. Each team is its own copy of the templat
 | `harness/boss.sh sink-count`, `sink-fetch DIR` | The record sink: `<local lines> <sink lines> <file>` per file, comparing the sink's lines with the local ones (`differs at line <i>`), then whether every file is identical; and a copy of the sink's files for this run into DIR |
 | `harness/boss.sh restart <id>` | Replaces one agent's session with a fresh one from its rejoining brief, same workspace, window and name; the others keep running. Refuses an unknown or removed agent and a run that is not live |
 | `harness/launch-boss.sh [--notes FILE] [--trust] [--no-rc] [--prompt TEXT] [-- <claude arguments>]` | Hands a planned, set-up run to a boss session: arms the notes, starts `claude --name boss-<session> --remote-control boss-<session> --settings boss.settings.json` in the tmux session `boss-<session>` with a first message that loads this skill, and waits for the hook's `startup` record. Exits 0 started, 1 refused, 2 no tmux or claude, 3 already running, 4 at the folder-trust prompt, 5 not confirmed |
-| `harness/boss.sh arm-boss <notes file>` | Writes `boss.settings.json` beside the notes: a `SessionStart` hook that gives your own session the notes and one status line per `team: <work dir>` they list, at its start and after a compaction, resume or `/clear`; prints the `claude --settings ...` command |
+| `harness/boss.sh arm-boss <notes file>` | Writes `boss.settings.json` beside the notes: `SessionStart` hooks that give your own session its brief (the notes above `## Log`, one hook per part, and a spare), the log's newest lines and one status line per `team: <work dir>` they list, at its start and after a compaction, resume or `/clear`; adds a line `## Log` if the notes have none; prints the `claude --settings ...` command |
 | `harness/boss.sh relays` | Each relay endpoint: its state as the gateway last found it (`up`, `down`, `refused`, `unchecked`) with the reason, ops, calls and last caller |
 | `harness/boss.sh status / trust / say <id or all> "<text>" / slash <id> "/<command>" / messages / resume / unstall / remove <id> / end` | The boss's controls. `messages` prints every message the agents sent each other; `slash` types a slash command into the window of an agent with the `skills` knob on; `unstall` reopens a stalled run; `status` has a `last seen:` line, the minutes since each agent's last recorded action. Every line it prints by itself starts with `[<session>] ` (`say` prints `[<session>] typed into <id>: <text>`); `status` starts with `[<session>] <work dir>`. |
 | `harness/py harness/verify.py` | Checks every statement on a fresh checkout of `main` |

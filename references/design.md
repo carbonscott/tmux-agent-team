@@ -209,21 +209,29 @@ keep the team and the boss oriented:
   waited behind the wait until the hook's 10 s ran out (seen in a live run, a lead compacted after
   Escape). When the gateway's heartbeat (`state/heartbeat`) is older than `timing.beat_fresh_s` or
   missing, the digest ends with a `GATEWAY SILENT` line, since a text read from files looks live
-  whether or not a gateway serves them. The whole stays under 9,000 characters, below Claude Code's 10,000 for one hook;
-  the opening paragraph, "Why you are rejoining", Limits and the digest (2,000 characters at most)
-  are always kept whole, and a brief too long loses whole middle sections instead, with a marker
-  that names them and says which board table holds the lead's orders. Each time it runs it appends `{ts, agent, source, session}`
+  whether or not a gateway serves them. Claude Code shows at most 10,000 UTF-16 units of each
+  hook's output, and one unit over it shows only a file path and a 2,000-character preview; so each
+  output stays under 9,000 units (`fit.py`). The first hook keeps the opening paragraph, "Why you
+  are rejoining", Limits and the digest (2,000 units at most, its room reserved whatever its length)
+  whole, with the sections that fit beside them; the sections it has no room for come in the next
+  hooks, one per part. `mk_settings.py` writes one per part the brief needs (`rebrief.py --count`)
+  and one spare, which prints nothing. With a single hook, the sections cut are named instead, with
+  the board table that holds the lead's orders. Each time it runs it appends `{ts, agent, source, session}`
   to `records/rebrief.jsonl`, a record the agent cannot write. Hooks run outside the sandbox, as the
   owner. Tested with stubs; the hook mechanism itself was seen live in one plain session (see
   `claude-code.md`), not yet in a team. An agent without the `skills` knob cannot be compacted
   on demand (`/compact` is a slash command); it is compacted when its context fills.
 - **The boss's own session can be armed the same way.** `boss.sh arm-boss <notes>` writes a
-  settings file with a `SessionStart` hook (at the start of a session, and after a compaction, a
-  resume or `/clear`). The hook prints a line on how to load the skill again, the notes file
-  (`BOSS.md`), and one line per team the notes list on `team: <work dir>` lines. Each team line
-  comes from that team's own `seen.py --line` and is tagged with its session. Long notes are cut
-  in the middle, at line ends, so the plan at the top and the newest log lines at the end both
-  survive.
+  settings file with `SessionStart` hooks (at the start of a session, and after a compaction, a
+  resume or `/clear`). The notes (`BOSS.md`) hold a brief, everything above their line `## Log`,
+  written once at the hand-off, and a log under it. The brief is split into parts at `## `
+  headings (`fit.split`), and arm-boss writes one hook per part and a spare; each part names its
+  number and its lines, since hooks finish in any order. A live hook prints a line on how to load
+  the skill again, the newest log lines, and one line per team the notes list on `team: <work
+  dir>` lines, each from that team's own `seen.py --line` and tagged with its session. Nothing of
+  the brief is cut: a fixed brief has a known size when the hooks are written. If it grows past
+  them anyway, the last part hook names the lines it leaves out. Long material belongs in files
+  the brief points to: every part comes back after every compaction.
 - **The boss that runs the team is not the one that planned it.** Claude Code reads `--settings`
   only when a session starts, so a session that planned the run and then armed itself was never
   armed. A live run showed this: a planning session that had been started for another job ran
