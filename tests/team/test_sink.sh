@@ -54,6 +54,15 @@ bad "a token file in the work dir"   "{\"url\": \"https://x.example/s\", \"token
 bad "a token file with a socket"     '{"socket": "/srv/s.sock", "token_file": "/srv/tok"}' 'token_file goes with "url"'
 bad "a bad header name"              '{"url": "https://x.example/s", "header": "X A"}' 'header must be a header name'
 bad "a flush_s of 0"                 '{"socket": "/srv/s.sock", "flush_s": 0}'         'flush_s must be a number of seconds from 1 to 3600'
+# fixes-1 #4: an empty or unreadable token file; a sink URL the agents' shells may reach, without a token
+: > "$SOCKD/empty.tok"
+bad "an empty token file"            "{\"url\": \"https://x.example/s\", \"token_file\": \"$SOCKD/empty.tok\"}" 'token_file .*empty.tok is empty'
+bad "a token file that is not there" "{\"url\": \"https://x.example/s\", \"token_file\": \"$SOCKD/none.tok\"}" 'token_file .*none.tok cannot be read'
+setcfg shell_domains '["*.example.org"]'
+bad "a URL a shell_domains entry covers, with no token" '{"url": "https://sink.example.org/s"}' 'sink.example.org is a host the agents. shells may reach \(shell_domains \*.example.org\)'
+echo tok > "$SOCKD/ok.tok"; setcfg record_sink "{\"url\": \"https://sink.example.org/s\", \"token_file\": \"$SOCKD/ok.tok\"}"
+refute "the same URL with a token is accepted"          'record_sink' conf_check
+setcfg shell_domains '[]'
 setcfg relays '{"hpc": {"socket": "/srv/s.sock"}}'
 bad "the socket of a relay endpoint" '{"socket": "/srv/s.sock"}'                       'also a relay endpoint.s socket: the sink must not be one of "relays"'
 setcfg relays '{}'
@@ -104,7 +113,7 @@ for f in actions.jsonl gateway.jsonl merges.jsonl halt.1.json rebrief.jsonl; do
   n=$(lines "$W/records/$f")
   check "sink-count: $f has $n lines here and on the sink" "^ +$n +$n  $f$" echo "$out"
 done
-check "sink-count ends with the verdict"                'every file has the same number of lines here and on the sink' echo "$out"
+check "sink-count ends with the verdict"                'every file is identical here and on the sink, line by line' echo "$out"
 check "the sink's actions.jsonl is the local one, byte for byte" '^ok$' sh -c "cmp '$W/records/actions.jsonl' '$RH/record-sink/runs/$(RUN)/actions.jsonl' && echo ok"
 check "the last line without a newline is on the sink"  '^1 ' sh -c "python3 '$ST' count --dir '$RH/record-sink/runs' --run '$(RUN)' | grep halt"
 check "boss.sh status has the record sink line"         "^\[tat-[^]]*\] record sink: ([0-9]+)/\1 lines of records/ shipped \(run tat-.*socket .*\), last sent [0-9]+ s ago; the sink runs on THIS machine" sh -c "cd '$W' && harness/boss.sh status"
@@ -152,6 +161,23 @@ spec = importlib.util.spec_from_file_location("judge", sys.argv[1]); j = importl
 spec.loader.exec_module(j); print(j.sink_diff(sys.argv[2], sys.argv[3]))
 PY
 check "sink-fetch refuses records/ itself"              'outside records/' sh -c "cd '$W' && harness/boss.sh sink-fetch '$W/records'"
+# fixes-1 #9: fetch checks every file name the sink returns against the store's own rule
+python3 - "$SOCKD/evil.sock" > "$SOCKD/evil.log" 2>&1 <<'PY' & EVPID=$!
+import json, os, socket, sys
+s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(5)
+while True:
+    c, _ = s.accept(); req = json.loads(c.makefile().readline())
+    ans = {"ok": True, "id": req["id"], "files": {"../escaped.jsonl": 1, "actions.jsonl": 1}} if req["op"] == "count" else \
+          {"ok": True, "id": req["id"], "lines": ["x"], "count": 1}
+    c.sendall((json.dumps(ans) + "\n").encode()); c.close()
+PY
+wait_for 10 test -S "$SOCKD/evil.sock"
+cp "$W/config.json" "$TOP/config.keep"; setcfg record_sink "{\"socket\": \"$SOCKD/evil.sock\"}"
+mkdir -p "$TOP/evil/out"
+out=$(cd "$W" && python3 harness/sink.py fetch "$TOP/evil/out" 2>&1); rc=$?
+check "fetch refuses a sink that names ../escaped.jsonl" "fetch refused: the sink named 1 file\(s\) that are not plain file names: '../escaped.jsonl'" echo "$out"
+[ $rc -ne 0 ] && [ ! -e "$TOP/evil/escaped.jsonl" ] && [ -z "$(ls "$TOP/evil/out")" ] && ok "  and writes nothing, inside the folder or outside it" || no "  and writes nothing" "rc=$rc $(ls -R "$TOP/evil")"
+cp "$TOP/config.keep" "$W/config.json"; kill $EVPID 2>/dev/null; wait $EVPID 2>/dev/null
 
 # a local file cut short after shipping: the shipper stops shipping it, and says so
 unship
@@ -160,7 +186,19 @@ shipper
 wait_for 15 sh -c "cd '$W' && harness/boss.sh status | grep -q 'NOT SHIPPED any more: rebrief.jsonl'" \
   && ok "a records file cut short after shipping is reported, not shipped again" || no "a records file cut short after shipping is reported" "$(cd "$W" && harness/boss.sh status | grep sink)"
 check "and the sink keeps the lines as they were sent"  '^2 rebrief.jsonl$' sh -c "python3 '$ST' count --dir '$RH/record-sink/runs' --run '$(RUN)' | grep rebrief"
-cp "$TOP/fetched/rebrief.jsonl" "$W/records/rebrief.jsonl"     # put it back for the flush below
+unship
+out=$(cd "$W" && python3 harness/sink.py flush 2>&1); rc=$?
+[ $rc -ne 0 ] && ok "flush exits non-zero when the shipper refused a file" || no "flush exits non-zero when the shipper refused a file" "$out"
+check "and names the file, and why"                     'NOT the same on the sink: rebrief.jsonl: records/rebrief.jsonl changed after its lines were shipped' echo "$out"
+refute "and does not say every line is on the sink"     'every line in records/ is on the sink' echo "$out"
+check "sink-count says where it differs"                '^ +1 +2  rebrief.jsonl   <- differs at line 1$' sh -c "cd '$W' && harness/boss.sh sink-count"
+check "and that not every file is identical"            'NOT identical: 1 file\(s\) differ \(rebrief.jsonl\)' sh -c "cd '$W' && harness/boss.sh sink-count"
+cp "$TOP/fetched/rebrief.jsonl" "$W/records/rebrief.jsonl"     # put it back for the flush below,
+python3 - "$W/state/sink.json" <<'PY'
+import json, sys     # and forget the refusal (test scaffolding: the rest of this run reuses the file)
+d = json.load(open(sys.argv[1])); d["files"]["rebrief.jsonl"].pop("refused"); d["files"]["rebrief.jsonl"]["partial"] = False
+d["error"] = None; json.dump(d, open(sys.argv[1], "w"))
+PY
 
 # teardown flushes: it stops the shipper, however it was started, then sends what came after it
 stop_gateway; unship; shipper; sleep 1
@@ -169,13 +207,41 @@ echo '{"late": true}' > "$W/records/restarts.jsonl"
 out=$(cd "$W" && ./teardown.sh 2>&1)
 kill -0 "$SHPID" 2>/dev/null && no "teardown.sh stops the shipper (started here by a relative path)" || ok "teardown.sh stops the shipper (started here by a relative path)"
 wait "$SHPID" 2>/dev/null; SHPID=
-check "teardown.sh flushes: every line is on the sink"  'record sink: every line in records/ is on the sink \([0-9]+ lines in 6 files, run tat-' echo "$out"
+check "teardown.sh flushes: every line is on the sink"  'record sink: every line in records/ is on the sink, identical \([0-9]+ lines in 6 files, run tat-' echo "$out"
 counted && ok "after teardown, every file has the same count on both sides" || no "after teardown, every file has the same count on both sides" "$(cd "$W" && python3 harness/sink.py count)"
 check "teardown's flush sent the late file"             '^1 restarts.jsonl$' sh -c "python3 '$ST' count --dir '$RH/record-sink/runs' --run '$(RUN)' | grep restarts"
+# fixes-1 #3: a line rewritten in place after shipping (same size: the shipper cannot see it) is found by
+# comparing content; sink-count and teardown name the file and the line, and teardown exits non-zero
+python3 - "$W/records/actions.jsonl" <<'PY'
+import sys
+p = sys.argv[1]; d = bytearray(open(p, "rb").read()); i = d.index(b'"h1"'); d[i + 1:i + 3] = b"h9"; open(p, "wb").write(d)
+PY
+out=$(cd "$W" && harness/boss.sh sink-count); rc=$?
+check "sink-count finds a same-size rewrite and the line"  'actions.jsonl   <- differs at line [0-9]+$' echo "$out"
+check "and ends saying the files are not identical"        '^record sink: NOT identical: 1 file\(s\) differ \(actions.jsonl\)$' echo "$out"
+[ $rc -ne 0 ] && ok "and exits non-zero" || no "and exits non-zero"
+out=$(cd "$W" && ./teardown.sh 2>&1); rc=$?
+[ $rc -ne 0 ] && ok "teardown exits non-zero after a local rewrite" || no "teardown exits non-zero after a local rewrite" "$out"
+check "and names the file and the line"                    'NOT the same on the sink: actions.jsonl: differs at line [0-9]+' echo "$out"
+refute "and never says every line is on the sink"          'every line in records/ is on the sink' echo "$out"
+cp "$RH/record-sink/runs/$(RUN)/actions.jsonl" "$W/records/actions.jsonl"    # undo it for what follows
 # ... and says how many lines are not there when the sink is down
 touch "$SOCKD/remote/down"; act z1
 out=$(cd "$W" && ./teardown.sh --purge 2>&1)
+rc=$?
 check "teardown with the sink down says how many lines are not on it" 'record sink: 1 of [0-9]+ lines in records/ are NOT on the sink \(actions.jsonl 1\): .*ssh exit 255' echo "$out"
+# fixes-1 #9: a failed flush stops --purge (and --archive) before anything is deleted
+check "and stops before purging, saying why and how to go on" 'teardown.sh --purge stopped here: the record sink does not hold every line' echo "$out"
+check "  naming --force"                                '--purge --force' echo "$out"
+refute "  and deletes nothing"                          'runtime files deleted' echo "$out"
+[ $rc -ne 0 ] && ok "  and exits non-zero" || no "  and exits non-zero" "rc=$rc"
+[ -s "$W/state/sink.json" ] && [ -s "$W/state/sink_run" ] && ok "  state/sink.json and state/sink_run are kept" || no "  state/sink.json and state/sink_run are kept"
+mkdir -p "$TOP/arch"; out=$(cd "$W" && ./teardown.sh --archive "$TOP/arch" 2>&1); rc=$?
+check "--archive stops the same way"                    'teardown.sh --archive stopped here' echo "$out"
+refute "  and writes no archive"                        'archived:' echo "$out"
+[ -d "$W/records" ] && [ $rc -ne 0 ] && ok "  and keeps records/" || no "  and keeps records/" "rc=$rc"
+out=$(cd "$W" && ./teardown.sh --purge --force 2>&1)
+check "--force goes on, and says so"                    '--force: going on with --purge although the sink does not hold every line' echo "$out"
 check "and then does what it was asked"                 'runtime files deleted' echo "$out"
 check "a second teardown has nothing to send"           'record sink: nothing to send' sh -c "cd '$W' && ./teardown.sh"
 mkdir -p "$W/state" "$W/records"; echo x > "$W/state/sink_run"; shipper; sleep 1; rm -rf "$W/state" "$W/records"
@@ -197,6 +263,13 @@ check "the token file is hidden from the agents' shells" "\"$SOCKD/token\"" cat 
 check "the monitor refuses an agent's Read of the token file" '"permissionDecision": "deny"' sh -c "
   echo '{\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"$SOCKD/token\"},\"cwd\":\"$W/ws/h1\"}' | python3 '$W/harness/hook.py' h1"
 rm -f "$W/state/HALT"     # that refusal paused the team: clear it
+for tool in Grep Glob; do
+  check "the monitor refuses a $tool whose root holds the token file" "holds $SOCKD/token" sh -c "
+    echo '{\"tool_name\":\"$tool\",\"tool_input\":{\"pattern\":\"s3cret\",\"path\":\"$SOCKD\"},\"cwd\":\"$W/ws/h1\"}' | python3 '$W/harness/hook.py' h1"
+done
+check "but not a Grep in the agent's own workspace"     '^$' sh -c "
+    echo '{\"tool_name\":\"Grep\",\"tool_input\":{\"pattern\":\"x\"},\"cwd\":\"$W/ws/h1\"}' | python3 '$W/harness/hook.py' h1"
+rm -f "$W/state/HALT"
 start_gateway; shipper
 check "a right answer lands (URL form)"                 'ACCEPTED'  land h1 a
 act u1; act u2
@@ -213,6 +286,9 @@ PY
 }
 check "URL form: a rewrite of an earlier line is refused" 'refused: line 1 of actions.jsonl is already written; lines can only be added' \
   post "$(cat "$SOCKD/token")" "{\"op\": \"append\", \"run\": \"$(RUN)\", \"file\": \"actions.jsonl\", \"from\": 0, \"lines\": [\"forged\"]}"
+out=$(timeout 10 python3 "$ST" serve --dir "$SOCKD/http2" --port 1 --token-file "$SOCKD/empty.tok" 2>&1); rc=$?
+[ $rc -ne 0 ] && ok "sink_store serve will not run with an empty token" || no "sink_store serve will not run with an empty token" "$out"
+check "and says why"                                    'the token file .*empty.tok is empty' echo "$out"
 check "URL form: a request without the token is refused" '^401 .*not authorized' post wrong '{"op": "count", "run": "x"}'
 unship
 echo "wrong" > "$SOCKD/token.bad"; setcfg record_sink.token_file "\"$SOCKD/token.bad\""

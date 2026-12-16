@@ -233,6 +233,9 @@ def request(top):
 def serve(top, host, port, token_file, header):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     token = open(token_file).read().strip() if token_file else None
+    if token == "":     # an empty token would let every request in, the ones without a header too
+        sys.exit("sink_store: the token file %s is empty: put a token in it (or serve without --token-file "
+                 "only where nothing else can reach the port)" % token_file)
 
     class H(BaseHTTPRequestHandler):
         def answer(self, code, obj):

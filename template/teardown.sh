@@ -6,16 +6,22 @@
 #                                  run's files. Nothing is deleted unless the file was written and read back.
 #   ./teardown.sh --purge          stop, then delete the run's files for good, keeping nothing
 # With a record sink (config.json "record_sink"), every mode first sends what records/ holds beyond
-# what the sink has, and says whether every line is there.
+# what the sink has, then compares every file with the sink's copy and says whether every line is
+# there and identical; when not, it names each file and teardown.sh exits non-zero, and --archive
+# and --purge stop there, keeping every file (state/sink.json, state/sink_run included), unless
+# --force is given too.
 # A board or a tools folder whose location was given (config.json "paths", TEAM_BOARD_DB,
 # TEAM_TOOLS_DIR) is never deleted: it is meant to outlive the run.
 R=$(cd "$(dirname "$0")" && pwd)
+FORCE=; args=()
+for x in "$@"; do [ "$x" = --force ] && FORCE=1 || args+=("$x"); done
+set -- "${args[@]}"
 mode=${1:-}
 case "$mode" in
   ""|--purge) ;;
   --archive) DEST=${2:-$(dirname "$R")}
              "$R/harness/py" "$R/harness/archive.py" --check "$DEST" || exit 1;;
-  *)         sed -n 2,11p "$0"; exit 2;;
+  *)         sed -n 2,14p "$0"; exit 2;;
 esac
 eval "$("$R/harness/py" "$R/harness/conf.py" --sh-pinned)"
 tmux kill-session -t "=$SESSION" 2>/dev/null && echo "tmux session stopped"
@@ -34,7 +40,15 @@ else
 fi
 # config.json "record_sink": stop the shipper, then send what is left, before anything is archived or deleted
 pkill -f "$R/harness/sink.py run" 2>/dev/null
-"$R/harness/py" "$R/harness/sink.py" flush
+"$R/harness/py" "$R/harness/sink.py" flush; FLUSHED=$?
+if [ "$FLUSHED" != 0 ] && [ -n "$mode" ] && [ -z "$FORCE" ]; then
+  echo "teardown.sh $mode stopped here: the record sink does not hold every line of records/ as it is here (above)."
+  echo "The run is stopped and every file is kept, state/sink.json and state/sink_run included. Either:"
+  echo "  start the sink again (or fix what the lines above name), then run ./teardown.sh $mode again; or"
+  echo "  keep the sink's copy first (harness/boss.sh sink-fetch <dir>), then ./teardown.sh $mode --force"
+  exit 1
+fi
+[ "$FLUSHED" != 0 ] && [ -n "$mode" ] && echo "--force: going on with $mode although the sink does not hold every line"
 purge() { "$R/harness/py" "$R/harness/purge.py"; }
 case "$mode" in
   --purge)   purge;;
@@ -43,3 +57,4 @@ case "$mode" in
              purge
              echo "archived: $f";;
 esac
+exit $FLUSHED

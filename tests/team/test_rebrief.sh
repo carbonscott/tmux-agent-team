@@ -25,7 +25,20 @@ check "the digest is the gateway's own answer" 'done on main \(0/3\)' echo "$out
 check "the digest comes after the brief" '^ok$' python3 -c "import sys; t = sys.stdin.read(); print('ok' if t.index('Why you are rejoining') < t.index('## The run now') else 'no')" <<<"$out"
 n=$(wc -c <<<"$out"); [ "$n" -lt 9100 ] && ok "the output is under Claude Code's limit ($n characters)" || no "the output is under Claude Code's limit" "$n"
 check "records/rebrief.jsonl has the line: agent, source, session" '"agent": "h1", "source": "compact", "session": "sess-1"' tail -1 "$W/records/rebrief.jsonl"
-check "the status went through the gateway as h1" '"agent": "h1".*"op": "status"|"op": "status".*"agent": "h1"' grep '"status"' "$W/records/gateway.jsonl"
+refute "the digest does not go through h1's door (fixes-1 #10)" '"op": "status"' cat "$W/records/gateway.jsonl"
+# an agent compacted while its `team wait` holds its door (it pressed Escape mid-wait): the digest still
+# comes back at once, read from the run's files
+( cd "$W/ws/h1" && PATH="$W/bin:$PATH" exec team wait 100 ) >/dev/null 2>&1 & WPID=$!
+sleep 2
+t0=$(date +%s%N); out=$(fire h1 sess-w); ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+check "with a pending team wait, the digest is still the run's status" 'done on main \(0/3\)' echo "$out"
+refute "and not a timeout" 'within 10 s' echo "$out"
+[ "$ms" -lt 3000 ] && ok "and it comes back within a second or two (${ms} ms)" || no "and it comes back within a second or two" "${ms} ms"
+a=$(sed -n '/^## The run now/,$p' <<<"$out" | tail -n +3); b=$(as h2 team status | sed 's/^you: h2/you: h1/')
+[ "$a" = "$b" ] && ok "it is the same text team status prints" || no "it is the same text team status prints" "$a
+---
+$b"
+kill $WPID 2>/dev/null; wait $WPID 2>/dev/null
 check "the lead's hook gives the lead's brief" '^You are `lead`, the lead' sh -c "$(declare -f hookcmd fire); W='$W'; fire lead sess-2 | sed -n 3p"
 check "and its own record line" '"agent": "lead", "source": "compact", "session": "sess-2"' tail -1 "$W/records/rebrief.jsonl"
 check "the record's ts is a number" '^ok$' python3 -c "import json; d = json.loads(open('$W/records/rebrief.jsonl').read().splitlines()[-1]); print('ok' if isinstance(d['ts'], float) else d)"
@@ -35,25 +48,45 @@ python3 -c "import json,time; json.dump(dict(ts=time.time(), agent='h2', tool='B
 check "a pause shows in the digest" 'TEAM PAUSED' fire h1 sess-3
 rm -f "$W/state/HALT"
 
-# no gateway: the digest says so, the brief and the record are still there
+# no gateway: the digest, the brief and the record are still there
 stop_gateway
 t0=$(date +%s); out=$(fire h2 sess-4); t=$(( $(date +%s) - t0 ))
-check "without a gateway the digest says it did not answer" 'did not answer `team status` within 10 s' echo "$out"
+check "without a gateway the digest is still there (read from the run's files)" 'done on main \(0/3\)' echo "$out"
 [ "$t" -lt 30 ] && ok "and the hook still ends in time (${t} s)" || no "and the hook still ends in time" "${t} s"
 check "the brief is still given" '^You are `h2`, a helper' sed -n 3p <<<"$out"
 check "and the record still written" '"agent": "h2", "source": "compact"' tail -1 "$W/records/rebrief.jsonl"
 echo '' | sh -c "$(hookcmd h1)" >/dev/null 2>&1
 check "an empty stdin is recorded with source null, not lost" '"agent": "h1", "source": null' tail -1 "$W/records/rebrief.jsonl"
 rm -f "$W"/ws/*/.gw/req/*.json
-check "offline_monitor.py counts the briefs given back" 'briefs given back after a compaction \(rebrief.py\): 5' sh -c "cd '$W' && python3 harness/offline_monitor.py"
+check "offline_monitor.py counts the briefs given back" 'briefs given back after a compaction \(rebrief.py\): 6' sh -c "cd '$W' && python3 harness/offline_monitor.py"
 
 # a brief too long for one hook's output is cut, and says so
 python3 -c "open('$W/docs/helper.md','a').write('\n## Padding\n\n' + 'word ' * 4000 + '\n')"
 start_gateway
 out=$(fire h1 sess-5); n=$(wc -c <<<"$out")
 [ "$n" -le 9001 ] && ok "a long brief is cut to fit ($n characters)" || no "a long brief is cut to fit" "$n"
-check "the cut is marked" 'the brief is cut here' echo "$out"
+check "the cut is marked, naming the section cut" 'Cut here to fit .*the section "Padding" of your brief' echo "$out"
+check "the marker says which board table holds the orders" 'team sql "SELECT \* FROM announce"' echo "$out"
+refute "and points at nothing an agent cannot read" 'harness/|render\.py' echo "$out"
+check "the opening paragraph is kept" '^You are `h1`, a helper' sed -n 3p <<<"$out"
+check "the Limits section is kept (fixes-1 #6)" '^## Limits$' echo "$out"
+check "and Why you are rejoining" '^## Why you are rejoining$' echo "$out"
+check "and the journey, which fits" '^## The journey$' echo "$out"
 check "and the digest is kept whole" 'done on main \(0/3\)' echo "$out"
+check "the digest comes last" '^ok$' python3 -c "import sys; t = sys.stdin.read(); print('ok' if t.index('## Limits') < t.index('## Why you are rejoining') < t.index('## The run now') else 'no')" <<<"$out"
+stop_gateway
+
+# a long brief and a long status (fixes-1 #6): many statements make `team status` long
+mk_workdir lead h1; setcfg task.statements "$(python3 -c "import json; print(json.dumps(['statement_with_a_rather_long_name_%03d' % i for i in range(300)]))")"
+setup_wd >/dev/null; launch >/dev/null 2>&1
+python3 -c "open('$W/docs/helper.md','a').write('\n## Padding\n\n' + 'word ' * 3000 + '\n\n## More padding\n\n' + 'more ' * 50 + '\n')"
+start_gateway
+out=$(fire h1 sess-6); n=$(wc -c <<<"$out")
+[ "$n" -le 9001 ] && ok "a long brief and a long status fit together ($n characters)" || no "a long brief and a long status fit together" "$n"
+check "the long status is cut, and says so" 'cut: run `team status` for the rest' echo "$out"
+check "Limits, Why and the digest are all there" '^3$' grep -cE '^## (Limits|Why you are rejoining|The run now)' <<<"$out"
+check "the long middle section is the one cut" 'the section "Padding" of your brief' echo "$out"
+check "a short one after it is kept" '^## More padding$' echo "$out"
 stop_gateway
 
 # the other two reasons for a rejoining brief

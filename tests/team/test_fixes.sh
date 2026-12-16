@@ -347,8 +347,8 @@ check "B a session that exited is reported as not started" '^\[[^]]+\] h2: answe
 refute "B and never as answered yes" '^\[[^]]+\] h2: answered yes' echo "$out"
 check "B a session never seen running is reported so" '^\[[^]]+\] h3: answered, but the session was not seen running.*look at the window' echo "$out"
 check "B with the cursor on Yes, only Enter is sent" '^\[[^]]+\] lead: answered yes, started$' echo "$out"
-refute "B and no Down that would move it to No" 'send-keys -t =[^ ]*:lead Down' cat "$STUB_DIR/calls.log"
-check "B with the cursor on No, Down is sent first" 'send-keys -t =[^ ]*:h1 Down' cat "$STUB_DIR/calls.log"
+refute "B and no Down that would move it to No" 'send-keys -t =[^ ]*:=lead Down' cat "$STUB_DIR/calls.log"
+check "B with the cursor on No, Down is sent first" 'send-keys -t =[^ ]*:=h1 Down' cat "$STUB_DIR/calls.log"
 rm -rf "$STUB_DIR/panes"; printf ' team-h1 · auto mode\n' > "$STUB_DIR/pane"
 check "B the stub's single pane still works: started without a prompt" 'started without a prompt' sh -c "cd '$W' && harness/boss.sh trust"
 fi
@@ -358,8 +358,8 @@ if want L3; then
 mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"lead": "sealed", "h1": "research", "h3": "open"}'; setup_wd; : > "$STUB_DIR/session"
 : > "$STUB_DIR/calls.log"
 check "L3 slash types the line into an open agent's window" 'typed into h3' sh -c "cd '$W' && harness/boss.sh slash h3 '/goal finish statement b, proven by its check'"
-check "L3 with no prefix" 'send-keys -t =[^ ]*:h3 -l /goal finish statement b, proven by its check$' cat "$STUB_DIR/calls.log"
-check "L3 and then Enter" 'send-keys -t =[^ ]*:h3 Enter' cat "$STUB_DIR/calls.log"
+check "L3 with no prefix" 'send-keys -t =[^ ]*:=h3 -l /goal finish statement b, proven by its check$' cat "$STUB_DIR/calls.log"
+check "L3 and then Enter" 'send-keys -t =[^ ]*:=h3 Enter' cat "$STUB_DIR/calls.log"
 : > "$STUB_DIR/calls.log"
 out=$(cd "$W" && harness/boss.sh slash h1 "/goal x" 2>&1); rc=$?
 [ $rc -ne 0 ] && grep -q 'research' <<<"$out" && grep -q 'open' <<<"$out" && ok "L3 refused for an agent that is not on open, naming its profile" || no "L3 refused for an agent that is not on open, naming its profile" "$rc $out"
@@ -372,7 +372,7 @@ refute "L3 nothing was typed by a refusal" 'send-keys' cat "$STUB_DIR/calls.log"
 ( cd "$W" && harness/boss.sh remove h3 ) >/dev/null
 ( cd "$W" && harness/boss.sh slash h3 "/goal x" ) >/dev/null 2>&1 && no "L3 refused for a removed agent" || ok "L3 refused for a removed agent"
 ( cd "$W" && harness/boss.sh say h1 "hello" ) >/dev/null
-check "L3 say still marks the boss's text" 'send-keys -t =[^ ]*:h1 -l \[boss\] hello' cat "$STUB_DIR/calls.log"
+check "L3 say still marks the boss's text" 'send-keys -t =[^ ]*:=h1 -l \[boss\] hello' cat "$STUB_DIR/calls.log"
 check "L3 SKILL.md documents boss.sh slash" 'boss.sh slash' cat "$REPO/SKILL.md"
 fi
 

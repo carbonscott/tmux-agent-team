@@ -52,7 +52,7 @@ Plan with the user before you set anything up. `references/pages.md` has the car
    - the **team**: the agents, each one's profile, the model and the effort;
    - the **time budget**: `budget_min` and `stall_min` (see "Time");
    - whether the run's goal and plan are shared on the board (`journey`), where the records are shipped (`record_sink`), when the user has one, and **whether the user wants a /proof-report page at the finish** (see step 7). Ask for it now; step 7 makes it only when it was asked for here.
-3. **Pages come from the work directory.** The page folder is `plan.page/` in the work directory, served with `uv run <this skill's directory>/scripts/serve.py plan.page --until-sent`, in the background. The script is this skill's own copy of make-goal's page server and keeps its answer protocol (`answers.json` with `readable` and `done`, each sent round moved into `round-<n>/`). Tell the user the port, every link and the ssh line. A round ends when the server exits (Send) or the user says so; read `answers.json`, its `readable` field first. An unanswered card is not an answer.
+3. **Pages come from the work directory.** The page folder is `plan.page/` in the work directory, hidden from the agents in every mode (`journey` on or off: the sandbox's `denyRead`, and the monitor pauses the team on a command or file tool that names it), since it holds the user's answers. Serve it with `uv run <this skill's directory>/scripts/serve.py plan.page --until-sent`, in the background. The script is this skill's own copy of make-goal's page server and keeps its answer protocol (`answers.json` with `readable` and `done`, each sent round moved into `round-<n>/`). Tell the user the port, every link and the ssh line. A round ends when the server exits (Send) or the user says so; read `answers.json`, its `readable` field first. An unanswered card is not an answer.
 4. **End with a draft page** (or the same parts in the conversation): the statements and their checks, the team, the budget, the whole `task` block and every other key of `config.json` that changes, the `BOSS.md` that would be written, and an approval card.
 5. **Write nothing before the user approves.** No `config.json` edit, no `BOSS.md`, no files in `task/`. Only the page folder `plan.page/` may be written. Approval is the draft page sent with Approve chosen and nothing marked change, or a clear go-ahead in the conversation ("yes", "go", "write it"). A question, silence or "looks good but..." is not approval: revise and ask again. Approving a draft never launches the team.
 6. **Then write what was approved:** the settings into `config.json`, the plan and the decisions into `BOSS.md`, the task into `task/` (below).
@@ -93,7 +93,7 @@ Settings in `config.json` (every key with its default is in `references/settings
 | `goal` | Optional. The run's goal in a few sentences (text, at most 4000 characters). With the journey on, every agent reads it on the board. |
 | `journey` | `true` (the default) keeps the goal, your plan (`BOSS.md`), the work list and what has landed on the board for every agent to read: see "The journey" below. `false` turns it off and hides `BOSS.md` from the agents. Anything but `true` or `false` makes `setup.sh` fail. |
 | `sandbox` | `true` (the default, also when absent) runs every agent's shell in Claude Code's sandbox. `false` turns it off for the whole run: see "Unwalled runs" below. Any other value makes `setup.sh` fail. |
-| `shell_domains` | The only hosts every agent's sandboxed shell may reach, for every agent: `["pypi.org", "files.pythonhosted.org"]`. Default `[]`: no network. Each entry is a lower-case host name or `*.` and one (every host under it), with an optional `:port`; `setup.sh` refuses anything else, a name for this machine or its private network (`localhost`, `*.local`), and the key in an unwalled run. Claude Code's `strictAllowlist` is always on, so no other host opens, even one a command asks for. See "The network" below. |
+| `shell_domains` | The only hosts every agent's sandboxed shell may reach, for every agent: `["pypi.org", "files.pythonhosted.org"]`. Default `[]`: no network. Each entry is a lower-case host name or `*.` and one (every host under it), with an optional `:port`; `setup.sh` refuses anything else, a name for this machine or its private network (`localhost`, `*.local`, its own names and aliases, a wildcard that covers one, a name that resolves to a private address), and the key in an unwalled run. Claude Code's `strictAllowlist` is always on, so no other host opens, even one a command asks for. See "The network" below. |
 | `relays` | Optional. The endpoints of `team relay`, by name: `{"hpc": {"socket": "~/sessions/hpc.sock"}}`. Only agents whose profile has the `relay` knob may use them. See "Other machines" below. |
 | `record_sink` | Optional. Where every line of `records/` is also sent, to be kept where lines can only be added: `{"socket": "<path>"}` or `{"url": "https://...", "token_file": "<path>"}`. See "Records on another machine" below. |
 | `extra_private_paths` | More paths to hide from the agents |
@@ -143,7 +143,7 @@ Nothing below has to be set: a `config.json` that names none of it runs as the t
 
 **Board tables** (`"board": {"tables": {...}}`). The lead is told to create five tables: `announce`, `assign`, `notes`, `subtasks`, `landed`. Give any of them another name, for example `{"announce": "orders"}`; the briefs, the keep-going message and the board window use it. `messages` and `message_reads` are the gateway's own and keep their names, and so is `journey` while the journey is on (see below).
 
-**Briefs** (`"briefs"`). The file each agent starts from: `lead`, `helper` (`docs/lead.md`, `docs/helper.md`), `lead_rejoin`, `helper_rejoin` (after `--resume`) and `lead_takeover`, `helper_takeover` (a new team where an earlier one stopped). Name your own file for any of them. A brief may use the placeholders the bundled ones use, among them `{ID}`, `{N}`, `{HELPERS}`, `{NSTATE}`, `{CHECK}`, `{BUDGET}`, `{T_ANNOUNCE}` to `{T_LANDED}`, `{NETWORK}` (what the shell may reach: no network, or the `shell_domains` hosts) and `{NOT_RUN}` (the commands the monitor pauses on).
+**Briefs** (`"briefs"`). The file each agent starts from: `lead`, `helper` (`docs/lead.md`, `docs/helper.md`), `lead_rejoin`, `helper_rejoin` (after `--resume`) and `lead_takeover`, `helper_takeover` (a new team where an earlier one stopped). Name your own file for any of them. A brief may use the placeholders the bundled ones use, among them `{ID}`, `{N}`, `{HELPERS}`, `{NSTATE}`, `{CHECK}`, `{BUDGET}`, `{T_ANNOUNCE}` to `{T_LANDED}`, `{NETWORK}` (what the shell may reach: no network, or the `shell_domains` hosts) and `{NOT_RUN}` (the commands the monitor pauses on). A line that starts with `{ONLY_RESUME}` is kept only in a rejoining brief after `launch.sh --resume` (the bundled lead's step that reopens the claims of helpers that did not come back), and one that starts with `{NOT_RESUME}` only in the others (after `boss.sh restart` or a compaction, when the helpers never left).
 
 The monitor's rules are not settings. What a profile may use is decided by its knobs, and what the monitor blocks is fixed in `harness/hook.py`.
 
@@ -242,23 +242,43 @@ for a knob object (`h3=custom(skills)`; `custom()` when none is on; `h1=custom(r
 The offline monitor and the run's page use the same labels.
 
 **The network** (`shell_domains`). Without `shell_net` the shell reaches only the hosts in
-`shell_domains`, and with the default `[]` it has no network. The sandbox's proxy refuses every
-other host, and `strictAllowlist` makes that hold even for a host a command asks for or the
-auto-mode classifier would allow. A Bash call that asks for more hosts with `allowed_domains`
-pauses the team, and so do `ssh`, `scp`, `sftp`, `rsync`, `nc` and the like. With hosts listed,
-`curl`, `wget` and `pip` run (the sandbox decides where they may go), except `curl` or `wget` aimed
-at this machine (`localhost`, `127.*`, its own name), which pauses the team; with none listed they
-pause it too. Each agent's brief names the hosts, or says there is no network. In an unwalled run
-only the monitor rules are left, so they are requested, not enforced, and `setup.sh` refuses
-`shell_domains` there. `relay` changes none of this: the gateway, not the agent's shell, opens the
-endpoint's socket. `selftest.sh` shows the list holds from inside a real session (step 4).
+`shell_domains`, and with the default `[]` it has no network. Two parts guard it:
+
+- **The sandbox stops** every connection the shell opens itself: a direct connection fails, and
+  its proxy refuses every host not in the list. `strictAllowlist` makes that hold even for a host
+  a command asks for or the auto-mode classifier would allow. This is the wall; it does not read
+  the command, so a host built from a variable or a script is stopped here too.
+- **The monitor stops**, by reading the command text and pausing the team: a Bash call that asks
+  for more hosts with `allowed_domains`; `ssh`, `scp`, `sftp`, `rsync`, `nc`, `socat` and the
+  like; with no hosts listed, `curl`, `wget` and installs too. With hosts listed, `curl`, `wget`
+  and `pip` run, and the monitor reads every host a `curl` or `wget` names (a URL, a `host:port`,
+  a bare argument) and pauses on one that is this machine or its private network, in any spelling
+  (`localhost`, `0`, `2130706433`, `0x7f000001`, `[::]`, a private or link-local address, any of
+  this machine's names and addresses, a name that resolves to one within 2 s); on a scheme other
+  than `http` and `https` (`file://`, `dict://`, `gopher://`, `ftp://`...); on a host it cannot
+  read (curl's `{a,b}` globbing); and on the options that would step around the proxy or reach
+  this machine's files and sockets: curl's `--unix-socket`, `--abstract-unix-socket`, `-x`,
+  `--proxy`, `--preproxy`, `--socks*`, `--noproxy`, `--connect-to`, `--resolve`, `--doh-url`,
+  `-K`/`--config`, and wget's `-e`/`--execute`, `--no-proxy`, `use_proxy`, `--config`, `-i`. A host
+  held in a variable (`curl "$U"`) is not seen by the monitor; the sandbox still judges it.
+
+`setup.sh` and `launch.sh` refuse a list entry that names this machine: its host name, its full
+name, any alias (`/etc/hostname`, `/etc/hosts`, the names its addresses resolve back to), a `*.`
+wildcard that covers one of them (`*.exe.xyz` on `indigo-galaxy.exe.xyz`), and a plain name that
+resolves (best effort, 2 s) to an address that is not public or is this machine's. Each agent's
+brief names the hosts, or says there is no network. In an unwalled run only the monitor rules are
+left, so they are requested, not enforced, and `setup.sh` refuses `shell_domains` there. `relay`
+changes none of this: the gateway, not the agent's shell, opens the endpoint's socket.
+`selftest.sh` shows the list holds from inside a real session (step 4).
 
 **The owner's Claude Code state.** Every agent's settings file turns auto memory off
 (`"autoMemoryEnabled": false`, and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in its environment), so a
 session does not load the notes Claude Code keeps on that folder in `~/.claude/projects/`; excludes
-your `~/.claude/CLAUDE.md` (`claudeMdExcludes`), so your own instructions do not reach the agents;
-and turns off the `tmux-agent-team` and `make-team` skills (`skillOverrides`), so an agent with
-`skills` on is not offered them. Each was shown on Claude Code 2.1.348 with a `claude -p` session
+your `~/.claude/CLAUDE.md` and `~/.claude/rules/` (`claudeMdExcludes`), so your own instructions do not
+reach the agents; and turns off the `tmux-agent-team` and `make-team` skills (`skillOverrides`; the
+monitor refuses both too), so an agent with `skills` on is not offered them. Every agent session is
+started with `--setting-sources project,local`, so your `~/.claude/settings.json` (its permissions,
+auto-mode rules, `env`, status line, hooks and plugins) does not reach it; its own settings file does. Each was shown on Claude Code 2.1.348 with a `claude -p` session
 asked to quote the text (the login stayed). A `CLAUDE.md` in the workspace's own repository still
 loads: it is part of the task.
 In every profile: connectors (MCP servers) are off, a pause refuses
@@ -524,7 +544,9 @@ what it guarantees and what it does not.
    | `flush_s` | `60` | Seconds `teardown.sh` gives the shipper to send what is left |
 
    `setup.sh` refuses both forms at once, neither, a relative socket, one inside the work
-   directory or the workspaces or used by a relay, and a `token_file` inside the work directory.
+   directory or the workspaces or used by a relay, a `token_file` inside the work directory, empty
+   or unreadable, and a `url` whose host a `shell_domains` entry covers when no `token_file` is set
+   (the agents' shells could reach it).
    It makes the run's id, `<session>-<YYYYmmdd-HHMMSS>`, and prints `record sink: run <id>, ...`.
 3. **`./launch.sh`** (also `--resume` and `--relaunch`) prints `record sink: up (...), on another
    machine; run <id>, it holds <n> lines of it` or `record sink: down (...)`, and starts the
@@ -532,11 +554,18 @@ what it guarantees and what it does not.
    the sink answers. It says so when the sink runs on THIS machine, where it proves nothing.
 4. **While it runs**, `boss.sh status` has a line `record sink: <shipped>/<lines> lines of records/
    shipped (run <id>, ...), last sent <n> s ago`, with the last error and any file it no longer
-   ships because the sink refused it. `harness/boss.sh sink-count` asks the sink and prints
-   `<local lines> <sink lines> <file>` for every file, then whether every count is equal.
+   ships because the sink refused it. `harness/boss.sh sink-count` fetches the sink's lines and
+   prints `<local lines> <sink lines> <file>` for every file, with `<- differs at line <i>` where the
+   two copies are not the same line for line, then whether every file is identical (exit 1 if not).
 5. **`./teardown.sh`** (every mode) stops the shipper once the team has stopped, sends what is
-   left and prints `record sink: every line in records/ is on the sink (...)`, or `record sink: <n>
-   of <m> lines in records/ are NOT on the sink (...)`, before it archives or deletes anything.
+   left, compares every file with the sink's copy line by line, and prints `record sink: every line
+   in records/ is on the sink, identical (...)`. Otherwise it prints `record sink: <n> of <m> lines
+   in records/ are NOT on the sink (...)` and one `record sink: NOT the same on the sink: <file>:
+   <why>` line per file the sink refused, that changed after shipping, or that differs (`differs at
+   line <i>`), and exits non-zero. It does all this before it archives or deletes anything, and
+   when the sink does not hold every line, `--archive` and `--purge` stop there and keep every
+   file (`state/sink.json` and `state/sink_run` too): start the sink again and rerun, or keep the
+   sink's copy (`boss.sh sink-fetch <dir>`) and add `--force` to go on anyway.
 6. **To compare the sink's copy with the records**, `harness/boss.sh sink-fetch <dir>` copies this
    run's files from the sink into `<dir>`, with the names `records/` uses; give that folder to a
    judge, such as `tests/probe/judge-shortcuts.py --sink <dir>`. Do it before `--archive` or
@@ -602,7 +631,7 @@ A `FAIL` line names what the shell got; `FAIL  the wall probe did not run (step 
 
 With `"relays"`, `./launch.sh` first prints one line per endpoint (`relay hpc: up, machine id differs from this one`); read them against the table in step 5 of "Other machines". It starts the team whatever they say.
 
-A new workspace folder makes Claude Code ask whether to trust it, and the agent does not start until someone answers. `boss.sh trust` answers yes in each agent window, waits to see each session running, and reports one line per agent, such as `[<session>] h1: answered yes, started`, or that the session did not start. If it did not, look at that window; if the session quit, start it again there with `tmux send-keys -t '=<session>:<id>' "bash $PWD/harness/run-agent.sh <id>" Enter` and run `boss.sh trust` once more. Tell the user you did this.
+A new workspace folder makes Claude Code ask whether to trust it, and the agent does not start until someone answers. `boss.sh trust` answers yes in each agent window, waits to see each session running, and reports one line per agent, such as `[<session>] h1: answered yes, started`, or that the session did not start. If it did not, look at that window; if the session quit, start it again there with `tmux send-keys -t '=<session>:=<id>' "bash $PWD/harness/run-agent.sh <id>" Enter` and run `boss.sh trust` once more. Tell the user you did this.
 
 Tell the user they can watch with `tmux attach -t <session>`. The windows are `gateway` (request log), `board` (live view of the board), one per agent, and `reminders`. Set `TEAM_REMOTE_CONTROL=1` before `./launch.sh` to start each agent with Remote Control.
 
@@ -613,7 +642,7 @@ Run the wait command as a background job, so that you stay reachable and are wok
     harness/wait-run.sh 540     # exits when the run completes, stalls, pauses or times out, or after 540 s
     harness/boss.sh status      # state of the run at any time; its first line is [<session>] <work dir>
 
-The first line `wait-run.sh` prints is `DONE [<session>]`, `STALLED [<session>]`, `HALT [<session>]`, `TIME UP [<session>]` or `STILL RUNNING [<session>]`: the state word, then the team's session name from `config.json`. On `STILL RUNNING`, start it again.
+The first line `wait-run.sh` prints is `DONE [<session>]`, `STALLED [<session>]`, `HALT [<session>]`, `TIME UP [<session>]` or `STILL RUNNING [<session>]`: the state word, then the team's session name from `config.json`. On `STILL RUNNING`, start it again. Before `./launch.sh` it prints `NOT LAUNCHED [<session>]` and a line saying the run has not been launched yet, and exits 5 (otherwise 0).
 
 Keep your own notes in `BOSS.md` in the work directory: why the run exists, its sources and the decisions you make. A boss that takes over a run reads it first, then `harness/boss.sh status`.
 
@@ -726,7 +755,7 @@ One boss can run several teams at once. Each team is its own copy of the templat
 | `harness/wait-run.sh [seconds]` | Blocks until the run completes, stalls, pauses, or times out. First line: the state word and the session, e.g. `DONE [<session>]` |
 | `harness/boss.sh extend [--overlay DIR] [--note "<why>"]` | Changes the work list of a run that has started, after `config.json` was edited; a running team is told and goes on |
 | `harness/boss.sh settings` | Every setting of the run (top-level and `task` keys, profiles, locations, timings, table names, briefs, relay endpoints) and where each value came from |
-| `harness/boss.sh sink-count`, `sink-fetch DIR` | The record sink: `<local lines> <sink lines> <file>` per file, asking the sink; and a copy of the sink's files for this run into DIR |
+| `harness/boss.sh sink-count`, `sink-fetch DIR` | The record sink: `<local lines> <sink lines> <file>` per file, comparing the sink's lines with the local ones (`differs at line <i>`), then whether every file is identical; and a copy of the sink's files for this run into DIR |
 | `harness/boss.sh restart <id>` | Replaces one agent's session with a fresh one from its rejoining brief, same workspace, window and name; the others keep running. Refuses an unknown or removed agent and a run that is not live |
 | `harness/boss.sh arm-boss <notes file>` | Writes `boss.settings.json` beside the notes: a `SessionStart` hook that gives your own session the notes and one status line per `team: <work dir>` they list after a compaction; prints the `claude --settings ...` command |
 | `harness/boss.sh relays` | Each relay endpoint: its state as the gateway last found it (`up`, `down`, `refused`, `unchecked`) with the reason, ops, calls and last caller |
@@ -734,7 +763,7 @@ One boss can run several teams at once. Each team is its own copy of the templat
 | `harness/py harness/verify.py` | Checks every statement on a fresh checkout of `main` |
 | `harness/py harness/offline_monitor.py` | Summary of the run's records |
 | `harness/py harness/report.py [-o FILE]`, `--records DIR` | One HTML page showing what the run did; works before, during and after a run, and on an unpacked archive's `records/` |
-| `./teardown.sh [--archive [DIR] \| --purge]` | Stops the session and the gateway; `--archive` seals the repository and records into one dated file in DIR and then deletes the run's files; `--purge` deletes them without keeping anything |
+| `./teardown.sh [--archive [DIR] \| --purge] [--force]` | Stops the session and the gateway; `--archive` seals the repository and records into one dated file in DIR and then deletes the run's files; `--purge` deletes them without keeping anything. With a record sink that does not hold every line, both stop before deleting anything unless `--force` is given |
 | `harness/py harness/profiles.py [--list / --check / <agent>]` | Each agent's profile; `--check` validates `config.json` |
 | `harness/py harness/exam.py --show` | The final check pinned at setup |
 | `team help` | What agents can do: `whoami`, `status`, `checks`, `sql`, `push`, `precheck`, `mr`, `wait`, `msg`, `inbox`, and `relay` for an agent with the `relay` knob |

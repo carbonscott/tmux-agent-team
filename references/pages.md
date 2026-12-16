@@ -36,7 +36,11 @@ If a browser is at hand, open the page once before giving the link: answer one c
 see it come back, then clear the test answer from the page and `answers.json`.
 
 Cards hold the user's own words, and `plan.page/` sits in the work directory beside `BOSS.md`.
-Do not put a secret in a card. `plan.page/` is not part of the archive.
+Do not put a secret in a card. `plan.page/` is not part of the archive. It is hidden from the
+agents in every mode, `"journey": true` included: the sandbox's `denyRead` names it (only a folder that
+exists can be named, and `launch.sh` writes the settings again, so make the pages before launch), and
+a command or a file tool that names it pauses the team. The plan the agents may read is `BOSS.md`, on
+the board's `journey` table; the user's answers stay the boss's.
 
 ## What the planning must settle
 

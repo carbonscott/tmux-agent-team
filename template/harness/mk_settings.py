@@ -20,7 +20,8 @@ config.json "sandbox": false (an unwalled run) writes the same settings with the
 network from the shell any more. Only exactly false does that (profiles.sandbox_on).
 
 config.json "journey": false also hides BOSS.md (the boss's plan) from the agents' shells; by default
-the gateway puts the plan on the board for every agent instead (see gateway.py, journey).
+the gateway puts the plan on the board for every agent instead (see gateway.py, journey). The
+planning pages, plan.page/ (the user's interview answers, the draft), are hidden in every mode.
 
 The network: config.json "shell_domains" (conf.shell_domains) is the sandbox's allowedDomains for
 every agent, and strictAllowlist is always on, so no host outside that list opens, not even one a
@@ -63,7 +64,9 @@ SHELL_DOTS += [os.path.relpath(os.path.join(HOME, os.path.expanduser(p)), HOME)
 CLAUDE_DIR = os.path.abspath(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude"))
 CLAUDE_KEEP = ["shell-snapshots"]   # sourced at the start of every Bash command
 # The owner's own instructions, loaded into every session of theirs: not into an agent's
-CLAUDE_MDS = sorted({os.path.join(CLAUDE_DIR, "CLAUDE.md"), os.path.realpath(os.path.join(CLAUDE_DIR, "CLAUDE.md"))})
+# and the user-level rules Claude Code loads beside it (<config dir>/rules/*.md, every project), as globs
+CLAUDE_MDS = sorted({os.path.join(CLAUDE_DIR, "CLAUDE.md"), os.path.realpath(os.path.join(CLAUDE_DIR, "CLAUDE.md")),
+                     os.path.join(CLAUDE_DIR, "rules/**"), os.path.join(os.path.realpath(CLAUDE_DIR), "rules/**")})
 SKILL_OFF = ["tmux-agent-team", "make-team"]     # an agent may not start a team of its own
 
 
@@ -106,6 +109,9 @@ board_out = conf.board_guard()
 # guards its name as well). With the journey on, the gateway puts it on the board for everyone. Only a file
 # that exists can be named: launch.sh runs this again before every launch.
 plan_out = [R + "/BOSS.md"] if not conf.journey_on() and os.path.exists(R + "/BOSS.md") else []
+# The planning pages (plan.page/: the draft with the BOSS.md text, the user's answers, every round)
+# are the user's interview: hidden in every mode, journey or not. hook.py guards the name as well.
+plan_out += [R + "/plan.page"] if os.path.exists(R + "/plan.page") else []
 SINK = conf.sink()
 board_out += conf.sink_private()     # config.json "record_sink": its token file is hidden too
 HOOK_S = int(conf.timing("hook_timeout_s"))

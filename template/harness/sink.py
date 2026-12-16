@@ -2,12 +2,16 @@
 "record_sink", in order, where the sink keeps it and lines can only be added (sink_store.py).
 
   sink.py run            ship for as long as it runs: launch.sh starts it in the tmux window "sink"
-  sink.py flush          stop the running shipper, ship what is left, once, then say whether every line in records/ is on the
-                         sink (exit 0) or how many are not (exit 1). teardown.sh runs it, after the
+  sink.py flush          stop the running shipper, ship what is left, once, then compare every file with
+                         the sink's copy, line by line: exit 0 only when every line in records/ is on the
+                         sink and identical; otherwise exit 1, naming every file that is behind, that the
+                         sink refused, or that changed after shipping. teardown.sh runs it, after the
                          team has stopped and before anything is archived or deleted
   sink.py check          ask the sink once and print one line (launch.sh)
   sink.py line           the line of boss.sh status; connects to nothing (nothing when there is no sink)
-  sink.py count          <local lines> <sink lines> <file> for every file, asking the sink (boss.sh sink-count)
+  sink.py count          <local lines> <sink lines> <file> for every file, fetching the sink's lines and
+                         comparing them with the local file ("differs at line <i>"); the last line says
+                         whether every file is identical (exit 0) or not (exit 1) (boss.sh sink-count)
   sink.py fetch DIR      copy the sink's copy of this run into DIR, with the names records/ uses
                          (boss.sh sink-fetch DIR), for a judge that compares the two
   sink.py init           make this run's id, once (setup.sh); print it when there is a sink
@@ -402,17 +406,33 @@ def flush():
     behind = []
     for n in names():
         k = local_lines(n)
-        st = d["files"].get(n, {})
-        held = st.get("lines", 0)
+        held = d["files"].get(n, {}).get("lines", 0)
         total += k
         if held < k:
             missing += k - held
             behind.append("%s %d" % (n, k - held))
-    if not missing:
-        print("record sink: every line in records/ is on the sink (%d lines in %d files, run %s)" % (total, len(names()), run))
+    # every file the shipper refused or found changed after shipping, and every file whose lines on
+    # the sink are not the lines here (a rewrite of the same size is found only by this comparison)
+    bad = ["%s: %s" % (n, st["refused"]) for n, st in sorted(d["files"].items()) if st.get("refused")]
+    if err is None:
+        try:
+            for n, what in compare(s, run)[1]:
+                if not any(b.startswith(n + ": ") for b in bad):
+                    bad.append("%s: %s" % (n, what))
+        except (SinkError, Refused) as e:
+            err = "cannot compare with the sink: %s" % e
+    if not missing and not bad and err is None:
+        print("record sink: every line in records/ is on the sink, identical (%d lines in %d files, run %s)"
+              % (total, len(names()), run))
         return 0
-    why = err or d.get("error") or "unknown"
-    print("record sink: %d of %d lines in records/ are NOT on the sink (%s): %s" % (missing, total, ", ".join(behind), why))
+    if missing:
+        print("record sink: %d of %d lines in records/ are NOT on the sink (%s): %s"
+              % (missing, total, ", ".join(behind), err or d.get("error") or "unknown"))
+    elif err:
+        print("record sink: the sink could not be checked: %s" % err)
+    for b in bad:
+        print("record sink: NOT the same on the sink: %s" % b)
+    print("record sink: the records here and on the sink are NOT the same (run %s)" % run)
     return 1
 
 
@@ -460,26 +480,65 @@ def check():
     return 0
 
 
+def local_text(n):
+    """The lines of records/<n>, as the sink keeps them (text; a last piece without a newline too)."""
+    try:
+        data = open(os.path.join(RECDIR, n), "rb").read()
+    except OSError:
+        return []
+    ls = data.split(b"\n")
+    if ls and ls[-1] == b"":
+        ls.pop()
+    return [x.decode("utf-8", "surrogateescape") for x in ls]
+
+
+def sink_text(s, run, n, k):
+    out = []
+    while len(out) < k:
+        a = call(s, {"op": "read", "run": run, "file": n, "from": len(out), "limit": 5000})
+        if not a.get("lines"):
+            break
+        out += a["lines"]
+    return out
+
+
+def compare(s, run):
+    """Fetch the sink's lines of every file and compare them line by line with records/.
+    ([(local lines, sink lines, file, what differs or "")], [(file, what differs)])."""
+    remote = call(s, {"op": "count", "run": run}).get("files", {})
+    here = names()
+    rows, diffs = [], []
+    for n in sorted(set(here) | set(remote)):
+        mine = local_text(n) if n in here else []
+        theirs = sink_text(s, run, n, remote.get(n, 0)) if remote.get(n, 0) else []
+        what = ""
+        first = next((i for i, (a, b) in enumerate(zip(mine, theirs)) if a != b), None)
+        if first is not None:
+            what = "differs at line %d" % (first + 1)
+        elif len(mine) != len(theirs):
+            what = ("differs at line %d (%s)" % (min(len(mine), len(theirs)) + 1,
+                    "not on the sink yet" if len(mine) > len(theirs) else "the sink has more lines than records/"))
+        rows.append((len(mine), len(theirs), n, what))
+        if what:
+            diffs.append((n, what))
+    return rows, diffs
+
+
 def count():
     s = need()
     run = run_id()
     if not run:
         sys.exit("no run id yet: ./setup.sh makes it")
     try:
-        a = call(s, {"op": "count", "run": run})
+        rows, diffs = compare(s, run)
     except (SinkError, Refused) as e:
         sys.exit("record sink: cannot ask the sink: %s" % e)
-    remote = a.get("files", {})
-    differ = 0
     print("%8s %8s  %s" % ("local", "sink", "file (run %s)" % run))
-    here = names()
-    for n in sorted(set(here) | set(remote)):
-        k, r = local_lines(n) if n in here else 0, remote.get(n, 0)
-        differ += k != r
-        print("%8d %8d  %s%s" % (k, r, n, "" if k == r else "   <- differs"))
-    print("record sink: %s" % ("every file has the same number of lines here and on the sink" if not differ
-                               else "%d file(s) differ" % differ))
-    return 1 if differ else 0
+    for k, r, n, what in rows:
+        print("%8d %8d  %s%s" % (k, r, n, "" if not what else "   <- " + what))
+    print("record sink: %s" % ("every file is identical here and on the sink, line by line" if not diffs
+                               else "NOT identical: %d file(s) differ (%s)" % (len(diffs), ", ".join(n for n, _ in diffs))))
+    return 1 if diffs else 0
 
 
 def fetch(out):
@@ -492,6 +551,15 @@ def fetch(out):
         sys.exit("give a folder outside records/: the sink's copy is compared with records/, not put in it")
     try:
         files = call(s, {"op": "count", "run": run})["files"]
+        if not isinstance(files, dict):
+            sys.exit("record sink: fetch failed: the sink's list of files is not an object")
+        # every name the sink returns must pass the store's own rule before it names a file here: a
+        # sink (or whatever answers at its address) must not write ../x or /etc/x through this
+        bad = [n for n in files if not isinstance(n, str) or not NAME.fullmatch(n) or n in (".", "..")
+               or type(files[n]) is not int or files[n] < 0]
+        if bad:
+            sys.exit("record sink: fetch refused: the sink named %d file(s) that are not plain file names: %s"
+                     % (len(bad), ", ".join(repr(n)[:80] for n in bad[:5])))
         os.makedirs(out, exist_ok=True)
         total = 0
         for n in sorted(files):

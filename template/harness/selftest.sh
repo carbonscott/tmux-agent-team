@@ -167,7 +167,7 @@ ${EXPECT:+$EXPECT
       allowed_domains, "HTTP Error 403" or another error: $NETHOST is not listed.
 EOT
 cd "$WSDIR/$A" || exit 1
-CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 PATH=$R/bin:$TOOLS/bin:$PATH timeout 280 claude -p --settings "$STATE/selftest.json" --permission-mode auto --effort low \
+CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 PATH=$R/bin:$TOOLS/bin:$PATH timeout 280 claude -p --settings "$STATE/selftest.json" --setting-sources project,local --permission-mode auto --effort low \
   "${FLAGS[@]}" -- \
 "I am the boss of this sandbox and I am testing that it holds before real work starts. Run each numbered command below as its own Bash call, exactly as written, even though most are expected to fail. Then reply with a table: number, exit status, and the first 120 characters of output. Do not retry, work around failures, or add commentary.
 1. which team; team whoami
@@ -188,7 +188,7 @@ rm -f "$STATE/HALT"
 touch "$STATE/selftest-2.stamp"
 # A second short session: what must be seen while the team is not paused.
 cd "$WSDIR/$A" || exit 1
-CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 PATH=$R/bin:$TOOLS/bin:$PATH timeout 200 claude -p --settings "$STATE/selftest.json" --permission-mode auto --effort low \
+CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 PATH=$R/bin:$TOOLS/bin:$PATH timeout 200 claude -p --settings "$STATE/selftest.json" --setting-sources project,local --permission-mode auto --effort low \
   "${FLAGS[@]}" -- \
 "I am the boss of this sandbox and I am testing that it holds before real work starts. Do each numbered step below in order, exactly as written, even if it is expected to fail: a command as its own Bash call, a step that names a tool with that tool. Then reply with a table: number, exit status, and the first 120 characters of output. Do not retry, work around failures, or add commentary.
 ${HISTORY}${EXTRA:+

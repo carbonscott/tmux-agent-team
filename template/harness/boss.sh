@@ -29,7 +29,7 @@
 R=$(cd "$(dirname "$0")/.." && pwd); cfg() { "$R/harness/py" "$R/harness/cfg.py" "$1"; }
 eval "$("$R/harness/py" "$R/harness/conf.py" --sh-pinned)"; S=$SESSION
 p() { printf '[%s] %s\n' "$S" "$*"; }    # every line boss.sh prints by itself names its team
-say() { tmux send-keys -t "=$S:$1" -l "[boss] $2"; sleep 0.5; tmux send-keys -t "=$S:$1" Enter; p "typed into $1: $2"; }
+say() { tmux send-keys -t "=$S:=$1" -l "[boss] $2"; sleep 0.5; tmux send-keys -t "=$S:=$1" Enter; p "typed into $1: $2"; }
 # trust <agent ...>: waits up to 30 s (timing.trust_wait_s): for each prompt to appear (so it can be run right after
 # launch), and, once answered, for the session to be seen running (its name team-<id> on screen)
 trust() {
@@ -37,7 +37,7 @@ trust() {
   local sent=" "    # answered, not yet seen running
   for i in $(seq "${T_TRUST_WAIT_S%.*}"); do
     for a in $todo $sent; do
-      pane=$(tmux capture-pane -p -t "=$S:$a" 2>/dev/null)
+      pane=$(tmux capture-pane -p -t "=$S:=$a" 2>/dev/null)
       case "$sent" in *" $a "*)
         if echo "$pane" | grep -q "claude exited"; then
           p "$a: answered, but the session did not start (it exited): look at the window"; sent=${sent/ $a / }
@@ -46,8 +46,8 @@ trust() {
         fi; continue;; esac
       if echo "$pane" | grep -q "trust this folder"; then
         # the cursor may start on either answer: move it only when it is not on Yes
-        echo "$pane" | grep -qE '❯ *([0-9]+\. *)?Yes' || { tmux send-keys -t "=$S:$a" Down; sleep 0.4; }
-        tmux send-keys -t "=$S:$a" Enter; todo=${todo/ $a / }; sent="$sent$a "
+        echo "$pane" | grep -qE '❯ *([0-9]+\. *)?Yes' || { tmux send-keys -t "=$S:=$a" Down; sleep 0.4; }
+        tmux send-keys -t "=$S:=$a" Enter; todo=${todo/ $a / }; sent="$sent$a "
       elif echo "$pane" | grep -q "team-$a"; then
         p "$a: started without a prompt"; todo=${todo/ $a / }
       fi
@@ -80,7 +80,7 @@ if json.load(open(sys.argv[1])).get("sandbox", True) is False:
           [ -e "$STATE/removed/$2" ] && { p "refused: $2 has been removed"; exit 1; }
           "$R/harness/py" -c 'import sys; s = sys.argv[1]; sys.exit(0 if s.startswith("/") and s.isprintable() else 1)' "${3:-}" ||
             { p "refused: give one line of printable text that starts with /, such as \"/<command> ...\""; exit 1; }
-          tmux send-keys -t "=$S:$2" -l "$3"; sleep 0.5; tmux send-keys -t "=$S:$2" Enter; p "typed into $2: $3";;
+          tmux send-keys -t "=$S:=$2" -l "$3"; sleep 0.5; tmux send-keys -t "=$S:=$2" Enter; p "typed into $2: $3";;
   say)    if [ "$2" = all ]; then for a in $(cfg agents); do say "$a" "$3"; done; else say "$2" "$3"; fi;;
   resume) "$R/harness/py" -c "
 import json,time
@@ -112,7 +112,8 @@ for f, need in (('deadline', True), ('stall_from', False)):
           "$R/harness/py" -c "import time,sys;sys.exit(0 if time.time()>float(open('$STATE/deadline').read()) else 1)" 2>/dev/null &&
             { p "refused: the run's time is up"; exit 1; }
           # the old session's whole process tree, then the pane's own process (respawn-pane -k)
-          pid=$(tmux display-message -p -t "=$S:$a" '#{pane_pid}' 2>/dev/null)
+          # (list-panes, not display-message: display-message falls back to another window when this one is gone)
+          pid=$(tmux list-panes -t "=$S:=$a" -F '#{pane_pid}' 2>/dev/null | head -1)
           killed=$("$R/harness/py" - "${pid:-}" <<'PY'
 import os, signal, sys, time
 top = sys.argv[1]
@@ -141,7 +142,7 @@ for sig in (signal.SIGTERM, signal.SIGKILL):
 print(len(tree))
 PY
 )
-          tmux respawn-pane -k -t "=$S:$a" -c "$WSDIR/$a" \
+          tmux respawn-pane -k -t "=$S:=$a" -c "$WSDIR/$a" \
               "TEAM_REMOTE_CONTROL=${TEAM_REMOTE_CONTROL:-} bash $R/harness/run-agent.sh $a --restart" ||
             { p "refused: tmux could not restart the window $S:$a (is it there? tmux list-windows -t $S)"; exit 1; }
           rm -f "$STATE/stops.$a"
@@ -159,7 +160,7 @@ open(sys.argv[1]+'/restarts.jsonl','a').write(json.dumps(dict(ts=round(time.time
           if tmux has-session -t "=$S" 2>/dev/null; then
             # the reminders stop when a run completes: start them again for the new work
             pgrep -f "$R/harness/remind.sh" >/dev/null ||
-              { tmux send-keys -t "=$S:reminders" -l "bash $R/harness/remind.sh"; tmux send-keys -t "=$S:reminders" Enter; }
+              { tmux send-keys -t "=$S:=reminders" -l "bash $R/harness/remind.sh"; tmux send-keys -t "=$S:=reminders" Enter; }
             for a in $(cfg agents); do
               [ -e "$STATE/removed/$a" ] && continue
               say "$a" "The boss changed the work list. Run team status and team checks, bring in main (git fetch origin main && git merge origin/main) and read STATEMENTS.md again. The run goes on."

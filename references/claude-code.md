@@ -18,7 +18,7 @@ Check flags and settings against your own version.
 | Pre-launch test | `selftest.sh [agent]` runs two short `claude -p` sessions with that agent's settings (Stop hook removed) and its profile's `--tools` and slash setting, from `profiles.py`, as `run-agent.sh` does. In a walled run with relay endpoints the second session also tries to connect to their sockets | `harness/selftest.sh` |
 | Rejoining after a crash | `launch.sh --resume` starts every agent as a new session (`run-agent.sh <id> --resume`) with the rejoining brief from `render.py --resume`; `claude --continue` is not used | `launch.sh`, `harness/runstate.py`, `docs/*-rejoin.md` |
 | Records | Hook and gateway logs in `records/`, which the sandbox hides | `harness/offline_monitor.py` |
-| After a compaction | A `SessionStart` hook with matcher `compact` runs `rebrief.py <agent>`: it appends `{ts, agent, source, session}` to `records/rebrief.jsonl` and prints a `[harness]` line, the rejoining brief (`render.py --compact`) and the output of the real `team status` (10 s timeout), under 9,000 characters. Claude Code adds a hook's stdout to the model's context | `harness/mk_settings.py`, `harness/rebrief.py` |
+| After a compaction | A `SessionStart` hook with matcher `compact` runs `rebrief.py <agent>`: it appends `{ts, agent, source, session}` to `records/rebrief.jsonl` and prints a `[harness]` line, the rejoining brief (`render.py --compact`) and the `team status` text for that agent, computed by the gateway's own code (`gateway.status_view`) from the run's files, not through the agent's door (10 s limit), under 9,000 characters. Claude Code adds a hook's stdout to the model's context | `harness/mk_settings.py`, `harness/rebrief.py` |
 | Restarting one agent | `boss.sh restart <id>` stops the old session's processes and runs `tmux respawn-pane -k` on that agent's window with `run-agent.sh <id> --restart` (a new session, the rejoining brief); `claude --continue` is not used | `harness/boss.sh` |
 | The boss's own session | `boss.sh arm-boss <notes>` writes `boss.settings.json`, a `SessionStart` hook (matchers `compact` and `startup`) running `boss-hook.py <notes>`; the boss starts its own session with `claude --settings <that file>` | `harness/boss.sh`, `harness/boss-hook.py` |
 
@@ -109,6 +109,17 @@ Check flags and settings against your own version.
   `{"skillOverrides": {"tmux-agent-team": "off", "make-team": "off"}}` and `--tools Skill` both
   skills were absent from the session's list and `make-goal` was there. Every session kept the
   login. `mk_settings.py` writes all three.
+- **`--setting-sources project,local`** (2.1.348) leaves the user's `~/.claude/settings.json` out
+  of a session; a `--settings` file still loads. Shown live: a session whose Bash ran
+  `echo "X${ANTHROPIC_CUSTOM_MODEL_OPTION}X"` (a variable set only in the user settings' `env`, unset
+  in the caller) printed the value without the flag and `XX` with it; with it, `selftest.sh` on a
+  fresh setup with two `shell_domains` printed every PASS line (the agent's sandbox, hooks and
+  `strictAllowlist` from its `--settings` file all held), and an interactive `--permission-mode auto`
+  session in tmux started in auto mode, ran a Bash command and kept the login, with no prompt but
+  the folder-trust one. `run-agent.sh` and `selftest.sh` pass it. The user `CLAUDE.md` is not a
+  settings source (see above): `claudeMdExcludes` keeps it out, and `<config dir>/rules/**` with it,
+  where Claude Code's documentation says user-level rules are loaded from (not live-tested: no
+  rules folder on this machine).
 - **`autoAllowBashIfSandboxed` is false**, so that sandboxed commands are not approved
   automatically and the agents' commands go through auto mode.
 - **Stop hooks have a cap** on consecutive blocks, according to the documentation. The

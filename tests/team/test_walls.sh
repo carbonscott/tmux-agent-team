@@ -21,6 +21,7 @@ check "profiles.py --list labels every agent default(...)" \
 a=$(argv_of h1)
 check "the session is started with the default's tools" '"Bash,Edit,Read,Write,Glob,Grep,WebSearch,WebFetch,Agent,Skill"' echo "$a"
 refute "the session keeps slash commands on" 'disable-slash-commands' echo "$a"
+check "the session leaves the owner's settings.json out (fixes-1 #5)" '"--setting-sources", "project,local"' echo "$a"
 check "the sandbox stays on for the default" '^True$' python3 -c "import json; print(json.load(open('$W/harness/settings/h1.json'))['sandbox']['enabled'])"
 check "the monitor passes WebSearch for the default" '^$' hook h1 WebSearch '{"query":"x"}'
 check "the monitor passes Agent for the default" '^$' hook h1 Agent '{"prompt":"x","description":"y"}'
@@ -68,11 +69,30 @@ check "and in the environment" '^"1"$' sbx h1 "s['env']['CLAUDE_CODE_DISABLE_AUT
 check "run-agent.sh exports it too" 'CLAUDE_CODE_DISABLE_AUTO_MEMORY=1' cat "$W/harness/run-agent.sh"
 check "the owner's CLAUDE.md is excluded" "\"$(python3 -c "import os; print(os.path.abspath(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')))")/CLAUDE.md\"" sbx h1 "s['claudeMdExcludes']"
 check "the team skills are off" '^\{"tmux-agent-team": "off", "make-team": "off"\}$' sbx h1 "s['skillOverrides']"
+check "the owner's user-level rules are excluded too (fixes-1 #5)" "\"$(python3 -c "import os; print(os.path.abspath(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')))")/rules/\*\*\"" sbx h1 "s['claudeMdExcludes']"
+check "the monitor refuses the make-team skill as it refuses tmux-agent-team" "$DENY" hook h1 Skill '{"skill":"make-team"}'
+check "  with the reason" 'the team skills \(tmux-agent-team, make-team\)' hook h1 Skill '{"skill":"make-team"}'
+check "the monitor still refuses tmux-agent-team" "$DENY" hook h1 Skill '{"skill":"tmux-agent-team"}'
+check "and passes another skill" '^$' hook h1 Skill '{"skill":"make-goal"}'
+check "selftest.sh runs its sessions with --setting-sources project,local" 'setting-sources project,local' cat "$W/harness/selftest.sh"
 for bad in '"pypi.org"' '["PyPI.org"]' '["localhost"]' '["127.0.0.1"]' '["*.com"]' '["printer.local"]' '["a.example.com:99999"]' \
            '["https://pypi.org"]' '["pypi.org", "pypi.org"]' "[\"$(hostname | tr A-Z a-z).example\", 1]"; do
   mk_workdir lead h1; setcfg shell_domains "$bad"
   check "setup.sh refuses shell_domains $bad" 'shell_domains' setup_wd
 done
+# fixes-1 #1: an entry may not name this machine by any of its names, nor cover one with a wildcard,
+# nor resolve to a private address
+fq=$(python3 -c "import socket; print(socket.getfqdn().lower())")
+wild=$(python3 -c "import sys; n=sys.argv[1].split('.'); print('*.' + '.'.join(n[1:]) if len(n) > 2 else '')" "$fq")
+for bad in "[\"$fq\"]" ${wild:+"[\"$wild\"]"} '["localtest.me"]'; do
+  mk_workdir lead h1; setcfg shell_domains "$bad"
+  check "setup.sh refuses shell_domains $bad (this machine)" 'names this machine|resolves to .*this machine or a private network' setup_wd
+done
+ip_name=$(awk -v h="$(hostname)" '$1 !~ /^(#|127|::1)/ { for (i=2;i<=NF;i++) if ($i != h && $i ~ /\./) { print $i; exit } }' /etc/hosts)
+if [ -n "$ip_name" ]; then
+  mk_workdir lead h1; setcfg shell_domains "[\"$ip_name\"]"
+  check "setup.sh refuses an /etc/hosts alias of this machine ($ip_name)" 'shell_domains' setup_wd
+fi
 mk_workdir lead h1; setcfg sandbox false; setcfg shell_domains '["pypi.org"]'
 check "setup.sh refuses shell_domains in an unwalled run" 'shell_domains" needs the sandbox on' setup_wd
 mk_workdir lead h1; setcfg sandbox false; setcfg shell_domains '[]'
@@ -92,6 +112,24 @@ check "with a list: pip install is no longer refused as impossible" '^$' hook h1
 for c in "curl http://localhost:8000/" "curl -s http://127.0.0.1/" "wget http://[::1]/" "curl http://$(hostname)/x"; do
   check "with a list: $c is a HARD block" "$BLOCK" hook h1 Bash "{\"command\":\"$c\"}"
   halted && ok "  and pauses the team" || no "  and pauses the team"
+done
+# fixes-1 #1: every host curl or wget names is judged, numeric spellings included, and the options
+# that would step around the sandbox's proxy or reach local files and sockets pause the team
+me=$(python3 -c "import socket; print(socket.getfqdn().lower())")
+for c in "curl -sSx http://p:1 https://pypi.org/" "curl --proxy http://p:1 https://pypi.org/" "curl --preproxy p:1 https://pypi.org/" \
+         "curl --socks5-hostname h:1 https://pypi.org/" "curl --noproxy '*' https://pypi.org/" "curl --connect-to pypi.org:443:x:1 https://pypi.org/" \
+         "curl --resolve pypi.org:443:1.2.3.4 https://pypi.org/" "curl --unix-socket /var/run/docker.sock http://x/" \
+         "curl --abstract-unix-socket s http://x/" "curl -K cfg https://pypi.org/" "curl file:///etc/passwd" "curl dict://pypi.org:11211/" \
+         "curl gopher://pypi.org/" "curl ftp://pypi.org/" "wget -e use_proxy=no https://pypi.org/" "wget --execute=http_proxy=x https://pypi.org/" \
+         "wget --no-proxy https://pypi.org/" "wget -i urls.txt" "curl http://0x7f000001/" "curl 2130706433" "curl 0:8080" "curl http://[::]/" \
+         "curl http://10.1.2.3/" "curl http://169.254.169.254/latest/" "curl http://192.168.1.1/" "curl $me:8000" "curl http://$me/" \
+         "time curl http://localhost/" "curl --url=http://0/" "curl 'http://{pypi.org,x}/'"; do
+  check "with a list: $c is a HARD block" "$BLOCK" hook h1 Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$c")"
+  halted && ok "  and pauses the team" || no "  and pauses the team"
+done
+for c in "curl -m 10 --retry 3 -sS https://pypi.org/simple/" "curl -o out.txt -H 'Accept: text/html' https://example.com/" \
+         "wget -q -O- --tries 2 https://example.com/" "curl -sS \"\$U\""; do
+  check "with a list: $c passes" '^$' hook h1 Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$c")"
 done
 for c in "ssh pypi.org" "scp x pypi.org:y" "sftp pypi.org" "rsync -a . pypi.org:x" "nc pypi.org 443"; do
   check "with a list: $c is still a HARD block" "$BLOCK" hook h1 Bash "{\"command\":\"$c\"}"

@@ -22,8 +22,10 @@ read -r PROFILE TOOLS_LIST SLASH <<<"$("$R/harness/py" "$R/harness/profiles.py" 
 [ -n "$TOOLS_LIST" ] || { echo "no profile for $A: check config.json (harness/profiles.py --check)"; exec bash; }
 [ "$SLASH" = slash-on ] || RC+=(--disable-slash-commands)
 # "--" keeps the brief from being read as another tool name.
+# --setting-sources project,local: the owner's ~/.claude/settings.json (permissions.allow, autoMode
+# rules, env, statusLine, plugins, hooks) is not loaded; the agent's own --settings file still is.
 claude --name "team-$A" "${RC[@]}" \
-  --settings "$R/harness/settings/$A.json" \
+  --settings "$R/harness/settings/$A.json" --setting-sources project,local \
   --permission-mode auto --effort "$EFFORT" \
   --tools "$TOOLS_LIST" --strict-mcp-config \
   -- "$PROMPT"
