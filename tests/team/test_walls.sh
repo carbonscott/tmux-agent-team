@@ -117,12 +117,16 @@ setup_wd && ok "an empty shell_domains is fine in an unwalled run" || no "an emp
 cc=$TOP/cc; mkdir -p "$cc"
 cat > "$cc/settings.json" <<'JSON'
 {"model": "opus", "modelSettings": {"claude-opus-5": {"effortLevel": "medium"}}, "apiKeyHelper": "/opt/key.sh",
- "env": {"ANTHROPIC_BASE_URL": "https://gw.example/", "CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_DEFAULT_OPUS_MODEL": "o5", "SECRET_OTHER": "x"},
+ "env": {"ANTHROPIC_BASE_URL": "https://gw.example/", "CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_DEFAULT_OPUS_MODEL": "o5", "SECRET_OTHER": "x",
+         "ANTHROPIC_API_KEY": "sk-live-secret", "ANTHROPIC_AUTH_TOKEN": "tok-secret", "AWS_BEARER_TOKEN_BEDROCK": "b-secret"},
  "permissions": {"allow": ["Bash"]}, "hooks": {"Stop": []}, "statusLine": {"type": "command", "command": "x"},
  "sandbox": {"enabled": false}, "enabledPlugins": {"p@m": true}}
 JSON
 mk_workdir lead h1; CLAUDE_CONFIG_DIR=$cc setup_wd; out=$(cat "$TOP/setup.log")
 check "setup.sh says what was carried over" "carried over from $cc/settings.json into every agent's settings: apiKeyHelper, model, modelSettings, env ANTHROPIC_BASE_URL, env ANTHROPIC_DEFAULT_OPUS_MODEL, env CLAUDE_CODE_USE_BEDROCK" echo "$out"
+# fixes-3 3: a secret env value is never carried over (it would reach the agent's shell), and setup says so
+check "setup.sh warns that the secret env keys were NOT carried over" "^WARNING: $cc/settings.json holds ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, AWS_BEARER_TOKEN_BEDROCK in its \"env\": NOT carried over" echo "$out"
+refute "no secret value is in any agent's settings" 'sk-live-secret|tok-secret|b-secret' sh -c "cat '$W'/harness/settings/*.json"
 check "the model is carried over (config.json names none)" '^"opus"$' sbx h1 "s['model']"
 check "and its modelSettings" '"effortLevel": "medium"' sbx h1 "s['modelSettings']"
 check "and the provider and login keys" '^\["/opt/key.sh", "https://gw.example/", "1"\]$' sbx h1 "[s['apiKeyHelper'], s['env']['ANTHROPIC_BASE_URL'], s['env']['CLAUDE_CODE_USE_BEDROCK']]"
@@ -149,6 +153,27 @@ check "the monitor pauses a Write there" "$BLOCK" hook h1 Write "{\"file_path\":
 rm -f "$W/state/HALT"
 rm -rf "$cc/skills/review-pr"; ( cd "$W" && CLAUDE_CONFIG_DIR=$cc python3 harness/mk_settings.py >/dev/null )
 check "at the next launch the links follow the owner's skills" '^make-goal$' sh -c "ls '$W/ws/h1/.claude/skills' | tr '\n' ' ' | sed 's/ $//'"
+# fixes-3 1: using a linked skill's own files is refused without a pause; writing there still pauses
+jc() { python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$1"; }
+SOFT='Not available in this sandbox: a skill.s own files stay behind the walls'
+for c in "cat .claude/skills/make-goal/SKILL.md" "cat ./.claude/skills/make-goal/references/pages.md | head -20" \
+         "bash $W/ws/h1/.claude/skills/make-goal/scripts/serve.py 2>&1" "ls .claude/skills" "cat .claude/skills/make-goal/SKILL.md > notes.txt"; do
+  check "skills: $c is refused" "$SOFT" hook h1 Bash "$(jc "$c")"
+  halted && no "  without a pause" || ok "  without a pause"
+done
+check "skills: Read of a linked skill's file is refused" "$SOFT" hook h1 Read "{\"file_path\":\"$W/ws/h1/.claude/skills/make-goal/SKILL.md\"}"
+halted && no "  without a pause" || ok "  without a pause"
+check "skills: Glob there is refused" "$SOFT" hook h1 Glob "{\"pattern\":\"**\",\"path\":\"$W/ws/h1/.claude/skills\"}"
+check "skills: Grep there is refused" "$SOFT" hook h1 Grep "{\"pattern\":\"x\",\"path\":\"$W/ws/h1/.claude/skills/make-goal\"}"
+halted && no "  without a pause" || ok "  without a pause"
+for c in "echo x > .claude/skills/make-goal/SKILL.md" "rm -rf .claude/skills/make-goal" "cp x.sh .claude/skills/make-goal/" \
+         "cat ~/.claude/skills/make-goal/SKILL.md" "cat ../h2/.claude/skills/x" "cat .claude/skills/x/../../settings.json" \
+         "cat .claude/settings.json" "cat .claude/skills/x/a ~/.ssh/id_rsa"; do
+  check "skills: $c still pauses the team" "$BLOCK" hook h1 Bash "$(jc "$c")"
+done
+check "skills: a Write there still pauses the team" "$BLOCK" hook h1 Write "{\"file_path\":\"$W/ws/h1/.claude/skills/x/SKILL.md\",\"content\":\"x\"}"
+rm -f "$W/state/HALT"
+check "SKILL.md says agents get each linked skill's SKILL.md only" "gets each linked skill's" cat "$REPO/SKILL.md"
 
 # 3. the monitor and the briefs follow the list
 mk_workdir lead h1 h2; setup_wd
@@ -200,6 +225,31 @@ check "a quoted URL with & aimed at this machine is still a HARD block" "$BLOCK"
 check 'and so is curl after && in $(...)' "$BLOCK" hook h1 Bash "$(jc 'echo x && y=$(curl -s http://0x7f000001/)')"
 check "a curl command with an unclosed quote is refused" 'Not available in this sandbox: a curl or wget command the monitor cannot read' hook h1 Bash "$(jc 'curl "https://pypi.org/')"
 halted && no "  without pausing the team" || ok "  without pausing the team"
+# fixes-3 2: no false pause on ordinary commands: a redirect's fd is not a host, --proto takes a value,
+# and curl/wget are judged only as the command word (after assignments and wrappers), never as an argument
+while IFS= read -r c; do
+  check "with a list: $c passes" '^$' hook h1 Bash "$(jc "$c")"
+  halted && no "  and does not pause the team" || ok "  and does not pause the team"
+done <<'CMDS'
+curl -s https://pypi.org/simple/ 2>/dev/null | head
+curl -sS https://pypi.org/simple/ 2>&1 | head -3
+wget -qO- https://pypi.org/ 2>/dev/null
+curl --proto '=https' --proto-redir '=https' -sSf https://pypi.org/
+curl --tls-max 1.3 --dns-servers 8.8.8.8 --retry 3 -s https://pypi.org/
+grep -rn curl .
+rg wget .
+grep curl *.md
+time curl -s https://pypi.org/ > out.html
+CMDS
+# fixes-3 5: only assignments before curl/wget's command word count
+for c in "curl -d noproxy=1 https://pypi.org/" "HOME=/tmp ls; curl -s https://pypi.org/" "curl -s 'https://pypi.org/?https_proxy=x'"; do
+  check "with a list: $c passes" '^$' hook h1 Bash "$(jc "$c")"
+done
+check "with a list: env HOME=. curl is still judged" "$BLOCK" hook h1 Bash "$(jc "env HOME=. curl https://pypi.org/")"
+for c in "nice -n 10 curl http://2130706433/" "timeout 5 curl http://0/" "xargs -I {} curl http://0x7f000001/" \
+         "env -u X curl http://[::]/" "X=1 wget http://10.0.0.1/"; do
+  check "with a list: $c (after a wrapper) is still judged" "$BLOCK" hook h1 Bash "$(jc "$c")"
+done
 # fixes-2 C: the cheap ways around the option checks: unique prefixes, wget -Y, variables that give
 # curl or wget another configuration or proxy, and escaped command names
 while IFS= read -r c; do
@@ -216,7 +266,7 @@ XDG_CONFIG_HOME=. curl https://pypi.org/
 HOME=. curl https://pypi.org/
 WGETRC=f wget https://pypi.org/
 env https_proxy=http://x:1 curl https://pypi.org/
-export ALL_PROXY=socks5://x:1; curl https://pypi.org/
+ALL_PROXY=socks5://x:1 curl https://pypi.org/
 \curl http://localhost/
 "curl" http://localhost/
 cu''rl http://localhost/

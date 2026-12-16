@@ -259,7 +259,7 @@ The offline monitor and the run's page use the same labels.
   read (curl's `{a,b}` globbing); and on the options that would step around the proxy or reach
   this machine's files and sockets: curl's `--unix-socket`, `--abstract-unix-socket`, `-x`,
   `--proxy`, `--preproxy`, `--socks*`, `--noproxy`, `--connect-to`, `--resolve`, `--doh-url`,
-  `-K`/`--config`, and wget's `-e`/`--execute`, `--no-proxy`, `use_proxy`, `--config`, `-i`. It also pauses on a variable set before them that gives them another configuration or
+  `-K`/`--config`, and wget's `-e`/`--execute`, `--no-proxy`, `use_proxy`, `--config`, `-i`. It also pauses on a variable set before them (`VAR=value curl`, `env VAR=value curl`) that gives them another configuration or
   proxy (`CURL_HOME`, `XDG_CONFIG_HOME`, `HOME`, `WGETRC`, `*_proxy`), and on a unique prefix of a
   refused long option (`--unix-sock`, `--noprox`). It reads the command as the shell splits it, so
   a quoted URL holding `&` or `(` is one word; a command it cannot split is refused without a pause.
@@ -292,16 +292,21 @@ auto-mode rules, `env`, status line, hooks and plugins) does not reach it; its o
 What a session needs to reach the model as your own sessions do is carried over into each agent's
 settings by `mk_settings.py`: your `model` and `modelSettings` (only when `config.json` `model` is
 empty) and the provider and login keys (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`,
-`gcpAuthRefresh`, `forceLoginMethod`, `forceLoginOrgUUID`, and in `env` `ANTHROPIC_BASE_URL`,
-`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and
-their region, project and model-name companions). `setup.sh` prints one line naming what was carried
-over. A key such as `ANTHROPIC_API_KEY` then sits in `harness/settings/`, which the agents cannot read.
+`gcpAuthRefresh`, `forceLoginMethod`, `forceLoginOrgUUID`: commands and choices Claude Code acts on itself,
+and in `env` `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and their region,
+project and model-name companions). `setup.sh` prints one line naming what was carried over. A secret
+is never carried over: a settings `env` value reaches the agent's shell (`printenv` shows it), so
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`, `ANTHROPIC_CUSTOM_HEADERS` and any
+key named like a credential are left out, and `setup.sh` (and `launch.sh`) print a `WARNING` naming them:
+agents then cannot authenticate that way; use the login or `apiKeyHelper`.
 With the flag your `~/.claude/skills` would not load either, so `mk_settings.py` links each of your
 skills but `tmux-agent-team` and `make-team` into `<workspace>/.claude/skills/` for every agent with
 `skills` on (Git ignores the folder, and the agent may not write in it), at setup and at every launch;
-`setup.sh` prints which agents got them. Plugin skills stay out. A skill's own files beyond its
-`SKILL.md` (scripts, references) stay behind the walls, so a skill that needs them may not work for an
-agent. Shown live on 2.1.348 (`claude -p` and an interactive session started as `run-agent.sh` starts an
+`setup.sh` prints which agents got them. Plugin skills stay out. An agent gets each linked skill's
+`SKILL.md` only: the skill's own scripts and files stay behind the walls, so a skill that needs them
+will not work in a walled run (`tmux-launch` also needs `tmux`, which stays blocked). Reading or running
+a path under the agent's own `.claude/skills/` is refused without a pause ("a skill's own files stay
+behind the walls"); writing there pauses the team. Shown live on 2.1.348 (`claude -p` and an interactive session started as `run-agent.sh` starts an
 agent): `make-goal` was listed, `tmux-agent-team` and `make-team` were not. Each was shown on Claude Code 2.1.348 with a `claude -p` session
 asked to quote the text (the login stayed). A `CLAUDE.md` in the workspace's own repository still
 loads: it is part of the task.
