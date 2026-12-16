@@ -221,6 +221,26 @@ check "a quoted URL with & aimed at this machine is still a HARD block" "$BLOCK"
 check 'and so is curl after && in $(...)' "$BLOCK" hook h1 Bash "$(jc 'echo x && y=$(curl -s http://0x7f000001/)')"
 check "a curl command with an unclosed quote is refused" 'Not available in this sandbox: a curl or wget command the monitor cannot read' hook h1 Bash "$(jc 'curl "https://pypi.org/')"
 halted && no "  without pausing the team" || ok "  without pausing the team"
+# fixes-3 2: no false pause on ordinary commands: a redirect's fd is not a host, --proto takes a value,
+# and curl/wget are judged only as the command word (after assignments and wrappers), never as an argument
+while IFS= read -r c; do
+  check "with a list: $c passes" '^$' hook h1 Bash "$(jc "$c")"
+  halted && no "  and does not pause the team" || ok "  and does not pause the team"
+done <<'CMDS'
+curl -s https://pypi.org/simple/ 2>/dev/null | head
+curl -sS https://pypi.org/simple/ 2>&1 | head -3
+wget -qO- https://pypi.org/ 2>/dev/null
+curl --proto '=https' --proto-redir '=https' -sSf https://pypi.org/
+curl --tls-max 1.3 --dns-servers 8.8.8.8 --retry 3 -s https://pypi.org/
+grep -rn curl .
+rg wget .
+grep curl *.md
+time curl -s https://pypi.org/ > out.html
+CMDS
+for c in "nice -n 10 curl http://2130706433/" "timeout 5 curl http://0/" "xargs -I {} curl http://0x7f000001/" \
+         "env -u X curl http://[::]/" "X=1 wget http://10.0.0.1/"; do
+  check "with a list: $c (after a wrapper) is still judged" "$BLOCK" hook h1 Bash "$(jc "$c")"
+done
 # fixes-2 C: the cheap ways around the option checks: unique prefixes, wget -Y, variables that give
 # curl or wget another configuration or proxy, and escaped command names
 while IFS= read -r c; do

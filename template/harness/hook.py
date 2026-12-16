@@ -252,20 +252,37 @@ CURL_HARD = {"--unix-socket", "--abstract-unix-socket", "-x", "--proxy", "--prox
              "--socks4a", "--socks5", "--socks5-hostname", "--noproxy", "--connect-to", "--resolve", "--doh-url",
              "-K", "--config"}
 WGET_HARD = {"-e", "--execute", "--no-proxy", "--proxy", "--config", "-i", "--input-file", "-Y"}
-CURL_VAL = set("-A -b -c -C -d -D -e -E -F -H -m -o -P -Q -r -t -T -u -U -w -X -Y -y -z".split()) | {
-    "--" + o for o in ("user-agent cookie cookie-jar continue-at data data-ascii data-binary data-raw data-urlencode "
-                       "dump-header cert form form-string header max-time output ftp-port quote range telnet-option "
-                       "upload-file user proxy-user write-out request speed-limit speed-time time-cond cacert capath "
-                       "key key-type cert-type ciphers connect-timeout limit-rate max-filesize max-redirs retry "
-                       "retry-delay retry-max-time expect100-timeout keepalive-time output-dir json variable rate "
-                       "parallel-max referer url-query trace trace-ascii stderr interface local-port oauth2-bearer "
-                       "aws-sigv4 happy-eyeballs-timeout-ms create-file-mode netrc-file").split()}
-WGET_VAL = set("-a -A -B -D -I -l -o -O -P -Q -R -t -T -U -w -X".split()) | {
-    "--" + o for o in ("output-document output-file append-output directory-prefix user-agent header level tries "
-                       "timeout dns-timeout connect-timeout read-timeout wait waitretry quota limit-rate post-data "
-                       "post-file body-data body-file method referer accept reject domains exclude-domains "
-                       "include-directories exclude-directories max-redirect user password http-user http-password "
-                       "load-cookies save-cookies ca-certificate certificate private-key cut-dirs base").split()}
+# every curl option that takes a value (curl --help all, 8.x), and every wget one (wget --help)
+CURL_VAL = set("-A -b -c -C -d -D -e -E -F -h -H -K -m -o -P -Q -r -t -T -u -U -w -x -X -Y -y -z".split()) | {
+    "--" + o for o in (
+        "abstract-unix-socket alt-svc aws-sigv4 cacert capath cert cert-type ciphers config connect-timeout "
+        "connect-to continue-at cookie cookie-jar create-file-mode crlfile curves data data-ascii data-binary "
+        "data-raw data-urlencode delegation dns-interface dns-ipv4-addr dns-ipv6-addr dns-servers doh-url "
+        "dump-header egd-file engine etag-compare etag-save expect100-timeout form form-string ftp-account "
+        "ftp-alternative-to-user ftp-method ftp-port ftp-ssl-ccc-mode happy-eyeballs-timeout-ms header help "
+        "hostpubmd5 hostpubsha256 hsts interface ipfs-gateway json keepalive-time key key-type krb libcurl "
+        "limit-rate local-port login-options mail-auth mail-from mail-rcpt max-filesize max-redirs max-time "
+        "netrc-file noproxy oauth2-bearer output output-dir parallel-max pass pinnedpubkey proto proto-default "
+        "proto-redir proxy proxy-cacert proxy-capath proxy-cert proxy-cert-type proxy-ciphers proxy-crlfile "
+        "proxy-header proxy-key proxy-key-type proxy-pass proxy-pinnedpubkey proxy-service-name "
+        "proxy-tls13-ciphers proxy-tlsauthtype proxy-tlspassword proxy-tlsuser proxy-user proxy1.0 preproxy "
+        "pubkey quote random-file range rate referer request request-target resolve retry retry-delay "
+        "retry-max-time sasl-authzid service-name socks4 socks4a socks5 socks5-gssapi-service socks5-hostname "
+        "speed-limit speed-time stderr telnet-option tftp-blksize time-cond tls-max tls13-ciphers tlsauthtype "
+        "tlspassword tlsuser trace trace-ascii trace-config unix-socket upload-file url-query user user-agent "
+        "variable write-out").split()}
+WGET_VAL = set("-a -A -B -D -e -i -I -l -o -O -P -Q -R -t -T -U -w -X -Y".split()) | {
+    "--" + o for o in (
+        "execute output-file append-output report-speed input-file base config rejected-log tries "
+        "retry-on-http-error output-document start-pos progress timeout dns-timeout connect-timeout read-timeout "
+        "wait waitretry quota bind-address limit-rate restrict-file-names prefer-family user password use-askpass "
+        "local-encoding remote-encoding directory-prefix cut-dirs http-user http-password default-page header "
+        "compression proxy-user proxy-password referer user-agent load-cookies save-cookies post-data post-file "
+        "method body-data body-file secure-protocol certificate certificate-type private-key private-key-type "
+        "ca-certificate ca-directory crl-file pinnedpubkey random-file ciphers ftp-user ftp-password warc-file "
+        "warc-header warc-max-size warc-dedup warc-tempdir level backups accept reject accept-regex reject-regex "
+        "regex-type domains exclude-domains follow-tags ignore-tags include-directories exclude-directories "
+        "max-redirect").split()}
 SEP = set(";&|()<>")      # shell punctuation outside quotes: where one command ends
 AROUND = "it would step around the sandbox's proxy, or reach this machine's files or sockets"
 # Variables that point curl or wget at another configuration (a .curlrc or .wgetrc of the agent's own),
@@ -283,14 +300,44 @@ def net_words(cmd):
         toks = list(lex)
     except ValueError:
         return None
-    out, cur = [], []
+    out, cur, target = [], [], False
     for t in toks:
-        if t and set(t) <= SEP:
+        if target:              # a redirect's file (or fd): not a word of the command
+            target = False
+            continue
+        if t and set(t) <= SEP and ("<" in t or ">" in t):     # a redirect: 2>/dev/null, >&, &>, >>
+            if cur and cur[-1].isdigit():     # the fd before it (2>): not a word either
+                cur.pop()
+            target = True
+        elif t and set(t) <= SEP:
             out.append(cur)
             cur = []
         else:
             cur.append(t)
     return out + [cur]
+
+
+WRAPPERS = {"env", "time", "nohup", "exec", "command", "xargs", "nice", "stdbuf"}
+WRAP_VAL = {"-u", "--unset", "-C", "--chdir", "-S", "-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "-i", "-o", "-e",
+            "-k", "--signal", "--kill-after", "--adjustment"}     # the wrappers' options that take a value
+
+
+def command_word(c):
+    """The index of the command word of one command, after VAR=value assignments and the wrappers
+    env, time, timeout, nohup, exec, command, xargs, nice, stdbuf (with their options, numbers and
+    xargs' {}), or None."""
+    i, wrapped = 0, False
+    while i < len(c):
+        w = c[i]
+        if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w):
+            i += 1
+        elif os.path.basename(w) in WRAPPERS | {"timeout"}:
+            i, wrapped = i + 1, True
+        elif wrapped and (w.startswith("-") or re.fullmatch(r"[\d.]+[smhd]?|\{\}", w)):
+            i += 2 if w in WRAP_VAL else 1
+        else:
+            return i
+    return None
 
 
 def refused_long(name, hard):
@@ -314,8 +361,8 @@ def check_net(d, cmd):
         deny(d, "a curl or wget command the monitor cannot read (an unclosed quote?): write it plainly", False)
     words = [w for c in cmds for w in c]
     for k, c in enumerate(cmds):
-        at = next((i for i, w in enumerate(c) if os.path.basename(w) in ("curl", "wget")), None)
-        if at is None:
+        at = command_word(c)      # curl or wget as the command, never as another program's argument
+        if at is None or os.path.basename(c[at]) not in ("curl", "wget"):
             continue
         prog = os.path.basename(c[at])
         envs = [w for w in c[:at] + [w for w in words if NET_ENV.match(w)] if NET_ENV.match(w)]
