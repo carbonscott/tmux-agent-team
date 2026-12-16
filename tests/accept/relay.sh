@@ -7,6 +7,11 @@
 # later rulings on write (the path printed and logged is the one the agent asked for; the size, the
 # sha256 and "Wrote N bytes" count the UTF-8 bytes the gateway forwards).
 . "$(dirname "$0")/../lib.sh"
+# These checks were written when an agent given no profile was sealed. Since the default profile has
+# the relay knob whenever "relays" names an endpoint, each work directory here starts from a sealed
+# team default, so that an agent without a profile of its own still has no knob.
+eval "$(declare -f mk_workdir | sed '1s/mk_workdir/mk_workdir_open/')"
+mk_workdir() { mk_workdir_open "$@"; setcfg profile '"sealed"'; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 STUB=$REPO/tests/stubs/relay_endpoint.py
 SOCKD=$(mktemp -d /tmp/tatra.XXXXXX)      # a Unix socket's path holds at most 107 bytes: a short folder

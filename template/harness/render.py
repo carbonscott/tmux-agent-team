@@ -85,6 +85,15 @@ if conf.journey_on():
              "statements. If you see a gap or a doubt about the whole (a statement that will not get the team to "
              "the goal, a part of the plan that does not hold, work that goes the wrong way), say so on the board: "
              "a row in `" + conf.tables()["notes"] + "`, or `team msg lead \"...\"`. Do not keep it to yourself.\n")
+# config.json "shell_domains": the only hosts the sandboxed shell may reach (none: no network)
+DOMAINS = conf.shell_domains() if cfg.get("sandbox", True) is not False else []
+if DOMAINS:
+    network = ("Your shell may reach these hosts and no other: %s (with `curl`, `wget`, `python3` and the "
+               "like); a request to any other host fails." % ", ".join("`%s`" % d for d in DOMAINS))
+    not_run = "`sudo`, `docker`, `tmux`, `claude`, `ssh` or `git push`, nor aim `curl` or `wget` at this machine"
+else:
+    network = "There is no network and nothing can be installed."
+    not_run = "`sudo`, `docker`, `tmux`, `claude`, `curl`, `wget`, `ssh` or `git push`"
 
 
 def mins(s):
@@ -107,6 +116,8 @@ for key, value in {
     "{LEAD_WAIT}": "%g" % conf.timing("lead_idle_wait_s"),
     "{HELPER_WAIT}": "%g" % conf.timing("helper_idle_wait_s"),
     "{GRACE_MIN}": "%g" % conf.timing("rejoin_grace_min"),
+    "{NETWORK}": network,
+    "{NOT_RUN}": not_run,
     **{"{T_%s}" % k.upper(): v for k, v in conf.tables().items()},
 }.items():
     text = text.replace(key, value)

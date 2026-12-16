@@ -5,6 +5,11 @@
 # 1 MiB rule for every other request, the machine check (also after a session restarts), the boss's
 # views (launch.sh, boss.sh relays and status, report.py, offline_monitor.py) and selftest's new step.
 . "$(dirname "$0")/../lib.sh"
+# These checks were written when an agent given no profile was sealed. Since the default profile has
+# the relay knob whenever "relays" names an endpoint, each work directory here starts from a sealed
+# team default, so that an agent without a profile of its own still has no knob.
+eval "$(declare -f mk_workdir | sed '1s/mk_workdir/mk_workdir_open/')"
+mk_workdir() { mk_workdir_open "$@"; setcfg profile '"sealed"'; }
 STUB=$REPO/tests/stubs/relay_endpoint.py
 DENY='"permissionDecision": "deny"'
 # a Unix socket's path holds at most 107 bytes: keep the stubs' sockets in a short folder

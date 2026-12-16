@@ -106,7 +106,7 @@ PY
   check "H2: preset $p resolves to exactly the tools and slash setting of before" '^same$' echo "$out"
 done
 check "H2: NET_CMDS is unchanged" '^net-same$' echo "$out"
-mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"h1": "research", "h2": "allied", "h3": "open"}'; setup_wd; launch >/dev/null 2>&1
+mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"lead": "sealed", "h1": "research", "h2": "allied", "h3": "open"}'; setup_wd; launch >/dev/null 2>&1
 check "H2: the sealed session's argv is unchanged" '^Bash,Edit,Glob,Grep,Read,Write slash-off$' argv_tools lead
 check "H2: the research session's argv is unchanged" '^Bash,Edit,Glob,Grep,Read,WebFetch,WebSearch,Write slash-off$' argv_tools h1
 check "H2: the allied session's argv is unchanged" '^Agent,Bash,Edit,Glob,Grep,Read,WebFetch,WebSearch,Write slash-off$' argv_tools h2
@@ -178,8 +178,8 @@ check "H5: a profile cannot carry its own sandbox setting" -i 'team-wide' sh -c 
 # ---------------------------------------------------------------------------------------------
 # H6, fail closed: malformed profiles are refused by setup.sh, and the monitor grants nothing
 h6() {   # h6 <label> <config key> <json> [sealed]: setup.sh refuses it; the monitor grants h1 nothing,
-         # or (sealed: the value is not h1's own, so h1 keeps the default) nothing beyond sealed
-  mk_workdir lead h1; setcfg "$2" "$3"
+         # or (sealed: the value is not h1's own, so h1 keeps the team's, here sealed) nothing beyond sealed
+  mk_workdir lead h1; setcfg "$2" "$3"; [ "${4:-}" = sealed ] && setcfg profile '"sealed"'
   if ( cd "$W" && ./setup.sh ) >"$TOP/h6.log" 2>&1; then no "H6: setup.sh refuses $1" "$(cat "$TOP/h6.log")"
   else ok "H6: setup.sh refuses $1"; fi
   mkdir -p "$W/records" "$W/state" "$W/ws/h1"

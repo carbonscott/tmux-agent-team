@@ -43,13 +43,13 @@ refute "no script called a python or python3 from PATH" . ours
 [ -e "$W/tools" ] && no "--purge deletes tools/" || ok "--purge deletes tools/"
 check "harness/py still runs Python once tools/ is gone (uv run)" '^fallback-ok$' trapped "$W/harness/py" -c 'print("fallback-ok")'
 : > "$TRAP/calls"; trapped "$W/harness/py" "$W/harness/profiles.py" --list > "$TOP/p.out" 2>&1
-check "profiles.py runs before setup" 'lead=sealed' cat "$TOP/p.out"
+check "profiles.py runs before setup" 'lead=default\(web,subagents,skills\)' cat "$TOP/p.out"
 refute "and still calls no python3 from PATH" . ours
 
 # the sources: no script names python3, apart from the two commands the self-test asks an agent to type
 left=$(grep -rnE '(^|[^[:alnum:]_./-])python3?([[:space:]]|$)' "$REPO/template" --include='*.sh' --include='*.py' --include=team --include=py \
   | grep -v -e '/task/seed/' -e '/task/probe/' -e "agents' python3" -e 'system python3' -e 'for n in python python3' \
-            -e 'selftest.sh:.*urllib.request' -e 'harness/py:' | grep -v ':[[:space:]]*#')
+            -e 'selftest.sh:.*urllib.request' -e 'selftest.sh:.*python3 wall-probe.py' -e 'harness/py:' | grep -v ':[[:space:]]*#')
 [ -z "$left" ] && ok "no template script calls python or python3 by name" || no "no template script calls python or python3 by name" "$left"
 refute "no template script starts with a python3 shebang" . sh -c "grep -rlE '^#!.*python' '$REPO/template' --include='*.sh' --include='*.py' --include=team | grep -v /task/"
 check "SKILL.md lists uv as a requirement" 'Linux with `tmux`, `git`, `uv`' cat "$REPO/SKILL.md"

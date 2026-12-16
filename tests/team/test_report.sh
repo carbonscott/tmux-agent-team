@@ -122,7 +122,7 @@ check "the rejected title is shown escaped" '&lt;img src=x onerror=alert\(1\)&gt
 check "the rejection's reason is shown" 'REJECTED by the check' echo "$p"
 check "a statement chip shows a as done" '<li class="on"[^>]*>a</li>' echo "$p"
 check "each agent's profile is shown" '<td>h1</td><td>research</td>' echo "$p"
-check "the default profile is sealed" '<td>lead</td><td>sealed</td>' echo "$p"
+check "the default profile is default(web,subagents,skills)" '<td>lead</td><td>default\(web,subagents,skills\)</td>' echo "$p"
 check "the timeline marks the accepted merge" 'class="m ok"' echo "$p"
 check "and the rejected one" 'class="m no"' echo "$p"
 check "the page fits a phone" 'name="viewport" content="width=device-width' echo "$p"

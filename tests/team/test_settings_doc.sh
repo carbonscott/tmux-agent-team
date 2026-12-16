@@ -66,7 +66,7 @@ print(' '.join(k for k in list(conf.RUN) + list(conf.TASK) if not any(l.split()[
 [ -z "$miss" ] && ok "boss.sh settings lists every top-level and task key" || no "boss.sh settings lists every top-level and task key" "missing: $miss"
 check "a key left out shows its default, marked so"   'extra_readable_home_paths +\[default\] \[\]' echo "$s"
 check "a key in config.json is marked config"         'budget_min +\[config \] '                    echo "$s"
-check "each agent's resolved profile is shown"        '^profiles: lead=sealed h1=sealed'            echo "$s"
+check "each agent's resolved profile is shown"        '^profiles: lead=default\(web,subagents,skills\) h1=default'          echo "$s"
 
 # --- a key not in the registry is refused, with the list
 setcfg budgt_min 5

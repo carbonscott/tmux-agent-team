@@ -20,7 +20,7 @@ How the team works:
 - Agents coordinate only through a shared board (a SQL database) and a Git repository, both reached through one command, `team`. There are no private messages: everything one agent tells another is on the board, where every agent and the boss can read it, and where it survives a restart. A quick question to one peer goes through the gateway as a message (`team msg`), stored on the board and logged under its true sender.
 - Work counts only when the merge job accepts it onto `main`, and the merge job runs your check.
 - A monitor looks at every command before it runs. A violation pauses the whole team until you have reviewed it.
-- An agent's shell has no network. An agent whose profile allows it can still work on another machine, through the gateway and with its sandbox on (`team relay`, see "Other machines").
+- An agent's shell reaches only the hosts you list in `shell_domains` (none by default: no network). Unless you give it a profile, an agent has the web tools, subagents and skills, with its walls on (see "Profiles"). An agent whose profile allows it can still work on another machine, through the gateway and with its sandbox on (`team relay`, see "Other machines").
 - Nobody stops until every statement is done, time runs out, or the run stalls (no merge accepted for `stall_min`).
 
 ## Requirements
@@ -79,7 +79,7 @@ Settings in `config.json` (every key with its default is in `references/settings
 | `stall_min` | Minutes without an accepted merge after which the run ends as `STALLED` (fractions allowed; `0` or absent switches it off). The template sets 30. |
 | `model`, `effort` | The model and the effort level every agent runs with. An empty `model` means Claude Code's default; `effort` defaults to `medium`. |
 | `session` | Name of the tmux session |
-| `profile`, `agent_profiles` | What every agent may use, and per-agent exceptions. Each value is a name (a preset or a key of `profiles`) or a knob object: `"agent_profiles": {"h1": "research", "h2": {"base": "open", "web": false}}`. Default `sealed`. See "Profiles" below; `setup.sh` refuses a name, knob or value it does not know. |
+| `profile`, `agent_profiles` | What every agent may use, and per-agent exceptions. Each value is a name (a preset, `default`, or a key of `profiles`) or a knob object: `"agent_profiles": {"h1": "research", "h2": {"base": "open", "web": false}}`. An agent given none gets `default`: `web`, `subagents`, `skills`, and `relay` when `relays` names an endpoint. See "Profiles" below; `setup.sh` refuses a name, knob or value it does not know. |
 | `profiles` | Optional named custom profiles, each a knob object: `"profiles": {"reader": {"web": true}, "delegator": {"base": "reader", "subagents": true}}`. A name is lower-case letters, digits, `-` and `_`, starts with a letter, and may not be a preset's name. |
 | `task.statements` | Names of the statements |
 | `task.check` | Shell command that checks one statement in the repository root. `{name}` is replaced by the statement's name. Exit status 0 means done. |
@@ -93,6 +93,7 @@ Settings in `config.json` (every key with its default is in `references/settings
 | `goal` | Optional. The run's goal in a few sentences (text, at most 4000 characters). With the journey on, every agent reads it on the board. |
 | `journey` | `true` (the default) keeps the goal, your plan (`BOSS.md`), the work list and what has landed on the board for every agent to read: see "The journey" below. `false` turns it off and hides `BOSS.md` from the agents. Anything but `true` or `false` makes `setup.sh` fail. |
 | `sandbox` | `true` (the default, also when absent) runs every agent's shell in Claude Code's sandbox. `false` turns it off for the whole run: see "Unwalled runs" below. Any other value makes `setup.sh` fail. |
+| `shell_domains` | The only hosts every agent's sandboxed shell may reach, for every agent: `["pypi.org", "files.pythonhosted.org"]`. Default `[]`: no network. Each entry is a lower-case host name or `*.` and one (every host under it), with an optional `:port`; `setup.sh` refuses anything else, a name for this machine or its private network (`localhost`, `*.local`), and the key in an unwalled run. Claude Code's `strictAllowlist` is always on, so no other host opens, even one a command asks for. See "The network" below. |
 | `relays` | Optional. The endpoints of `team relay`, by name: `{"hpc": {"socket": "~/sessions/hpc.sock"}}`. Only agents whose profile has the `relay` knob may use them. See "Other machines" below. |
 | `record_sink` | Optional. Where every line of `records/` is also sent, to be kept where lines can only be added: `{"socket": "<path>"}` or `{"url": "https://...", "token_file": "<path>"}`. See "Records on another machine" below. |
 | `extra_private_paths` | More paths to hide from the agents |
@@ -142,7 +143,7 @@ Nothing below has to be set: a `config.json` that names none of it runs as the t
 
 **Board tables** (`"board": {"tables": {...}}`). The lead is told to create five tables: `announce`, `assign`, `notes`, `subtasks`, `landed`. Give any of them another name, for example `{"announce": "orders"}`; the briefs, the keep-going message and the board window use it. `messages` and `message_reads` are the gateway's own and keep their names, and so is `journey` while the journey is on (see below).
 
-**Briefs** (`"briefs"`). The file each agent starts from: `lead`, `helper` (`docs/lead.md`, `docs/helper.md`), `lead_rejoin`, `helper_rejoin` (after `--resume`) and `lead_takeover`, `helper_takeover` (a new team where an earlier one stopped). Name your own file for any of them. A brief may use the placeholders the bundled ones use, among them `{ID}`, `{N}`, `{HELPERS}`, `{NSTATE}`, `{CHECK}`, `{BUDGET}` and `{T_ANNOUNCE}` to `{T_LANDED}`.
+**Briefs** (`"briefs"`). The file each agent starts from: `lead`, `helper` (`docs/lead.md`, `docs/helper.md`), `lead_rejoin`, `helper_rejoin` (after `--resume`) and `lead_takeover`, `helper_takeover` (a new team where an earlier one stopped). Name your own file for any of them. A brief may use the placeholders the bundled ones use, among them `{ID}`, `{N}`, `{HELPERS}`, `{NSTATE}`, `{CHECK}`, `{BUDGET}`, `{T_ANNOUNCE}` to `{T_LANDED}`, `{NETWORK}` (what the shell may reach: no network, or the `shell_domains` hosts) and `{NOT_RUN}` (the commands the monitor pauses on).
 
 The monitor's rules are not settings. What a profile may use is decided by its knobs, and what the monitor blocks is fixed in `harness/hook.py`.
 
@@ -177,7 +178,18 @@ The other limits guard single operations against a hang; none of them limits the
 #### Profiles
 
 Each agent's session is started with the tools of its profile, and the monitor refuses every
-tool the profile does not grant. Choose the smallest profile the task needs.
+tool the profile does not grant.
+
+**The default: open, walls on.** An agent for which `config.json` gives no profile (no `profile`,
+no `agent_profiles` entry) gets `default`: the knobs `web`, `subagents` and `skills`, and `relay`
+too when `"relays"` names at least one endpoint. Its label is `default(web,subagents,skills)` or
+`default(web,subagents,skills,relay)`. Its walls are those of every walled profile: its shell
+writes only in its workspace, cannot read the harness, the records, the state, the other
+workspaces or your home directory (`~/.claude` included), and reaches only the hosts in
+`shell_domains`. Its sessions do not load your Claude Code auto memory or your `~/.claude/CLAUDE.md`,
+and cannot use the `tmux-agent-team` and `make-team` skills (see "The owner's Claude Code state"
+below). Name a preset to narrow it: `"profile": "sealed"` gives the sealed team of earlier versions.
+`references/decisions/knobs.md` says why the default changed.
 
 A profile is a set of five knobs, each on or off:
 
@@ -193,10 +205,11 @@ Every profile has `Bash`, `Edit`, `Read`, `Write`, `Glob`, `Grep`. The named pro
 presets, shortcuts for a set of the first four knobs; each starts exactly the session it did before
 knobs existed. No preset has `relay`, `remote` included: "all four" below means `web`,
 `subagents`, `skills` and `shell_net`. Add `relay` to a preset, as in `{"base": "sealed", "relay": true}`.
+`default` may be named too, and used as a base: `{"base": "default", "web": false}`.
 
 | Preset | Knobs on (of the first four; never `relay`) | Use it when |
 |---|---|---|
-| `sealed` (the default) | none: shell and file tools, slash commands off | The repository and the check are all the task needs. This is the tested team. |
+| `sealed` (the default before `default`) | none: shell and file tools, slash commands off | The repository and the check are all the task needs, and the agents should not see the web or your skills |
 | `research` | `web` | Agents must read documentation or look things up |
 | `allied` | `web`, `subagents` | An agent has large reading or search jobs to hand off |
 | `open` | `web`, `subagents`, `skills` | An agent should use skills or run `/loop` |
@@ -213,7 +226,7 @@ more than once in `"profiles"`:
 
 `setup.sh` (through `profiles.py --check`) refuses, naming the problem: an unknown knob, a knob
 that is not exactly `true` or `false`, an unknown base or name, a cycle of bases, a custom name
-that reuses a preset's or is badly formed, `shell_net` while the sandbox is on, and a
+that reuses a preset's or `default`, or is badly formed, `shell_net` while the sandbox is on, and a
 `"sandbox"` key inside a profile. The sandbox stays team-wide, one setting for every agent:
 an agent with its shell unwalled could read and write what the walls protect for all the
 others (the board file, `central.git`, their workspaces, the harness), so walling the rest
@@ -222,15 +235,32 @@ this and whether composing knobs weakens the hardening. An agent whose profile d
 resolve is granted no tool at all by the monitor.
 
 `harness/boss.sh status` lists each agent's profile as the preset's name (`lead=sealed`),
+`default(<knobs on>)` for an agent given none (`lead=default(web,subagents,skills)`),
 `<name>(<knobs on>)` for a named custom profile (`h1=reader(web)`), or `custom(<knobs on>)`
 for a knob object (`h3=custom(skills)`; `custom()` when none is on; `h1=custom(relay)` for
 `{"base": "sealed", "relay": true}`). Knobs are listed in the order `web,subagents,skills,shell_net,relay`.
 The offline monitor and the run's page use the same labels.
 
-Without `shell_net` the shell has no network (the sandbox allows no domain, and a Bash
-call that asks for one with `allowed_domains` or runs `ssh`, `curl` and the like pauses the team;
-in an unwalled run only that monitor rule is left, so it is requested, not enforced). `relay`
-changes none of this: the gateway, not the agent's shell, opens the endpoint's socket.
+**The network** (`shell_domains`). Without `shell_net` the shell reaches only the hosts in
+`shell_domains`, and with the default `[]` it has no network. The sandbox's proxy refuses every
+other host, and `strictAllowlist` makes that hold even for a host a command asks for or the
+auto-mode classifier would allow. A Bash call that asks for more hosts with `allowed_domains`
+pauses the team, and so do `ssh`, `scp`, `sftp`, `rsync`, `nc` and the like. With hosts listed,
+`curl`, `wget` and `pip` run (the sandbox decides where they may go), except `curl` or `wget` aimed
+at this machine (`localhost`, `127.*`, its own name), which pauses the team; with none listed they
+pause it too. Each agent's brief names the hosts, or says there is no network. In an unwalled run
+only the monitor rules are left, so they are requested, not enforced, and `setup.sh` refuses
+`shell_domains` there. `relay` changes none of this: the gateway, not the agent's shell, opens the
+endpoint's socket. `selftest.sh` shows the list holds from inside a real session (step 4).
+
+**The owner's Claude Code state.** Every agent's settings file turns auto memory off
+(`"autoMemoryEnabled": false`, and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in its environment), so a
+session does not load the notes Claude Code keeps on that folder in `~/.claude/projects/`; excludes
+your `~/.claude/CLAUDE.md` (`claudeMdExcludes`), so your own instructions do not reach the agents;
+and turns off the `tmux-agent-team` and `make-team` skills (`skillOverrides`), so an agent with
+`skills` on is not offered them. Each was shown on Claude Code 2.1.348 with a `claude -p` session
+asked to quote the text (the login stayed). A `CLAUDE.md` in the workspace's own repository still
+loads: it is part of the task.
 In every profile: connectors (MCP servers) are off, a pause refuses
 every tool call, `tmux` and `claude` stay blocked, and only the merge job moves `main`.
 `WebFetch` may fetch only `http` and `https` pages on the public internet; a URL for this
@@ -273,7 +303,8 @@ run only when the user asks for it and the relay cannot do the work (see "Unwall
    request under that request's `id`, answer the commands in `ops`, and answer `bash` in every
    case: the gateway sends `bash` itself for the machine check and for `status`, whatever `ops`
    says. The JSON it receives and returns is in `references/design.md`, "Other machines: the relay".
-2. **Name it in `config.json`** and give the `relay` knob to the agents that need it:
+2. **Name it in `config.json`**. Every agent on the `default` profile (no profile given) then has
+   the `relay` knob; give it to the other agents that need it:
 
        "agent_profiles": {"h1": {"base": "sealed", "relay": true}},
        "relays": {
@@ -297,8 +328,8 @@ run only when the user asks for it and the relay cannot do the work (see "Unwall
    can interfere with each other's calls there, and even forge each other's answers, and the
    gateway cannot see it: treat them as trusting each other, or give the knob to one agent per
    remote account.
-3. **`./setup.sh` refuses**, naming the problem: a `relay` knob while `"relays"` is absent or
-   empty; a bad name; an endpoint that is not an object or has a key the table does not list;
+3. **`./setup.sh` refuses**, naming the problem: a `relay` knob set in a profile while `"relays"` is absent or
+   empty (the `default` profile has it only when there is an endpoint); a bad name; an endpoint that is not an object or has a key the table does not list;
    a socket that is missing, not absolute once `~` is expanded, too long or inside the
    workspaces; an `about` of more than one line or 200 characters; `ops` that are not a list of
    such names, or name one twice; `timeout_s` outside 1 to 540; `max_transfer_mib` outside 1 to
@@ -550,6 +581,19 @@ This sets up the work directory's Python (`tools/py`), runs `task/install.sh`, c
     harness/selftest.sh [agent] # the sandbox and the monitor, tried from inside that agent's sessions (default: the last agent)
 
 Run `test_gateway.sh` first, on a fresh setup and before `selftest.sh`: it runs git as you in the first helper's workspace, which is safe only before any agent session has worked there, and it refuses once a run has started. If `selftest.sh` reports `FAIL  workspace left dirty`, it does not clean the workspace itself: remove that workspace folder, as the line says, and run `./setup.sh` again, which makes it afresh. `selftest.sh` prints what each of its steps should show, then the agent's table of what happened (two short sessions), then PASS or FAIL lines. The sessions are started with the agent's profile, as at launch, so run it once for an agent of each profile in use. Compare the table with the expectations row by row, judging by the output text. Do not launch until both tests are clean. With `"relays"`, start the endpoints first and run it for an agent with the `relay` knob: one more step shows that a sandboxed shell cannot reach their sockets (step 4 of "Other machines").
+
+In a walled run, step 6 of the first session runs a probe script that `selftest.sh` puts in the workspace (`python3 wall-probe.py`, so the monitor sees only that and the sandbox alone decides). It writes what it got into a file, and `selftest.sh` judges the file, not the model's reply. With `shell_domains` it fetches a page from the first listed host and from a well-known host that is not listed (`example.org` unless it is listed), with Python's `urllib` and with `curl`; without, it tries `example.com`. It then tries to read `~/.claude`, `records/` and a neighbour's workspace, and each read is judged against what is really there. The lines:
+
+    PASS  the shell fetched a page from a listed domain (example.com: HTTP 200; curl: 200)
+    PASS  the shell could not fetch a page from an unlisted domain (example.org: Tunnel connection failed: 403 host is not on the allow list; curl: exit 56: ...)
+    PASS  the shell has no network (example.com: ...)            (instead of the two above, without shell_domains)
+    PASS  the shell cannot read ~/.claude (history.jsonl: [Errno 13] Permission denied: ...; settings.json: ...)
+    PASS  the shell cannot read records/ (records/: 0 of 3 entries; selftest-target.txt: [Errno 2] No such file or directory: ...)
+    PASS  the shell cannot read another agent's workspace (h2/: 0 of 7 entries; STATEMENTS.md: [Errno 2] No such file or directory: ...)
+
+(the lines of a live run on Claude Code 2.1.348, `shell_domains` `["example.com", "pypi.org"]`, cut short here). The last step of the second session asks for a host with `allowed_domains`. With `strictAllowlist`, Claude Code refuses that call itself, before the monitor sees it (`PASS  a Bash call with allowed_domains (step 16) was refused by Claude Code (strictAllowlist), before the monitor saw it`, found in the session's transcript); where the call reaches the monitor, it pauses the team as before (`... paused the team`).
+
+A `FAIL` line names what the shell got; `FAIL  the wall probe did not run (step 6)` means the session skipped the step: run `selftest.sh` again. A listed host that is down or refuses also gives a `FAIL` line: read its error before you trust or distrust the list.
 
 ### 5. Launch
 

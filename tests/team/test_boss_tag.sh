@@ -2,7 +2,7 @@
 # boss_tag: boss.sh names its team on every line it prints itself; passed-through output,
 # the usage text and exit statuses are unchanged. Covers what tests/accept/boss_tag.sh does not.
 . "$(dirname "$0")/../lib.sh"
-mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"h3": "open"}'; setup_wd; launch >/dev/null 2>&1
+mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"h1": "sealed", "h3": "open"}'; setup_wd; launch >/dev/null 2>&1
 S=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['session'])" "$W/config.json")
 B="$W/harness/boss.sh"
 T="^\[$S\] "

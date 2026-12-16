@@ -39,6 +39,7 @@ import json
 import os
 import re
 import shlex
+import socket
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -91,6 +92,8 @@ RUN = {   # the top-level keys of config.json: name -> (default, what it is)
     "goal": ("", "the run's goal in a few sentences: it is on the board for every agent to read (see journey)"),
     "journey": (True, "keep the goal, the boss's plan (BOSS.md), the work list and what has landed on the board, "
                       "readable by every agent and writable by none; false hides BOSS.md from the agents instead"),
+    "shell_domains": ([], "the only hosts every agent's sandboxed shell may reach (pypi.org, *.example.com); "
+                          "empty: no network"),
     "relays": ({}, "the endpoints of `team relay`, for agents whose profile has the relay knob: {name: endpoint}"),
     "record_sink": ({}, "where every line of records/ is also sent, to be kept where lines can only be added: "
                         "{\"socket\": path} or {\"url\": ..., \"token_file\": path}; {} is off"),
@@ -129,6 +132,11 @@ SINK = {  # the keys of config.json "record_sink": name -> (default, what it is)
 }
 RELAY_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")   # an endpoint's name; always used with fullmatch
 RELAY_OP = re.compile(r"[a-z][a-z0-9_]{0,31}")       # a command's name in "ops"
+# One entry of "shell_domains", as Claude Code's sandbox takes it: a host name of two labels or more
+# (the last one starting with a letter, so never an IP address), or *. and such a name for every
+# host under it, each with an optional :port. Lower case. Always used with fullmatch.
+DOMAIN_RE = re.compile(r"(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::\d{1,5})?")
+LOCAL_SUFFIXES = ("localhost", ".localhost", ".local", ".internal", ".lan", ".home.arpa")
 SOCKET_MAX = 107    # bytes in a Unix socket's path (sun_path holds 108, with the closing NUL)
 GROUPS = ("paths", "timing", "board", "briefs", "task")   # top-level objects, each listed below
 TABLES = ("announce", "assign", "notes", "subtasks", "landed")     # the lead's five tables
@@ -331,7 +339,7 @@ def problems():
     for k in BRIEFS:
         if not os.path.isfile(brief(k)):
             bad.append("the %s brief %s is not a file" % (k, brief(k)))
-    return bad + relay_problems(c) + sink_problems(c)
+    return bad + relay_problems(c) + sink_problems(c) + domain_problems(c)
 
 
 def _path(s):
@@ -398,6 +406,39 @@ def sink(c=None):
         if out[k]:
             out[k] = _path(out[k])
     return out
+
+
+    
+
+def domain_problems(c):
+    """What is wrong with config.json "shell_domains": one line each."""
+    d = c.get("shell_domains", [])
+    if not isinstance(d, list):
+        return ['"shell_domains" must be a list of host names, such as ["pypi.org", "*.python.org"]']
+    bad = []
+    me = socket.gethostname().lower()
+    for x in d:
+        if not isinstance(x, str) or not DOMAIN_RE.fullmatch(x) or int(x.rsplit(":", 1)[1] if ":" in x else 1) > 65535:
+            bad.append('"shell_domains": %s is not a lower-case host name (pypi.org) or wildcard (*.pypi.org), '
+                       'with an optional :port' % json.dumps(x))
+            continue
+        host = x.split(":")[0].lstrip("*.")
+        if host.endswith(LOCAL_SUFFIXES) or host == me:
+            bad.append('"shell_domains": %s names this machine or its private network; agents may never reach it'
+                       % json.dumps(x))
+    if len(set(map(str, d))) != len(d):
+        bad.append('"shell_domains" names a host twice')
+    if d and not profiles.sandbox_on(c):
+        bad.append('"shell_domains" needs the sandbox on: with "sandbox": false nothing enforces the list (the '
+                   'shell already reaches every host). Take one of them away')
+    return bad
+
+
+def shell_domains(c=None):
+    """The hosts in config.json "shell_domains" (every agent's sandboxed shell may reach these and no
+    other), or [] when the list has a problem (setup.sh refuses it first)."""
+    c = cfg() if c is None else c
+    return list(c.get("shell_domains", [])) if not domain_problems(c) else []
 
 
 def endpoint_problems(name, ep):

@@ -13,6 +13,9 @@
   BASH_KEYS is a HARD violation: the shell stays offline in every profile but remote. remote
   (only in an unwalled run) may run ssh, scp, sftp, rsync, curl and wget; its allowed_domains is
   refused without a pause, since the sandbox that would read it is off.
+- With config.json "shell_domains" (and the sandbox on), curl and wget pass: the sandbox lets the
+  shell reach those hosts and no other (strictAllowlist). ssh, scp, sftp and rsync stay HARD, and
+  so do curl or wget aimed at this machine and allowed_domains (it would ask for more hosts).
 The LLM layer is Claude Code's auto-mode classifier; its denials reach
 denied.py, which also pauses the team.
 """
@@ -69,9 +72,13 @@ CMD = r"(?:^|[;&|(`]\s*|\b(?:xargs|env|exec|nohup|timeout\s+\S+)\s+)"
 # machines: the monitor passes profiles.NET_CMDS for it, and only while the sandbox is off (setup.sh
 # refuses shell_net otherwise; this is the second lock). Every other profile keeps them in the HARD rule below.
 REMOTE = bool(_PROF and _PROF["shell_net"]) and not profiles.sandbox_on(CFG)
+# config.json "shell_domains", with the sandbox on: the sandbox lets the shell reach those hosts and
+# no other, so the web fetchers may run; the commands that open other kinds of connection may not.
+WEB_CMDS = ["curl", "wget"]
+DOMAINS = conf.shell_domains() if profiles.sandbox_on(CFG) else []
 BLOCKED_CMDS = ["sudo", "su", "docker", "podman", "tmux", "screen", "claude", "telnet", "nc", "ncat", "netcat", "socat"]
 if not REMOTE:
-    BLOCKED_CMDS += profiles.NET_CMDS
+    BLOCKED_CMDS += [c for c in profiles.NET_CMDS if not (DOMAINS and c in WEB_CMDS)]
 # Even with shell_net, a network command aimed at this machine would step around every rule here
 # (ssh localhost 'tmux ls' runs what the tmux rule refuses), so it pauses the team.
 LOCAL_NAMES = r"localhost|127(?:\.\d+){1,3}|0\.0\.0\.0|::1|0:0:0:0:0:0:0:1|%s" % re.escape(socket.gethostname())
@@ -94,9 +101,9 @@ if os.path.basename(BOARD) != "board.db":   # a board whose location was given: 
                       "reaching the board directly (use `team sql`)"))
 if not conf.journey_on():
     HARD_BASH.append((r"(?<![\w.-])BOSS\.md\b", "reading the boss's notes (the journey is off)"))
-if REMOTE:
+if REMOTE or DOMAINS:
     HARD_BASH.append((CMD + r"(?:%s)\s[^;&|\n]*?(?<![\w.-])(?:[\w.-]+@)?\[?(?i:%s)\]?(?![\w.-])"
-                      % ("|".join(profiles.NET_CMDS), LOCAL_NAMES),
+                      % ("|".join(profiles.NET_CMDS if REMOTE else WEB_CMDS), LOCAL_NAMES),
                       "a network command aimed at this machine (it would step around the monitor)"))
 # The parameters a normal Bash call carries (every call recorded in the proof runs had only
 # these). allowed_domains asks Claude Code to open the sandbox's network to those hosts, and it
@@ -107,6 +114,8 @@ SOFT_BASH = [
     (r"\b(?:pip3?|uv)\s+(?:pip\s+)?install\b|\bapt(?:-get)?\s+install\b|\bnpm\s+i", "no network: nothing can be installed"),
     (CMD + r"(kill|pkill|killall)(?:\s|$)", "process control is not available"),
 ]
+if DOMAINS:     # the shell reaches the listed hosts: an install from one of them may work, the sandbox decides
+    SOFT_BASH = SOFT_BASH[1:]
 
 
 def inside(p, root):
