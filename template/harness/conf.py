@@ -32,6 +32,7 @@ run or to be shared, so teardown.sh never deletes it.
 Timings ("timing"), table names ("board": {"tables": ...}) and briefs ("briefs") are read from
 config.json whenever they are needed; see TIMING, TABLES and BRIEFS below for the defaults. The
 endpoints of `team relay` ("relays", each with the keys in RELAY) are read when the gateway starts.
+The record sink ("record_sink", with the keys in SINK) is read by harness/sink.py, the shipper.
 """
 import hashlib
 import json
@@ -90,6 +91,8 @@ RUN = {   # the top-level keys of config.json: name -> (default, what it is)
     "journey": (True, "keep the goal, the boss's plan (BOSS.md), the work list and what has landed on the board, "
                       "readable by every agent and writable by none; false hides BOSS.md from the agents instead"),
     "relays": ({}, "the endpoints of `team relay`, for agents whose profile has the relay knob: {name: endpoint}"),
+    "record_sink": ({}, "where every line of records/ is also sent, to be kept where lines can only be added: "
+                        "{\"socket\": path} or {\"url\": ..., \"token_file\": path}; {} is off"),
     "sql_timeout_s": (5, "seconds one board query may run"),
     "db_cap_bytes": (268435456, "the largest the board file may grow, in bytes"),
     "extra_private_paths": ([], "more paths to hide from the agents"),
@@ -115,6 +118,13 @@ RELAY = {  # the keys of one endpoint in config.json "relays": name -> (default,
     "ops": (["read", "write", "bash"], "the commands agents may send it"),
     "timeout_s": (540, "the longest call an agent may ask for, in seconds (1 to 540); a call takes 100 unless it asks"),
     "max_transfer_mib": (32, "the largest request and the largest answer, in MiB (1 to 256)"),
+}
+SINK = {  # the keys of config.json "record_sink": name -> (default, what it is)
+    "socket": ("", "the sink endpoint's Unix socket (sink_endpoint.py): an absolute path outside the work directory"),
+    "url": ("", "or the sink's URL (sink_store.py serve, or a proxy in front of it): http:// or https://"),
+    "token_file": ("", "for the URL form: a file holding the token, sent as \"<header>: Bearer <token>\""),
+    "header": ("Authorization", "for the URL form: the header that carries the token"),
+    "flush_s": (60, "seconds teardown.sh gives the shipper to send what is left"),
 }
 RELAY_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")   # an endpoint's name; always used with fullmatch
 RELAY_OP = re.compile(r"[a-z][a-z0-9_]{0,31}")       # a command's name in "ops"
@@ -320,7 +330,73 @@ def problems():
     for k in BRIEFS:
         if not os.path.isfile(brief(k)):
             bad.append("the %s brief %s is not a file" % (k, brief(k)))
-    return bad + relay_problems(c)
+    return bad + relay_problems(c) + sink_problems(c)
+
+
+def _path(s):
+    return os.path.normpath(os.path.expanduser(s)) if isinstance(s, str) and s and "\0" not in s else None
+
+
+def sink_problems(c):
+    """What is wrong with config.json "record_sink": one line each."""
+    s = c.get("record_sink")
+    if s is None or s == {}:
+        return []
+    if not isinstance(s, dict):
+        return ['"record_sink" must be an object: {"socket": path} or {"url": ..., "token_file": path}']
+    bad = ['"record_sink" has no setting %r (the settings: %s)' % (k, ", ".join(SINK)) for k in s if k not in SINK]
+    if bool(s.get("socket")) == bool(s.get("url")):
+        bad.append('"record_sink" needs exactly one of "socket" and "url"')
+    R_, ws = os.path.realpath(R), paths()["workspaces"]
+    for k in ("socket", "token_file"):
+        if k not in s:
+            continue
+        p = _path(s[k])
+        if p is None:
+            bad.append('"record_sink".%s must be a path' % k)
+        elif not os.path.isabs(p):
+            bad.append('"record_sink".%s must be an absolute path (a leading ~ is allowed), not %s' % (k, s[k]))
+        elif k == "socket" and len(os.fsencode(p)) > SOCKET_MAX:
+            bad.append('"record_sink".socket is %d bytes long; a Unix socket\'s path may have at most %d'
+                       % (len(os.fsencode(p)), SOCKET_MAX))
+        elif inside(p, ws) or inside(p, R) or inside(os.path.realpath(p), R_):
+            bad.append('"record_sink".%s %s is inside the work directory or the workspaces; put it where no agent '
+                       'can reach it' % (k, p))
+    if s.get("socket") and _path(s["socket"]) in [e["socket"] for e in relays(c).values()]:
+        bad.append('"record_sink".socket is also a relay endpoint\'s socket: the sink must not be one of "relays", '
+                   'which agents can reach')
+    u = s.get("url")
+    if "url" in s and (not isinstance(u, str) or not re.fullmatch(r"https?://[^\s/]+(/\S*)?", u)):
+        bad.append('"record_sink".url must be an http:// or https:// URL')
+    if "token_file" in s and not s.get("url"):
+        bad.append('"record_sink".token_file goes with "url"')
+    h = s.get("header", SINK["header"][0])
+    if not isinstance(h, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,64}", h):
+        bad.append('"record_sink".header must be a header name (letters, digits and -)')
+    v = s.get("flush_s", SINK["flush_s"][0])
+    if type(v) not in (int, float) or not 1 <= v <= 3600:
+        bad.append('"record_sink".flush_s must be a number of seconds from 1 to 3600, not %s' % json.dumps(v))
+    return bad
+
+
+def sink_private():
+    """What of the record sink the agents may not read: its token file ([] when there is none)."""
+    s = sink()
+    return [s["token_file"]] if s and s["token_file"] else []
+
+
+def sink(c=None):
+    """config.json "record_sink" with its defaults and its paths expanded, or None when it is off
+    or has a problem."""
+    c = cfg() if c is None else c
+    s = c.get("record_sink")
+    if not isinstance(s, dict) or not s or sink_problems(c):
+        return None
+    out = {k: s.get(k, d) for k, (d, _) in SINK.items()}
+    for k in ("socket", "token_file"):
+        if out[k]:
+            out[k] = _path(out[k])
+    return out
 
 
 def endpoint_problems(name, ep):
@@ -521,6 +597,9 @@ def show():
     lines.append("briefs:")
     for k in BRIEFS:
         lines.append("  %-16s %s" % (k, brief(k)))
+    sk = sink()
+    lines.append("record sink: %s" % ("off" if not sk else ("socket %s" % sk["socket"]) if sk["socket"] else
+                                      "url %s (token in %s, header %s)" % (sk["url"], sk["token_file"] or "-", sk["header"])))
     lines.append("relay endpoints:%s" % ("" if relays() else " none"))
     for n, e in relays().items():
         lines.append("  %-10s %s   ops %s; timeout_s %g; max_transfer_mib %g" % (
@@ -560,6 +639,12 @@ def reference():
             "the `relay` knob may use every endpoint. The gateway reads them when it starts.", "",
             "| Key | Default | What it is |", "|---|---|---|"]
     out += ["| `relays.<name>.%s` | %s | %s |" % (k, _md(d), w) for k, (d, w) in RELAY.items()]
+    out += ["", "## `record_sink`: where every line of records/ is also sent", "",
+            "Off when absent or `{}`. Give `socket` (an endpoint such as `harness/sink_endpoint.py`) or `url` (an",
+            "HTTP sink such as `harness/sink_store.py serve`), never both. Only the harness's shipper uses it;",
+            "it is not one of `relays`. See \"Records on another machine\" in SKILL.md.", "",
+            "| Key | Default | What it is |", "|---|---|---|"]
+    out += ["| `record_sink.%s` | %s | %s |" % (k, _md(d), w) for k, (d, w) in SINK.items()]
     out += ["", "Profiles (`profile`, `agent_profiles`, `profiles`) are made of knobs: see \"Profiles\" in SKILL.md.", ""]
     return "\n".join(out)
 

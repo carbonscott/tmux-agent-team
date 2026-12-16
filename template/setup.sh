@@ -17,6 +17,7 @@ SEED_REF=$("$R/harness/py" -c "import json; print(json.load(open('config.json'))
 "$R/harness/py" -c "import json,sys; v=json.load(open('config.json')).get('stall_min', 0)
 sys.exit(0 if type(v) in (int, float) and v >= 0 else 1)" || { echo "config.json: stall_min must be a number of minutes, 0 or more (0 switches it off)"; exit 1; }
 mkdir -p "$RECORDS" "$STATE/removed" "$STATE/ci" "$WSDIR" "$TOOLS/bin" "$(dirname "$BOARD")"
+"$R/harness/py" harness/sink.py init    # the run's id at the record sink (config.json "record_sink"), made once
 # harness/py, bin/team and a task's install.sh find the tools at tools/: a link, when they are elsewhere
 if [ "$TOOLS" != "$R/tools" ]; then
   [ -L "$R/tools" ] || [ ! -e "$R/tools" ] || { echo "tools/ exists here, but the tools location is $TOOLS: remove tools/ first"; exit 1; }

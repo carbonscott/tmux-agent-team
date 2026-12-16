@@ -92,6 +92,8 @@ board_out = conf.board_guard()
 # guards its name as well). With the journey on, the gateway puts it on the board for everyone. Only a file
 # that exists can be named: launch.sh runs this again before every launch.
 plan_out = [R + "/BOSS.md"] if not conf.journey_on() and os.path.exists(R + "/BOSS.md") else []
+SINK = conf.sink()
+board_out += conf.sink_private()     # config.json "record_sink": its token file is hidden too
 HOOK_S = int(conf.timing("hook_timeout_s"))
 for a in cfg["agents"]:
     others = [x for x in cfg["agents"] if x != a]
@@ -133,3 +135,6 @@ else:
     if RELAYS:
         print("WARNING: relay endpoints in an unwalled run: an agent's shell could connect to their sockets\n"
               "  directly (%s), so `team relay` then adds only the log." % ", ".join(sorted(RELAYS)))
+    if SINK:
+        print("WARNING: a record sink in an unwalled run: an agent's shell could reach it directly and add lines\n"
+              "  there that the harness did not write (it still cannot change a line the sink holds).")

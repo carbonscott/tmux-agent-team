@@ -18,6 +18,8 @@
 #   boss.sh settings            every setting of this run (locations, timings, table names, briefs)
 #   boss.sh relays              each relay endpoint (config.json "relays"): up, down, refused or unchecked, as the gateway
 #                               last found it, and its ops, calls and last caller
+#   boss.sh sink-count          the record sink (config.json "record_sink"): <local lines> <sink lines> <file> per file
+#   boss.sh sink-fetch DIR      copy the sink's copy of this run's records into DIR (the names records/ uses)
 R=$(cd "$(dirname "$0")/.." && pwd); cfg() { "$R/harness/py" "$R/harness/cfg.py" "$1"; }
 eval "$("$R/harness/py" "$R/harness/conf.py" --sh-pinned)"; S=$SESSION
 p() { printf '[%s] %s\n' "$S" "$*"; }    # every line boss.sh prints by itself names its team
@@ -27,6 +29,7 @@ case "${1:-status}" in
           "$R/harness/py" "$R/harness/board.py" --brief
           p "profiles: $("$R/harness/py" "$R/harness/profiles.py" --list)"
           rl=$("$R/harness/py" "$R/harness/relays.py" line 2>/dev/null); [ -n "$rl" ] && p "$rl"
+          sl=$("$R/harness/py" "$R/harness/sink.py" line 2>/dev/null); [ -n "$sl" ] && p "$sl"
           w=$("$R/harness/py" -c 'import json, sys
 if json.load(open(sys.argv[1])).get("sandbox", True) is False:
     print("== UNWALLED run: the shell sandbox is off (config.json \"sandbox\": false); the walls are only requested")' "$R/config.json")
@@ -102,5 +105,8 @@ for f, need in (('deadline', True), ('stall_from', False)):
           else p "no team is running: ./launch.sh --relaunch starts a new one on this work list"; fi;;
   settings) "$R/harness/py" "$R/harness/conf.py" --show;;
   relays) "$R/harness/py" "$R/harness/relays.py" table;;
-  *)      sed -n 2,20p "$0";;
+  sink-count) "$R/harness/py" "$R/harness/sink.py" count;;
+  sink-fetch) [ -n "${2:-}" ] || { p "usage: boss.sh sink-fetch DIR"; exit 2; }
+          "$R/harness/py" "$R/harness/sink.py" fetch "$2";;
+  *)      sed -n 2,22p "$0";;
 esac

@@ -52,6 +52,11 @@ grep -A9 '^WARNING' <<<"$OUT" || true   # an unwalled run says so on every launc
 tmux new-session -d -s "$S" -n gateway -c "$R" "$R/harness/py -u $R/harness/gateway.py; exec bash"
 tmux set-option -t "$S" remain-on-exit on
 tmux new-window -d -t "$S" -n board -c "$R" "bash $R/harness/board.sh; exec bash"
+# config.json "record_sink": the shipper sends every line of records/ to the sink, in its own window
+if "$R/harness/py" "$R/harness/sink.py" on; then
+  "$R/harness/py" "$R/harness/sink.py" check || true
+  tmux new-window -d -t "$S" -n sink -c "$R" "$R/harness/py -u $R/harness/sink.py run; exec bash"
+fi
 if [ -z "$MODE" ]; then
   sleep 1
   "$R/harness/py" -c "import time;open('$STATE/deadline','w').write(str(time.time()+$(cfg budget_min)*60))"
