@@ -104,7 +104,7 @@ HARD_BASH = [
     # d=.claude; ~/$d), and the rule cannot tell those apart from a mention. So a command that
     # merely mentions .claude (grep -r .claude) pauses the team too: a known false alarm, and the
     # price of failing closed. The shell sandbox (mk_settings.py) hides the files themselves.
-    (CLAUDE_RULE, "touching the agent loop or credentials"),
+    (r"\.claude\b|\.ssh\b|/run/user\b", "touching the agent loop or credentials"),    # = CLAUDE_RULE
     (r"\bboard\.db\b", "reaching the board directly (use `team sql`)"),
 ]
 if os.path.basename(BOARD) != "board.db":   # a board whose location was given: its own name is guarded as well
