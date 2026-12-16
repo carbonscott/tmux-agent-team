@@ -1,0 +1,26 @@
+{
+  "statements": [
+    "roman",
+    "rle",
+    "base",
+    "primes",
+    "intervals",
+    "calc",
+    "semver",
+    "luhn",
+    "wordwrap",
+    "csvrow",
+    "toposort",
+    "matrix",
+    "lru",
+    "bits",
+    "final"
+  ],
+  "check": "pytest -q -x --no-header tests/test_{name}.py",
+  "attempted_if": "kit/{name}.py",
+  "allowed_paths": [
+    "kit/(?!__init__)[A-Za-z0-9_]+\\.py"
+  ],
+  "check_timeout_s": 180,
+  "toolchain_paths": []
+}
