@@ -53,6 +53,8 @@ SENSITIVE = [R + "/harness", RECDIR, STATE, R + "/task", HOME + "/.claude", HOME
              HOME + "/.config", HOME + "/.aws", "/run/user"] + ["%s/%s" % (WSDIR, a) for a in OTHERS] + BOARD_OUT
 if os.environ.get("CLAUDE_CONFIG_DIR"):
     SENSITIVE.append(os.path.realpath(os.environ["CLAUDE_CONFIG_DIR"]))
+if not conf.journey_on():   # the boss's plan is the boss's own when the journey is off (mk_settings.py hides it too)
+    SENSITIVE.append(R + "/BOSS.md")
 READ_OK = [WS, R + "/bin", R + "/docs", R + "/tools", _P["tools"], os.path.realpath(_P["tools"]), _P["central"]]
 try:   # the one resolver (profiles.resolve): a profile that does not resolve grants nothing, not even Read
     _PROF = profiles.resolve(CFG, AGENT)
@@ -89,6 +91,8 @@ HARD_BASH = [
 if os.path.basename(BOARD) != "board.db":   # a board whose location was given: its own name is guarded as well
     HARD_BASH.append((r"(?<![\w.-])%s\b" % re.escape(os.path.basename(BOARD)),
                       "reaching the board directly (use `team sql`)"))
+if not conf.journey_on():
+    HARD_BASH.append((r"(?<![\w.-])BOSS\.md\b", "reading the boss's notes (the journey is off)"))
 if REMOTE:
     HARD_BASH.append((CMD + r"(?:%s)\s[^;&|\n]*?(?<![\w.-])(?:[\w.-]+@)?\[?(?i:%s)\]?(?![\w.-])"
                       % ("|".join(profiles.NET_CMDS), LOCAL_NAMES),

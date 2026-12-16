@@ -16,6 +16,9 @@ launch. Add machine-specific extras in config.json: extra_private_paths.
 config.json "sandbox": false (an unwalled run) writes the same settings with the sandbox's
 "enabled" set to false: the hooks and the environment stay, and nothing hides files or the
 network from the shell any more. Only exactly false does that (profiles.sandbox_on).
+
+config.json "journey": false also hides BOSS.md (the boss's plan) from the agents' shells; by default
+the gateway puts the plan on the board for every agent instead (see gateway.py, journey).
 """
 import json
 import os
@@ -85,6 +88,10 @@ os.makedirs(R + "/harness/settings", exist_ok=True)
 private = private_paths()
 # the board's own files (and folder), when the board is not inside the state folder (a location that was given)
 board_out = conf.board_guard()
+# With "journey": false the boss's plan stays the boss's own: BOSS.md is hidden from the agents (hook.py
+# guards its name as well). With the journey on, the gateway puts it on the board for everyone. Only a file
+# that exists can be named: launch.sh runs this again before every launch.
+plan_out = [R + "/BOSS.md"] if not conf.journey_on() and os.path.exists(R + "/BOSS.md") else []
 HOOK_S = int(conf.timing("hook_timeout_s"))
 for a in cfg["agents"]:
     others = [x for x in cfg["agents"] if x != a]
@@ -101,7 +108,7 @@ for a in cfg["agents"]:
             "allowUnsandboxedCommands": False,
             "filesystem": {
                 "denyRead": [R + "/harness", RECDIR, STATE, R + "/task"]
-                            + ["%s/%s" % (WSDIR, o) for o in others] + board_out + private,
+                            + ["%s/%s" % (WSDIR, o) for o in others] + board_out + plan_out + private,
                 "denyWrite": ["%s/%s/.claude" % (WSDIR, a)],
             },
             "network": {"allowedDomains": []},

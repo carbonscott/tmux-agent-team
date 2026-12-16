@@ -90,6 +90,8 @@ Settings in `config.json` (every key with its default is in `references/settings
 | `task.final_check`, `task.final_paths` | Optional. One command that judges the whole result, and regular expressions for the files it relies on. Both are fixed at setup: see "The final check" below. `task.final_timeout_s` (600 s) limits it. |
 | `task.seed_repo`, `task.seed_ref` | Optional. Start `main` from a commit of an existing repository (a path or URL; the ref defaults to `HEAD`), history included, with `task/seed/` laid over it. The result can then be fetched back into that repository as a branch: see "Finish". |
 | `paths`, `timing`, `board`, `briefs` | Optional. Where the run's files are, its timings, the names of the board's tables, and the brief files. Every one has a default: see "Settings with defaults" below. |
+| `goal` | Optional. The run's goal in a few sentences (text, at most 4000 characters). With the journey on, every agent reads it on the board. |
+| `journey` | `true` (the default) keeps the goal, your plan (`BOSS.md`), the work list and what has landed on the board for every agent to read: see "The journey" below. `false` turns it off and hides `BOSS.md` from the agents. Anything but `true` or `false` makes `setup.sh` fail. |
 | `sandbox` | `true` (the default, also when absent) runs every agent's shell in Claude Code's sandbox. `false` turns it off for the whole run: see "Unwalled runs" below. Any other value makes `setup.sh` fail. |
 | `relays` | Optional. The endpoints of `team relay`, by name: `{"hpc": {"socket": "~/sessions/hpc.sock"}}`. Only agents whose profile has the `relay` knob may use them. See "Other machines" below. |
 | `extra_private_paths` | More paths to hide from the agents |
@@ -136,7 +138,7 @@ Nothing below has to be set: a `config.json` that names none of it runs as the t
 
 `budget_min`, `stall_min`, `sql_timeout_s` and `task.check_timeout_s` stay where they are, at the top of `config.json` and under `task`.
 
-**Board tables** (`"board": {"tables": {...}}`). The lead is told to create five tables: `announce`, `assign`, `notes`, `subtasks`, `landed`. Give any of them another name, for example `{"announce": "orders"}`; the briefs, the keep-going message and the board window use it. `messages` and `message_reads` are the gateway's own and keep their names.
+**Board tables** (`"board": {"tables": {...}}`). The lead is told to create five tables: `announce`, `assign`, `notes`, `subtasks`, `landed`. Give any of them another name, for example `{"announce": "orders"}`; the briefs, the keep-going message and the board window use it. `messages` and `message_reads` are the gateway's own and keep their names, and so is `journey` while the journey is on (see below).
 
 **Briefs** (`"briefs"`). The file each agent starts from: `lead`, `helper` (`docs/lead.md`, `docs/helper.md`), `lead_rejoin`, `helper_rejoin` (after `--resume`) and `lead_takeover`, `helper_takeover` (a new team where an earlier one stopped). Name your own file for any of them. A brief may use the placeholders the bundled ones use, among them `{ID}`, `{N}`, `{HELPERS}`, `{NSTATE}`, `{CHECK}`, `{BUDGET}` and `{T_ANNOUNCE}` to `{T_LANDED}`.
 
@@ -515,6 +517,8 @@ Run the wait command as a background job, so that you stay reachable and are wok
 The first line `wait-run.sh` prints is `DONE [<session>]`, `STALLED [<session>]`, `HALT [<session>]`, `TIME UP [<session>]` or `STILL RUNNING [<session>]`: the state word, then the team's session name from `config.json`. On `STILL RUNNING`, start it again.
 
 Keep your own notes in `BOSS.md` in the work directory: why the run exists, its sources and the decisions you make. A boss that takes over a run reads it first, then `harness/boss.sh status`.
+
+**The journey.** By default every agent can see the whole run, not only its own piece. The gateway keeps a table `journey` on the board with four rows: `goal` (config.json `goal`), `plan` (your `BOSS.md`, whole), `worklist` (every statement and its check, as `team checks` shows) and `landed` (what is on `main`). Any agent reads it with `team sql "SELECT item, body FROM journey"`; nobody can change it through `team sql`, the lead included, and each agent's brief says where it is and that a gap or a doubt about the whole belongs on the board. The gateway writes it when it starts, after every accepted merge and every `boss.sh extend`, and within a few seconds of a change to `BOSS.md` or to `goal` in `config.json` (no extend needed for those two). It reads `BOSS.md` as the agents' shells could, so write nothing there you would not want an agent to read. To keep the plan to yourself, set `"journey": false`: there is then no table, the briefs say nothing of it, and `BOSS.md` is hidden from the agents' shells (the sandbox's `denyRead`, so create `BOSS.md` before `launch.sh`, which writes the settings again) and a command or a Read that names it pauses the team. `harness/boss.sh settings` shows the setting.
 
 On **STALLED**, no merge was accepted for `stall_min` minutes and the run is over: go to step 7, Finish. If the limit was plainly too short for the task (a check that legitimately takes long, say), `harness/boss.sh unstall` reopens the run with a fresh stall clock; then `harness/boss.sh say all "The run is reopened. Carry on."`.
 
