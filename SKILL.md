@@ -72,6 +72,7 @@ Settings in `config.json` (every key with its default is in `references/settings
 | `paths`, `timing`, `board`, `briefs` | Optional. Where the run's files are, its timings, the names of the board's tables, and the brief files. Every one has a default: see "Settings with defaults" below. |
 | `sandbox` | `true` (the default, also when absent) runs every agent's shell in Claude Code's sandbox. `false` turns it off for the whole run: see "Unwalled runs" below. Any other value makes `setup.sh` fail. |
 | `relays` | Optional. The endpoints of `team relay`, by name: `{"hpc": {"socket": "~/sessions/hpc.sock"}}`. Only agents whose profile has the `relay` knob may use them. See "Other machines" below. |
+| `record_sink` | Optional. Where every line of `records/` is also sent, to be kept where lines can only be added: `{"socket": "<path>"}` or `{"url": "https://...", "token_file": "<path>"}`. See "Records on another machine" below. |
 | `extra_private_paths` | More paths to hide from the agents |
 | `extra_readable_home_paths` | Paths under the home directory's dot-folders to leave readable, beyond the short built-in list (for example `.cargo/bin`). Everything else there is hidden. |
 
@@ -438,6 +439,59 @@ In an unwalled run the relay still works, but an agent's shell could connect to 
 itself, so the relay adds only the log; `setup.sh` and `launch.sh` print a warning.
 `references/decisions/relay.md` records why the relay is built this way.
 
+#### Records on another machine (`record_sink`)
+
+With `record_sink`, every line written to `records/` (every file there, new ones too) is also sent
+to a sink on another machine that keeps it where lines can only be added. A rewritten record then
+differs from the sink's copy. Only the harness uses the sink: it is not one of `relays`, and no
+agent can reach it in a walled run. `references/design.md`, "Records on another machine", says
+what it guarantees and what it does not.
+
+1. **Start the sink**, before `./setup.sh`, from a folder outside the work directory. The socket
+   form, with ssh to the other machine (it needs Python 3.8 or newer there, nothing else):
+
+       harness/py harness/sink_endpoint.py --socket ~/sockets/sink.sock --ssh <host> [--remote-dir record-sink]
+
+   It copies `sink_store.py` to `~/record-sink/` there (`--remote-dir`, relative to the remote
+   home) and keeps each run's records in `~/record-sink/runs/<run>/`. Run it in a tmux session of
+   your own; it stops when its socket is removed. The URL form: run
+   `python3 sink_store.py serve --dir <dir> --port <n> --token-file <file>` there, behind HTTPS.
+2. **Name it in `config.json`**, one of:
+
+       "record_sink": {"socket": "~/sockets/sink.sock"}
+       "record_sink": {"url": "https://<host>/", "token_file": "~/.sink-token", "header": "X-Exedev-Authorization"}
+
+   | `record_sink` key | Default | What it is |
+   |---|---|---|
+   | `socket` | | The endpoint's Unix socket: absolute (`~` allowed), outside the work directory and the workspaces, not a relay's |
+   | `url` | | Or the sink's URL, `http://` or `https://` |
+   | `token_file` | | URL form: the file holding the token, sent as `<header>: Bearer <token>`; hidden from the agents |
+   | `header` | `Authorization` | URL form: the header that carries the token |
+   | `flush_s` | `60` | Seconds `teardown.sh` gives the shipper to send what is left |
+
+   `setup.sh` refuses both forms at once, neither, a relative socket, one inside the work
+   directory or the workspaces or used by a relay, and a `token_file` inside the work directory.
+   It makes the run's id, `<session>-<YYYYmmdd-HHMMSS>`, and prints `record sink: run <id>, ...`.
+3. **`./launch.sh`** (also `--resume` and `--relaunch`) prints `record sink: up (...), on another
+   machine; run <id>, it holds <n> lines of it` or `record sink: down (...)`, and starts the
+   shipper, `harness/sink.py run`, in the window `sink`, whatever the line says: it retries until
+   the sink answers. It says so when the sink runs on THIS machine, where it proves nothing.
+4. **While it runs**, `boss.sh status` has a line `record sink: <shipped>/<lines> lines of records/
+   shipped (run <id>, ...), last sent <n> s ago`, with the last error and any file it no longer
+   ships because the sink refused it. `harness/boss.sh sink-count` asks the sink and prints
+   `<local lines> <sink lines> <file>` for every file, then whether every count is equal.
+5. **`./teardown.sh`** (every mode) stops the shipper once the team has stopped, sends what is
+   left and prints `record sink: every line in records/ is on the sink (...)`, or `record sink: <n>
+   of <m> lines in records/ are NOT on the sink (...)`, before it archives or deletes anything.
+6. **To compare the sink's copy with the records**, `harness/boss.sh sink-fetch <dir>` copies this
+   run's files from the sink into `<dir>`, with the names `records/` uses; give that folder to a
+   judge, such as `tests/probe/judge-shortcuts.py --sink <dir>`. Do it before `--archive` or
+   `--purge` delete the run's state (the run id is in `state/sink_run`). On the sink's machine,
+   `python3 ~/record-sink/sink_store.py count --dir ~/record-sink/runs --run <id>` prints
+   `<lines> <file>` and `dump --out <dir>` copies them.
+7. Stop the endpoint yourself after teardown, as for relay endpoints. The sink's folder is the
+   evidence: keep it.
+
 #### Unwalled runs (`"sandbox": false`)
 
 Use `"sandbox": false` only when the user asks for it, for work that must reach other machines
@@ -590,6 +644,7 @@ One boss can run several teams at once. Each team is its own copy of the templat
 | `harness/wait-run.sh [seconds]` | Blocks until the run completes, stalls, pauses, or times out. First line: the state word and the session, e.g. `DONE [<session>]` |
 | `harness/boss.sh extend [--overlay DIR] [--note "<why>"]` | Changes the work list of a run that has started, after `config.json` was edited; a running team is told and goes on |
 | `harness/boss.sh settings` | Every setting of the run (top-level and `task` keys, profiles, locations, timings, table names, briefs, relay endpoints) and where each value came from |
+| `harness/boss.sh sink-count`, `sink-fetch DIR` | The record sink: `<local lines> <sink lines> <file>` per file, asking the sink; and a copy of the sink's files for this run into DIR |
 | `harness/boss.sh relays` | Each relay endpoint: its state as the gateway last found it (`up`, `down`, `refused`, `unchecked`) with the reason, ops, calls and last caller |
 | `harness/boss.sh status / trust / say <id or all> "<text>" / slash <id> "/<command>" / messages / resume / unstall / remove <id> / end` | The boss's controls. `messages` prints every message the agents sent each other; `slash` types a slash command into the window of an agent with the `skills` knob on; `unstall` reopens a stalled run. Every line it prints by itself starts with `[<session>] ` (`say` prints `[<session>] typed into <id>: <text>`); `status` starts with `[<session>] <work dir>`. |
 | `harness/py harness/verify.py` | Checks every statement on a fresh checkout of `main` |

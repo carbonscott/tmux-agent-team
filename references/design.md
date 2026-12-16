@@ -103,6 +103,8 @@ work directory, where the agents' sandbox and the merge job's sandbox can both r
 | Agents that reach the same remote account | Not enforced. With no walls on that side, an agent's remote command can interfere with another agent's calls on the same account, up to stopping the endpoint's process there and answering another agent's request in its place, with the right id; the gateway cannot see it. Agents with the knob whose endpoints reach the same remote account must be treated as trusting each other; where that is not acceptable, give the knob to one agent per remote account. |
 | What comes back from the other machine | Passed through as the endpoint gives it. Output and error messages can name the other machine's absolute paths and user names (`--cwd nosuchdir` came back as an error naming the full remote path); the gateway cannot tell what to hide. |
 | Remote output in the records | Kept, as for every request: each relay record holds the first 1,500 characters of the remote stdout and stderr, so remote output and the start of every file an agent reads are in `records/` and in archives. Do not point an endpoint at a place whose contents must not be recorded. |
+| Records on another machine (`record_sink`) | The sink keeps every line the shipper sent it, and refuses any batch that would change a line it holds or leave a gap (tested with a local stub sink, through the real socket endpoint over a stub ssh and through the HTTP form; shown live against another machine over ssh). Not protected: a line written and then rewritten in `records/` before the shipper sent it, which it does within about a second (a last line without a newline waits 3 s). What keeps agents away from `records/` in that window is the walls and the monitor, as before. See "Records on another machine" below. |
+| The record sink out of the agents' reach | The sink is not one of `relays`, so the gateway never forwards to it. Its socket is outside the work directory and the workspaces (`setup.sh` refuses one inside, or one that is a relay's), and a sandboxed shell cannot open a Unix socket; the shell has no network for the URL form, and the token file is hidden from the shell and refused to the file tools. Requested only in an unwalled run, where `setup.sh` warns: an agent's shell could then add lines at the sink, though it still could not change one. |
 | A pause during a relay call | Not enforced for a call already sent: an endpoint has no cancel, so the call ends within its time plus 15 s and the next one is refused (tested with a stub endpoint, and in the live rehearsal). A pause that comes while a call waits for its endpoint's machine check stops it before it is sent (tested with a stub endpoint). |
 
 Exercised since: every profile, in the profiles proof run (one probe session per profile, and
@@ -403,6 +405,55 @@ was refused; and `selftest.sh`'s socket step failed at socket creation in a real
 After the first review round, `selftest.sh` passed its socket step in two real sandboxed sessions.
 The fixes of the second round have been tested with stub endpoints only, and no recorded proof
 run has been made yet.
+
+## Records on another machine: the record sink
+
+The records are the audit, and they sit on the machine the agents work on. The walls and the
+monitor keep agents out of `records/`, but a record that only this machine holds can be
+changed by whatever gets past them, and nobody could tell. With `record_sink` in `config.json`,
+every line written to `records/` is also sent to a sink on another machine, which keeps it where
+lines can only be added. A copy that differs from the local file afterwards shows the change.
+
+Three programs, all standard-library Python:
+
+- **`harness/sink.py`, the shipper**, runs on this machine in the tmux window `sink` (started by
+  `launch.sh` in every mode). Once a second it looks at every regular file in `records/`, any
+  name, new ones included, and sends the complete lines the sink does not have yet, in order, as
+  `{"op": "append", "run": <run id>, "file": <name>, "from": <index of the first line>, "lines":
+  [...]}`. The run id, `<session>-<YYYYmmdd-HHMMSS>`, is made by `setup.sh` and kept in
+  `state/sink_run`. Its position (lines and bytes per file) is kept in `state/sink.json` after
+  each batch the sink took, so a restarted shipper sends nothing twice; a batch that was taken but
+  not yet written down is sent again, and the sink counts identical lines as done. A last line
+  with no newline (a `halt.<ts>.json` file is one) is sent once the file has not changed for 3 s.
+  When the sink cannot be reached, it tries again, waiting longer each time (15 s at most); when
+  the sink refuses a batch, it stops shipping that file and says so in `boss.sh status`. A file
+  that becomes shorter than what was shipped, or whose last line grows after being sent without
+  its newline, is not shipped any more either: the sink keeps the lines as they were sent.
+- **`harness/sink_store.py`, the sink**, runs on the other machine (Python 3.8 or newer, nothing
+  to install). It keeps `<dir>/<run>/<file>`. An `append` whose `from` is the number of lines the
+  file holds adds them; one whose `from` is lower is accepted only when every line it repeats is
+  identical (a resend), and otherwise refused: `refused: line <i> of <file> is already written;
+  lines can only be added`; one whose `from` is higher is refused as a gap. It never opens a
+  stored file except to append, and tries `chattr +a` on a new file as a second wall (that needs
+  the right to set the attribute, which a plain account usually lacks). Each answer carries the
+  sink's `/etc/machine-id`, so the shipper and `boss.sh status` say when the sink is this machine.
+  `count` and `read` serve `boss.sh sink-count` and `sink-fetch`.
+- **`harness/sink_endpoint.py`, the socket form's endpoint**, runs on this machine, started by the
+  boss before launch. It listens on a Unix socket and runs `sink_store.py request` on the other
+  machine over ssh for each request, through one reused ssh connection; it copies `sink_store.py`
+  there when it starts. The machine is its `--ssh` argument and nothing else. The URL form needs no
+  endpoint: `sink_store.py serve` answers HTTP POSTs, and the shipper sends the token from
+  `token_file` as `<header>: Bearer <token>`.
+
+What it guarantees: every line the shipper sent is on the sink, unchanged, for as long as the
+sink's folder is kept; after `teardown.sh`, which stops the shipper and sends what is left in
+every mode (`flush_s`, 60 s, at most), every line of `records/` is on the sink, or teardown says
+how many are not. What it does not: a line written and then changed before the shipper sent it
+(within about a second) reaches the sink changed; lines added at the sink by someone who can reach
+it are kept like the harness's own (only the harness's shipper is meant to reach it: it is not one
+of `relays`, its socket is outside the agents' reach, and in a walled run their shells can open no
+socket and no network). The sink holds what the records hold, the start of remote output and of
+files agents read included: choose its folder with that in mind.
 
 ## Adapting it
 
