@@ -9,6 +9,14 @@ check "after setup, before launch: NOT LAUNCHED, tagged" '^NOT LAUNCHED \[tat-' 
 check "  and says to launch first" 'has not been launched yet .*run ./launch.sh first' echo "$out"
 refute "  with no traceback" 'Traceback|FileNotFoundError|No such file' echo "$out"
 [ $rc -eq 5 ] && ok "  and exits 5" || no "  and exits 5" "rc=$rc"
+# fixes-2 I: a launch under way (its tmux session up, no deadline yet) is waited for, not called unlaunched
+touch "$STUB_DIR/session"; ( sleep 3; echo $(( $(date +%s) + 600 )) > "$W/state/deadline" ) &
+out=$(cd / && "$W/harness/wait-run.sh" 0 2>&1); rc=$?
+check "a launch under way: wait-run.sh waits for its deadline" '^STILL RUNNING \[tat-' head -1 <<<"$out"
+[ $rc -eq 0 ] && ok "  and exits 0" || no "  and exits 0" "rc=$rc"
+rm -f "$W/state/deadline"; out=$(cd / && TEAM_LAUNCH_WAIT_S=2 "$W/harness/wait-run.sh" 0 2>&1)
+check "  and gives up after its limit (TEAM_LAUNCH_WAIT_S), saying NOT LAUNCHED" '^NOT LAUNCHED \[tat-' head -1 <<<"$out"
+rm -f "$STUB_DIR/session"
 mk_workdir; setcfg session '"my team.x"'; setup_wd; launch >/dev/null 2>&1
 S='my team\.x'
 check "a session name with a space and a dot is printed as is" "^STILL RUNNING \[$S\]\$" sh -c "cd / && '$W/harness/wait-run.sh' 0 | head -1"

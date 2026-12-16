@@ -666,7 +666,7 @@ Run the wait command as a background job, so that you stay reachable and are wok
     harness/wait-run.sh 540     # exits when the run completes, stalls, pauses or times out, or after 540 s
     harness/boss.sh status      # state of the run at any time; its first line is [<session>] <work dir>
 
-The first line `wait-run.sh` prints is `DONE [<session>]`, `STALLED [<session>]`, `HALT [<session>]`, `TIME UP [<session>]` or `STILL RUNNING [<session>]`: the state word, then the team's session name from `config.json`. On `STILL RUNNING`, start it again. Before `./launch.sh` it prints `NOT LAUNCHED [<session>]` and a line saying the run has not been launched yet, and exits 5 (otherwise 0).
+The first line `wait-run.sh` prints is `DONE [<session>]`, `STALLED [<session>]`, `HALT [<session>]`, `TIME UP [<session>]` or `STILL RUNNING [<session>]`: the state word, then the team's session name from `config.json`. On `STILL RUNNING`, start it again. Before `./launch.sh` it prints `NOT LAUNCHED [<session>]` and a line saying the run has not been launched yet, and exits 5 (otherwise 0); started while `./launch.sh` is still at work (its tmux session up, no deadline yet), it waits for the launch, up to 90 s.
 
 Keep your own notes in `BOSS.md` in the work directory: why the run exists, its sources and the decisions you make. A boss that takes over a run reads it first, then `harness/boss.sh status`.
 
