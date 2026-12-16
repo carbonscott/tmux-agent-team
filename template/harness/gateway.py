@@ -1746,12 +1746,32 @@ def status_view(agent):
                         % (h.get("agent"), h.get("reason")))
     if is_removed(agent):
         return OVER, "You have been removed from the team by the boss. Stop working."
-    return status_answer(agent, Board(agent))
+    code, text = status_answer(agent, Board(agent))
+    # This text is read from files: say so when no gateway is serving them (its beat is old or missing)
+    try:
+        age = time.time() - float(open(STATE + "/heartbeat").read())
+    except (OSError, ValueError):
+        age = None
+    fresh = float(conf.timing("beat_fresh_s"))
+    if age is None or age > fresh:
+        text += ("\nGATEWAY SILENT: the gateway has not beaten for %s, so it may be down and `team` may not "
+                 "answer. Tell the boss if `team status` does not answer." %
+                 ("ever" if age is None else "%d s" % age))
+    return code, text
 
 
 # -------------------------------------------------------------------- serve
 def is_removed(agent):
     return os.path.exists("%s/removed/%s" % (STATE, agent))
+
+
+def cancelled(agent, since):
+    """boss.sh restart <agent> writes state/cancel.<agent> (the time): a `team wait` that began before it
+    belonged to the old session and ends at once, so it no longer holds the agent's door."""
+    try:
+        return float(open("%s/cancel.%s" % (STATE, agent)).read()) >= since
+    except (OSError, ValueError):
+        return False
 
 
 def run_over():
@@ -1777,8 +1797,10 @@ def handle(agent, board, req):
                                 float(req.get("seconds") or conf.timing("team_wait_default_s"))))
         except (TypeError, ValueError):
             secs = float(conf.timing("team_wait_default_s"))
-        end = time.time() + secs
-        while time.time() < end and not halted() and not is_removed(agent) and not run_over():
+        start = time.time()
+        end = start + secs
+        while (time.time() < end and not halted() and not is_removed(agent) and not run_over()
+               and not cancelled(agent, start)):
             time.sleep(max(0.0, min(1.0, end - time.time())))
         code, out, _ = handle(agent, board, {"op": "status"})
         return code, out, "wait %d" % secs

@@ -43,7 +43,7 @@ import shlex
 import socket
 import sys
 import threading
-import urllib.parse
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import profiles  # noqa: E402
@@ -389,14 +389,11 @@ def sink_problems(c):
                 bad.append('"record_sink".token_file %s is empty: the sink would take any request' % tf)
         except OSError as e:
             bad.append('"record_sink".token_file %s cannot be read (%s)' % (tf, e.strerror or e))
-    host = urllib.parse.urlsplit(u).hostname if isinstance(u, str) and re.fullmatch(r"https?://[^\s/]+(/\S*)?", u) else None
-    if host and not s.get("token_file") and profiles.sandbox_on(c):
-        cover = [d for d in (c.get("shell_domains") if isinstance(c.get("shell_domains"), list) else [])
-                 if isinstance(d, str) and _covers(d, host)]
-        if cover:
-            bad.append('"record_sink".url %s is a host the agents\' shells may reach (shell_domains %s), and it has no '
-                       'token_file: an agent could add lines there. Set a token_file, or take the host out of '
-                       'shell_domains' % (host, ", ".join(cover)))
+    doms = c.get("shell_domains") if isinstance(c.get("shell_domains"), list) else []
+    if s.get("url") and not s.get("token_file") and doms and profiles.sandbox_on(c):
+        bad.append('"record_sink".url needs a token_file while "shell_domains" lists hosts: the agents\' shells '
+                   'reach those hosts by name, wherever they resolve, so a name or address check cannot keep them '
+                   'from the sink; without a token they could add lines there')
     h = s.get("header", SINK["header"][0])
     if not isinstance(h, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,64}", h):
         bad.append('"record_sink".header must be a header name (letters, digits and -)')
@@ -404,13 +401,6 @@ def sink_problems(c):
     if type(v) not in (int, float) or not 1 <= v <= 3600:
         bad.append('"record_sink".flush_s must be a number of seconds from 1 to 3600, not %s' % json.dumps(v))
     return bad
-
-
-def _covers(entry, host):
-    """True when a "shell_domains" entry (a host or a *. wildcard, with an optional :port) lets the
-    shells reach host. Ports are not compared: either way the host is reachable on some port."""
-    e, h = entry.split(":")[0].lower(), host.lower().rstrip(".")
-    return h == e[2:] or h.endswith(e[1:]) if e.startswith("*.") else h == e
 
 
 def sink_private():
@@ -558,6 +548,32 @@ def names_this_machine(host):
     return h if h in ms else ""
 
 
+def wildcard_lands_here(sfx, limit=3.0):
+    """A *.<sfx> entry: resolve, at once and best effort (limit seconds in all), names under it that a
+    wildcard DNS service would point at this machine or a private network: localhost.<sfx>,
+    127.0.0.1.<sfx>, each of this machine's IPv4 addresses (dotted and dashed) under it, a random
+    label, and <sfx> itself. (name, addresses) of the first that lands on an address that is not
+    global or is this machine's, or None."""
+    own = [str(a) for a in machine()["addrs"] if a.version == 4 and not a.is_loopback]
+    probes = [sfx, "localhost." + sfx, "127.0.0.1." + sfx, "127-0-0-1." + sfx, "x%s.%s" % (os.urandom(5).hex(), sfx)]
+    probes += [a + "." + sfx for a in own] + [a.replace(".", "-") + "." + sfx for a in own]
+    found = {}
+
+    def one(n):
+        found[n] = resolve(n, limit)
+    ts = [threading.Thread(target=one, args=(n,), daemon=True) for n in probes]
+    for t in ts:
+        t.start()
+    end = time.time() + limit
+    for t in ts:
+        t.join(max(0.0, end - time.time()))
+    for n in probes:
+        bad = sorted({str(a) for a in found.get(n, []) if not a.is_global or a in machine()["addrs"]})
+        if bad:
+            return n, ", ".join(bad)
+    return None
+
+
 def domain_problems(c, level=2):
     """What is wrong with config.json "shell_domains": one line each. Level 0 checks the form only
     (the monitor, at every tool call); 1 also refuses a name of this machine (its names and aliases,
@@ -584,6 +600,12 @@ def domain_problems(c, level=2):
             if local:
                 bad.append('"shell_domains": %s resolves to %s, this machine or a private network; agents may never '
                            'reach it' % (json.dumps(x), ", ".join(sorted(set(local)))))
+        elif level >= 2:
+            hit = wildcard_lands_here(host)
+            if hit:
+                bad.append('"shell_domains": %s covers %s, which resolves to %s, this machine or a private network '
+                           '(names under a wildcard are not all known: a service such as nip.io answers any of '
+                           'them); agents may never reach it' % (json.dumps(x), hit[0], hit[1]))
     if len(set(map(str, d))) != len(d):
         bad.append('"shell_domains" names a host twice')
     if d and not profiles.sandbox_on(c):

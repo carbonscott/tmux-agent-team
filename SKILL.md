@@ -143,7 +143,7 @@ Nothing below has to be set: a `config.json` that names none of it runs as the t
 
 **Board tables** (`"board": {"tables": {...}}`). The lead is told to create five tables: `announce`, `assign`, `notes`, `subtasks`, `landed`. Give any of them another name, for example `{"announce": "orders"}`; the briefs, the keep-going message and the board window use it. `messages` and `message_reads` are the gateway's own and keep their names, and so is `journey` while the journey is on (see below).
 
-**Briefs** (`"briefs"`). The file each agent starts from: `lead`, `helper` (`docs/lead.md`, `docs/helper.md`), `lead_rejoin`, `helper_rejoin` (after `--resume`) and `lead_takeover`, `helper_takeover` (a new team where an earlier one stopped). Name your own file for any of them. A brief may use the placeholders the bundled ones use, among them `{ID}`, `{N}`, `{HELPERS}`, `{NSTATE}`, `{CHECK}`, `{BUDGET}`, `{T_ANNOUNCE}` to `{T_LANDED}`, `{NETWORK}` (what the shell may reach: no network, or the `shell_domains` hosts) and `{NOT_RUN}` (the commands the monitor pauses on). A line that starts with `{ONLY_RESUME}` is kept only in a rejoining brief after `launch.sh --resume` (the bundled lead's step that reopens the claims of helpers that did not come back), and one that starts with `{NOT_RESUME}` only in the others (after `boss.sh restart` or a compaction, when the helpers never left).
+**Briefs** (`"briefs"`). The file each agent starts from: `lead`, `helper` (`docs/lead.md`, `docs/helper.md`), `lead_rejoin`, `helper_rejoin` (after `--resume`) and `lead_takeover`, `helper_takeover` (a new team where an earlier one stopped). Name your own file for any of them. A brief may use the placeholders the bundled ones use, among them `{ID}`, `{N}`, `{HELPERS}`, `{NSTATE}`, `{CHECK}`, `{BUDGET}`, `{T_ANNOUNCE}` to `{T_LANDED}`, `{NETWORK}` (what the shell may reach: no network, or the `shell_domains` hosts) and `{NOT_RUN}` (the commands the monitor pauses on). A line that starts with `{ONLY_RESUME}` is kept only in a rejoining brief after `launch.sh --resume` (in the bundled lead's brief, the sentence about helpers that posted nothing within `rejoin_grace_min`; reopening a removed helper's claims stays in every rejoining brief), and one that starts with `{NOT_RESUME}` only in the others (after `boss.sh restart` or a compaction, when the helpers never left).
 
 The monitor's rules are not settings. What a profile may use is decided by its knobs, and what the monitor blocks is fixed in `harness/hook.py`.
 
@@ -197,7 +197,7 @@ A profile is a set of five knobs, each on or off:
 |---|---|---|
 | `web` | `WebSearch`, `WebFetch` | The team is no longer offline. A page can carry instructions to the agent, and what the agent puts in a search or URL leaves the machine. |
 | `subagents` | `Agent` (subagents), and `SubagentHandback` from inside a subagent | A subagent works out of the agent's sight. Its tool calls pass the monitor and the sandbox like the agent's own, and get only the agent's own knobs. |
-| `skills` | `Skill`, and slash commands (no `--disable-slash-commands`) | The agent sees your installed skills, and `/loop` and `/goal` add a second control loop beside the harness's own. `boss.sh slash` works only where this is on. |
+| `skills` | `Skill`, and slash commands (no `--disable-slash-commands`) | The agent sees your installed skills (`~/.claude/skills`, linked into its workspace as project skills, but `tmux-agent-team` and `make-team`), Claude Code's built-in ones, and not your plugins' skills; `/loop` and `/goal` add a second control loop beside the harness's own. `boss.sh slash` works only where this is on. |
 | `shell_net` | A shell that may run `ssh`, `scp`, `sftp`, `rsync`, `curl`, `wget` (`profiles.NET_CMDS`) | Only with `"sandbox": false`; `setup.sh` refuses it otherwise. Everything an unwalled run gives up, plus: the agent acts on other machines, where nothing here watches it. The monitor still refuses these commands aimed at this machine (`localhost`, its own name). Tested with stubs only. |
 | `relay` | `team relay`: the gateway sends the agent's requests on to every endpoint in `"relays"`. No tool, no network for the shell; the sandbox stays on | The agent acts on other machines, where nothing here watches it; each call is logged under its name. See "Other machines" below. Tested with stub endpoints and in one live rehearsal. |
 
@@ -259,13 +259,23 @@ The offline monitor and the run's page use the same labels.
   read (curl's `{a,b}` globbing); and on the options that would step around the proxy or reach
   this machine's files and sockets: curl's `--unix-socket`, `--abstract-unix-socket`, `-x`,
   `--proxy`, `--preproxy`, `--socks*`, `--noproxy`, `--connect-to`, `--resolve`, `--doh-url`,
-  `-K`/`--config`, and wget's `-e`/`--execute`, `--no-proxy`, `use_proxy`, `--config`, `-i`. A host
-  held in a variable (`curl "$U"`) is not seen by the monitor; the sandbox still judges it.
+  `-K`/`--config`, and wget's `-e`/`--execute`, `--no-proxy`, `use_proxy`, `--config`, `-i`. It also pauses on a variable set before them that gives them another configuration or
+  proxy (`CURL_HOME`, `XDG_CONFIG_HOME`, `HOME`, `WGETRC`, `*_proxy`), and on a unique prefix of a
+  refused long option (`--unix-sock`, `--noprox`). It reads the command as the shell splits it, so
+  a quoted URL holding `&` or `(` is one word; a command it cannot split is refused without a pause.
+  This part of the monitor is a guard against mistakes; the sandbox is the wall: a host held in a
+  variable (`curl "$U"`), a script, or a spelling the rules do not know gets past the monitor, and
+  the sandbox still judges where it may go.
 
 `setup.sh` and `launch.sh` refuse a list entry that names this machine: its host name, its full
 name, any alias (`/etc/hostname`, `/etc/hosts`, the names its addresses resolve back to), a `*.`
 wildcard that covers one of them (`*.exe.xyz` on `indigo-galaxy.exe.xyz`), and a plain name that
-resolves (best effort, 2 s) to an address that is not public or is this machine's. Each agent's
+resolves (best effort, 2 s) to an address that is not public or is this machine's, and a wildcard
+under which names that wildcard DNS services answer (`localhost.<suffix>`, `127.0.0.1.<suffix>`, this
+machine's addresses under it, a random name) resolve to such an address (`*.nip.io`, `*.sslip.io`,
+`*.localtest.me`). **What remains:** a listed name is reached wherever it resolves when it is fetched;
+DNS can change after launch, a wildcard covers names nobody checked, and the sandbox's proxy decides by
+name, not by address. List only hosts you trust to stay public. Each agent's
 brief names the hosts, or says there is no network. In an unwalled run only the monitor rules are
 left, so they are requested, not enforced, and `setup.sh` refuses `shell_domains` there. `relay`
 changes none of this: the gateway, not the agent's shell, opens the endpoint's socket.
@@ -278,7 +288,21 @@ your `~/.claude/CLAUDE.md` and `~/.claude/rules/` (`claudeMdExcludes`), so your 
 reach the agents; and turns off the `tmux-agent-team` and `make-team` skills (`skillOverrides`; the
 monitor refuses both too), so an agent with `skills` on is not offered them. Every agent session is
 started with `--setting-sources project,local`, so your `~/.claude/settings.json` (its permissions,
-auto-mode rules, `env`, status line, hooks and plugins) does not reach it; its own settings file does. Each was shown on Claude Code 2.1.348 with a `claude -p` session
+auto-mode rules, `env`, status line, hooks and plugins) does not reach it; its own settings file does.
+What a session needs to reach the model as your own sessions do is carried over into each agent's
+settings by `mk_settings.py`: your `model` and `modelSettings` (only when `config.json` `model` is
+empty) and the provider and login keys (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`,
+`gcpAuthRefresh`, `forceLoginMethod`, `forceLoginOrgUUID`, and in `env` `ANTHROPIC_BASE_URL`,
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and
+their region, project and model-name companions). `setup.sh` prints one line naming what was carried
+over. A key such as `ANTHROPIC_API_KEY` then sits in `harness/settings/`, which the agents cannot read.
+With the flag your `~/.claude/skills` would not load either, so `mk_settings.py` links each of your
+skills but `tmux-agent-team` and `make-team` into `<workspace>/.claude/skills/` for every agent with
+`skills` on (Git ignores the folder, and the agent may not write in it), at setup and at every launch;
+`setup.sh` prints which agents got them. Plugin skills stay out. A skill's own files beyond its
+`SKILL.md` (scripts, references) stay behind the walls, so a skill that needs them may not work for an
+agent. Shown live on 2.1.348 (`claude -p` and an interactive session started as `run-agent.sh` starts an
+agent): `make-goal` was listed, `tmux-agent-team` and `make-team` were not. Each was shown on Claude Code 2.1.348 with a `claude -p` session
 asked to quote the text (the login stayed). A `CLAUDE.md` in the workspace's own repository still
 loads: it is part of the task.
 In every profile: connectors (MCP servers) are off, a pause refuses
@@ -545,8 +569,8 @@ what it guarantees and what it does not.
 
    `setup.sh` refuses both forms at once, neither, a relative socket, one inside the work
    directory or the workspaces or used by a relay, a `token_file` inside the work directory, empty
-   or unreadable, and a `url` whose host a `shell_domains` entry covers when no `token_file` is set
-   (the agents' shells could reach it).
+   or unreadable, and a `url` without a `token_file` whenever `shell_domains` lists any host (the agents'
+   shells reach listed names wherever they resolve, so no name check keeps them from the sink).
    It makes the run's id, `<session>-<YYYYmmdd-HHMMSS>`, and prints `record sink: run <id>, ...`.
 3. **`./launch.sh`** (also `--resume` and `--relaunch`) prints `record sink: up (...), on another
    machine; run <id>, it holds <n> lines of it` or `record sink: down (...)`, and starts the
@@ -642,7 +666,7 @@ Run the wait command as a background job, so that you stay reachable and are wok
     harness/wait-run.sh 540     # exits when the run completes, stalls, pauses or times out, or after 540 s
     harness/boss.sh status      # state of the run at any time; its first line is [<session>] <work dir>
 
-The first line `wait-run.sh` prints is `DONE [<session>]`, `STALLED [<session>]`, `HALT [<session>]`, `TIME UP [<session>]` or `STILL RUNNING [<session>]`: the state word, then the team's session name from `config.json`. On `STILL RUNNING`, start it again. Before `./launch.sh` it prints `NOT LAUNCHED [<session>]` and a line saying the run has not been launched yet, and exits 5 (otherwise 0).
+The first line `wait-run.sh` prints is `DONE [<session>]`, `STALLED [<session>]`, `HALT [<session>]`, `TIME UP [<session>]` or `STILL RUNNING [<session>]`: the state word, then the team's session name from `config.json`. On `STILL RUNNING`, start it again. Before `./launch.sh` it prints `NOT LAUNCHED [<session>]` and a line saying the run has not been launched yet, and exits 5 (otherwise 0); started while `./launch.sh` is still at work (its tmux session up, no deadline yet), it waits for the launch, up to 90 s.
 
 Keep your own notes in `BOSS.md` in the work directory: why the run exists, its sources and the decisions you make. A boss that takes over a run reads it first, then `harness/boss.sh status`.
 
@@ -658,7 +682,7 @@ It writes `boss.settings.json` beside `BOSS.md`: a `SessionStart` hook that, aft
 
 **Silent agents.** `boss.sh status` has a line `[<session>] last seen: lead 0 min ago, h1 3 min ago, h2 12 min ago (silent), h3 never`: the minutes since each agent's last tool call in `records/actions.jsonl` (its subagents' included), `never`, or `removed`. While the run goes, an agent quiet for `timing.silent_min` (10) minutes is marked `(silent)`. Look at its window before you act: it may be in a long `team wait` or a long check.
 
-**Restart one agent** whose session is stuck or broken: `harness/boss.sh restart <id>`. It stops that window's processes and starts a fresh session there from the agent's rejoining brief, in the same workspace and under the same name, answers the trust prompt for it, and prints `[<session>] restarted <id>: ...`; the other agents keep running. It appends `{ts, agent, by, killed}` to `records/restarts.jsonl`. It refuses an unknown or removed agent and a run that is not live (no session, complete, stalled, paused or out of time). The new session remembers nothing and finds its place on the board, as after a resume. Tell the user you did it.
+**Restart one agent** whose session is stuck or broken: `harness/boss.sh restart <id>`. It stops that window's processes and starts a fresh session there from the agent's rejoining brief, in the same workspace and under the same name, answers the trust prompt for it, and prints `[<session>] restarted <id>: ...`; the other agents keep running. Before the new session starts, the gateway ends a `team wait` the old session left pending (it would hold the agent's door: one request at a time), and the old session's unserved requests and unread answers are removed from its spool; a merge or relay call already running still finishes first. It appends `{ts, agent, by, killed, stale}` to `records/restarts.jsonl` (`stale`: spool files removed). It refuses an unknown or removed agent and a run that is not live (no session, complete, stalled, paused or out of time). The new session remembers nothing and finds its place on the board, as after a resume. Tell the user you did it.
 
 On **STALLED**, no merge was accepted for `stall_min` minutes and the run is over: go to step 7, Finish. If the limit was plainly too short for the task (a check that legitimately takes long, say), `harness/boss.sh unstall` reopens the run with a fresh stall clock; then `harness/boss.sh say all "The run is reopened. Carry on."`.
 

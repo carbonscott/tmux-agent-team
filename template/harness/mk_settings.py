@@ -29,7 +29,10 @@ command asks for (the Bash tool's allowed_domains) or one the auto-mode classifi
 
 The owner's Claude Code state stays out of the agents' sessions: auto memory is off (the settings
 key and the environment variable), the owner's CLAUDE.md in Claude Code's config folder is
-excluded (claudeMdExcludes), and the skills that start teams (SKILL_OFF) are turned off.
+excluded (claudeMdExcludes), and the skills that start teams (SKILL_OFF) are turned off. Agents start
+with --setting-sources project,local, so the owner's settings.json and skills do not load: what reaches
+the model is carried over (carried()), and for agents with the skills knob each owner skill but SKILL_OFF
+is linked into <workspace>/.claude/skills/ (link_skills()).
 """
 import json
 import os
@@ -68,6 +71,73 @@ CLAUDE_KEEP = ["shell-snapshots"]   # sourced at the start of every Bash command
 CLAUDE_MDS = sorted({os.path.join(CLAUDE_DIR, "CLAUDE.md"), os.path.realpath(os.path.join(CLAUDE_DIR, "CLAUDE.md")),
                      os.path.join(CLAUDE_DIR, "rules/**"), os.path.join(os.path.realpath(CLAUDE_DIR), "rules/**")})
 SKILL_OFF = ["tmux-agent-team", "make-team"]     # an agent may not start a team of its own
+# Agents start with --setting-sources project,local (run-agent.sh), so the owner's settings.json is not
+# loaded: none of its permissions, hooks, sandbox, statusLine or plugins reach them. What a session needs
+# to reach the model the way the owner's own sessions do is carried over from it into each agent's
+# settings: the model (and its modelSettings) when config.json "model" is empty, and the keys that choose
+# the provider or authenticate (CARRY, and CARRY_ENV in its "env"). Nothing else.
+CARRY = ["apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "forceLoginMethod",
+         "forceLoginOrgUUID"]
+CARRY_ENV = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
+             "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+             "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_SKIP_VERTEX_AUTH", "ANTHROPIC_BEDROCK_BASE_URL",
+             "ANTHROPIC_VERTEX_BASE_URL", "ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION", "AWS_REGION",
+             "AWS_PROFILE", "AWS_BEARER_TOKEN_BEDROCK"]
+CARRY_MODEL_ENV = ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                   "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_CUSTOM_MODEL_OPTION",
+                   "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME", "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION"]
+
+
+def user_skills():
+    """The owner's personal skills (<config dir>/skills/<name>/SKILL.md), but the ones in SKILL_OFF."""
+    top = os.path.join(CLAUDE_DIR, "skills")
+    try:
+        names = sorted(os.listdir(top))
+    except OSError:
+        return {}
+    return {n: os.path.join(top, n) for n in names
+            if n not in SKILL_OFF and not n.startswith(".") and os.path.isfile(os.path.join(top, n, "SKILL.md"))}
+
+
+def link_skills(a, skills):
+    """Give an agent with the skills knob the owner's personal skills as project skills: one link per
+    skill in <workspace>/.claude/skills/ (git-excluded with every dot-entry, and denyWrite for the agent),
+    since --setting-sources project,local leaves the user's own skills out. tmux-agent-team and make-team
+    get no link. Links made by an earlier run are replaced; anything else there is left alone.
+    Returns the names linked."""
+    d = os.path.join(WSDIR, a, ".claude", "skills")
+    if os.path.isdir(d):
+        for n in os.listdir(d):
+            p = os.path.join(d, n)
+            if os.path.islink(p) and os.readlink(p).startswith(os.path.join(CLAUDE_DIR, "skills") + os.sep):
+                os.unlink(p)
+    if not skills or not os.path.isdir(os.path.join(WSDIR, a)):
+        return []
+    os.makedirs(d, exist_ok=True)
+    done = []
+    for n, src in skills.items():
+        p = os.path.join(d, n)
+        if not os.path.lexists(p):
+            os.symlink(src, p)
+            done.append(n)
+    return done
+
+
+def carried():
+    """(top-level settings, env settings) to copy from the owner's settings.json, and their names."""
+    try:
+        u = json.load(open(os.path.join(CLAUDE_DIR, "settings.json")))
+        u = u if isinstance(u, dict) else {}
+    except (OSError, ValueError):
+        u = {}
+    env = u.get("env") if isinstance(u.get("env"), dict) else {}
+    top = {k: u[k] for k in CARRY if k in u}
+    keys = list(CARRY_ENV)
+    if not cfg.get("model"):
+        top.update({k: u[k] for k in ("model", "modelSettings") if k in u})
+        keys += CARRY_MODEL_ENV
+    ev = {k: str(env[k]) for k in keys if k in env}
+    return top, ev, sorted(top) + ["env " + k for k in sorted(ev)]
 
 
 def inside(p, root):
@@ -115,6 +185,9 @@ plan_out += [R + "/plan.page"] if os.path.exists(R + "/plan.page") else []
 SINK = conf.sink()
 board_out += conf.sink_private()     # config.json "record_sink": its token file is hidden too
 HOOK_S = int(conf.timing("hook_timeout_s"))
+CARRY_TOP, CARRY_ENVS, CARRIED = carried()
+SKILLS = user_skills()
+linked = {}
 for a in cfg["agents"]:
     others = [x for x in cfg["agents"] if x != a]
     hook = "%s %s/harness/" % (PY, R)
@@ -152,9 +225,21 @@ for a in cfg["agents"]:
                 "TEAM_WAIT_MAX_S": "%g" % conf.timing("team_wait_max_s"),
                 "TEAM_WAIT_DEFAULT_S": "%g" % conf.timing("team_wait_default_s")},
     }
+    try:
+        has_skill = "Skill" in profiles.resolve(cfg, a)["tools"]
+    except Exception:
+        has_skill = False
+    linked[a] = link_skills(a, SKILLS if has_skill else {})
+    s.update(CARRY_TOP)
+    s["env"].update(CARRY_ENVS)
     if RELAYS:      # the longest `team relay` call: how long the client waits for its answer
         s["env"]["TEAM_RELAY_MAX_S"] = "%g" % max(e["timeout_s"] for e in RELAYS.values())
     json.dump(s, open("%s/harness/settings/%s.json" % (R, a), "w"), indent=1)
+with_skills = [a for a in cfg["agents"] if linked.get(a)]
+print("your skills (%s/skills, %d, not %s) linked for the agents with the skills knob: %s"
+      % (CLAUDE_DIR, len(SKILLS), " or ".join(SKILL_OFF), " ".join(with_skills) if with_skills else "none"))
+print("carried over from %s/settings.json into every agent's settings: %s"
+      % (CLAUDE_DIR, ", ".join(CARRIED) if CARRIED else "nothing (no model, provider or login keys there)"))
 if WALLED:
     print("settings written for %s (%d private paths hidden; the shell reaches %s)"
           % (" ".join(cfg["agents"]), len(private), ", ".join(DOMAINS) if DOMAINS else "no host"))

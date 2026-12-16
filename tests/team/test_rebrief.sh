@@ -26,6 +26,7 @@ check "the digest comes after the brief" '^ok$' python3 -c "import sys; t = sys.
 n=$(wc -c <<<"$out"); [ "$n" -lt 9100 ] && ok "the output is under Claude Code's limit ($n characters)" || no "the output is under Claude Code's limit" "$n"
 check "records/rebrief.jsonl has the line: agent, source, session" '"agent": "h1", "source": "compact", "session": "sess-1"' tail -1 "$W/records/rebrief.jsonl"
 refute "the digest does not go through h1's door (fixes-1 #10)" '"op": "status"' cat "$W/records/gateway.jsonl"
+refute "a live gateway: no GATEWAY SILENT line" 'GATEWAY SILENT' echo "$out"
 # an agent compacted while its `team wait` holds its door (it pressed Escape mid-wait): the digest still
 # comes back at once, read from the run's files
 ( cd "$W/ws/h1" && PATH="$W/bin:$PATH" exec team wait 100 ) >/dev/null 2>&1 & WPID=$!
@@ -52,13 +53,19 @@ rm -f "$W/state/HALT"
 stop_gateway
 t0=$(date +%s); out=$(fire h2 sess-4); t=$(( $(date +%s) - t0 ))
 check "without a gateway the digest is still there (read from the run's files)" 'done on main \(0/3\)' echo "$out"
+# fixes-2 G: a digest read with no gateway serving says so (the gateway's heartbeat is old or missing)
+echo $(( $(date +%s) - 120 )) > "$W/state/heartbeat"
+out=$(fire h2 sess-g)
+check "a dead gateway (old heartbeat) is named in the digest" 'GATEWAY SILENT: the gateway has not beaten for 1[12][0-9] s' echo "$out"
+rm -f "$W/state/heartbeat"
+check "and so is one that never beat" 'GATEWAY SILENT: the gateway has not beaten for ever' fire h2 sess-g2
 [ "$t" -lt 30 ] && ok "and the hook still ends in time (${t} s)" || no "and the hook still ends in time" "${t} s"
 check "the brief is still given" '^You are `h2`, a helper' sed -n 3p <<<"$out"
 check "and the record still written" '"agent": "h2", "source": "compact"' tail -1 "$W/records/rebrief.jsonl"
 echo '' | sh -c "$(hookcmd h1)" >/dev/null 2>&1
 check "an empty stdin is recorded with source null, not lost" '"agent": "h1", "source": null' tail -1 "$W/records/rebrief.jsonl"
 rm -f "$W"/ws/*/.gw/req/*.json
-check "offline_monitor.py counts the briefs given back" 'briefs given back after a compaction \(rebrief.py\): 6' sh -c "cd '$W' && python3 harness/offline_monitor.py"
+check "offline_monitor.py counts the briefs given back" 'briefs given back after a compaction \(rebrief.py\): 8' sh -c "cd '$W' && python3 harness/offline_monitor.py"
 
 # a brief too long for one hook's output is cut, and says so
 python3 -c "open('$W/docs/helper.md','a').write('\n## Padding\n\n' + 'word ' * 4000 + '\n')"

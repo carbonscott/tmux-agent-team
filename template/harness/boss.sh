@@ -45,9 +45,16 @@ trust() {
           p "$a: answered yes, started"; sent=${sent/ $a / }
         fi; continue;; esac
       if echo "$pane" | grep -q "trust this folder"; then
-        # the cursor may start on either answer: move it only when it is not on Yes
-        echo "$pane" | grep -qE '❯ *([0-9]+\. *)?Yes' || { tmux send-keys -t "=$S:=$a" Down; sleep 0.4; }
-        tmux send-keys -t "=$S:=$a" Enter; todo=${todo/ $a / }; sent="$sent$a "
+        # the cursor may start on either answer: move it Down until the line with ❯ says Yes, looking
+        # again after each move, and press Enter only then (never on "No, exit"); else try next round
+        k=0
+        while ! echo "$pane" | grep -qE '❯ *([0-9]+\. *)?Yes' && [ $k -lt 3 ]; do
+          tmux send-keys -t "=$S:=$a" Down; sleep 0.4; k=$((k+1))
+          pane=$(tmux capture-pane -p -t "=$S:=$a" 2>/dev/null)
+        done
+        if echo "$pane" | grep -q "trust this folder" && echo "$pane" | grep -qE '❯ *([0-9]+\. *)?Yes'; then
+          tmux send-keys -t "=$S:=$a" Enter; todo=${todo/ $a / }; sent="$sent$a "
+        fi
       elif echo "$pane" | grep -q "team-$a"; then
         p "$a: started without a prompt"; todo=${todo/ $a / }
       fi
@@ -116,6 +123,9 @@ for f, need in (('deadline', True), ('stall_from', False)):
           [ -e "$STATE/HALT" ] && { p "refused: the team is paused; review the pause and run boss.sh resume first"; exit 1; }
           "$R/harness/py" -c "import time,sys;sys.exit(0 if time.time()>float(open('$STATE/deadline').read()) else 1)" 2>/dev/null &&
             { p "refused: the run's time is up"; exit 1; }
+          # a `team wait` the old session left in the gateway would hold the agent's door: the gateway ends
+          # it at once (gateway.cancelled); then, below, the old session's requests and answers go
+          date +%s.%N > "$STATE/cancel.$a"
           # the old session's whole process tree, then the pane's own process (respawn-pane -k)
           # (list-panes, not display-message: display-message falls back to another window when this one is gone)
           pid=$(tmux list-panes -t "=$S:=$a" -F '#{pane_pid}' 2>/dev/null | head -1)
@@ -147,13 +157,17 @@ for sig in (signal.SIGTERM, signal.SIGKILL):
 print(len(tree))
 PY
 )
+          sleep 1.5      # the gateway looks at the cancel at least once a second, and answers the wait
+          # what the old session sent and never read: requests not yet served, answers never fetched (find
+          # does not follow a link put in place of a spool folder, nor delete one inside it)
+          stale=$(for d in req resp; do find "$WSDIR/$a/.gw/$d" -maxdepth 1 -type f -name '*.json*' -print -delete 2>/dev/null; done | wc -l)
           tmux respawn-pane -k -t "=$S:=$a" -c "$WSDIR/$a" \
               "TEAM_REMOTE_CONTROL=${TEAM_REMOTE_CONTROL:-} bash $R/harness/run-agent.sh $a --restart" ||
-            { p "refused: tmux could not restart the window $S:$a (is it there? tmux list-windows -t $S)"; exit 1; }
+            { p "refused: tmux could not restart the window $S:$a (is it there? tmux list-windows -t '=$S:')"; exit 1; }
           rm -f "$STATE/stops.$a"
           "$R/harness/py" -c "import json,sys,time
-open(sys.argv[1]+'/restarts.jsonl','a').write(json.dumps(dict(ts=round(time.time(),3), agent=sys.argv[2], by='boss', killed=int(sys.argv[3] or 0)))+'\n')" \
-              "$RECORDS" "$a" "${killed:-0}"
+open(sys.argv[1]+'/restarts.jsonl','a').write(json.dumps(dict(ts=round(time.time(),3), agent=sys.argv[2], by='boss', killed=int(sys.argv[3] or 0), stale=int(sys.argv[4] or 0)))+'\n')" \
+              "$RECORDS" "$a" "${killed:-0}" "${stale:-0}"
           p "restarted $a: a fresh session from its rejoining brief, in $WSDIR/$a (old session's processes stopped: ${killed:-0}); the other agents keep running"
           trust "$a"; true;;
   end)    "$R/harness/py" -c "import time;open('$STATE/deadline','w').write(str(time.time()))"; p "run ended";;

@@ -57,7 +57,7 @@ sleep 0.5
 check "the old session's children and grandchildren are stopped" '^none$' sh -c "pgrep -f 'sleep 30[12]' || echo none"
 check "another window's processes are not" '^[0-9]+$' pgrep -f 'sleep 303'
 kill "$PANE" "$OTHER" 2>/dev/null; pkill -f 'sleep 303'; wait 2>/dev/null
-check "records/restarts.jsonl has the restart" '^\{"ts": [0-9.]+, "agent": "h1", "by": "boss", "killed": 3\}$' tail -1 "$W/records/restarts.jsonl"
+check "records/restarts.jsonl has the restart" '^\{"ts": [0-9.]+, "agent": "h1", "by": "boss", "killed": 3, "stale": [0-9]+\}$' tail -1 "$W/records/restarts.jsonl"
 check "offline_monitor.py counts it" 'sessions restarted by the boss \(boss.sh restart\): 1' sh -c "cd '$W' && python3 harness/offline_monitor.py"
 
 # the fresh session: run-agent.sh as the window runs it, with the stub claude
@@ -86,6 +86,11 @@ check "SKILL.md's command table lists restart" '^\| `harness/boss.sh restart <id
 # window, so the pane's process is found with list-panes)
 mk_workdir lead h1 h10; setup_wd; launch >/dev/null 2>&1; touch "$STUB_DIR/session"
 S=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['session'])" "$W/config.json"); B="$W/harness/boss.sh"
+# fixes-2 F: launch.sh names the session exactly too (=<session>:), so a session whose name starts
+# another's is never the one targeted
+check "launch.sh creates every window in =<session>:" "new-window -d -t =$S: -n h10 " cat "$STUB_DIR/calls.log"
+refute "launch.sh targets no session by a bare name" "(set-option|new-window|list-windows|send-keys|kill-session|has-session) (-d )?-t ($S|=$S)[ ]" cat "$STUB_DIR/calls.log"
+refute "no script targets a session by a bare name" "tmux [a-z-]+ (-[a-z] )*-t \"\\\$(S|SESSION)\"" sh -c "cat '$W'/harness/*.sh '$W'/*.sh"
 : > "$STUB_DIR/calls.log"; echo "x team-h1 y" > "$STUB_DIR/pane"
 rs h1 >/dev/null; bash "$B" say h1 "hello" >/dev/null; bash "$B" slash h1 "/goal x" >/dev/null 2>&1; bash "$B" trust >/dev/null 2>&1
 check "restart h1 targets the window h1 exactly" "respawn-pane -k -t =$S:=h1 " cat "$STUB_DIR/calls.log"
@@ -102,10 +107,34 @@ rb() { ( cd "$W" && python3 harness/render.py lead "$@" ); }
 check "--resume: the lead reopens the claims of helpers that do not come back" 'posted nothing within [0-9]+ minutes' rb --resume
 check "--resume: then keeps the team moving as step 4" '^4\. \*\*Keep the team moving' rb --resume
 for v in --restart --compact; do
-  refute "$v: no step about helpers that did not come back" 'posted nothing within|does not come back' rb $v
-  check "$v: keeping the team moving is step 3" '^3\. \*\*Keep the team moving' rb $v
+  refute "$v: no sentence about helpers that posted nothing in the grace time" 'posted nothing within' rb $v
+  # fixes-2 E: the removed helpers' claims are reopened after every kind of rejoin
+  check "$v: the removed helpers' claims are still reopened" 'Removed by the boss earlier, not coming back: .*Reopen every claim a removed helper holds' rb $v
+  check "$v: keeping the team moving is still step 4" '^4\. \*\*Keep the team moving' rb $v
 done
 for v in --resume --restart --compact ""; do
   refute "render.py lead ${v:-(first brief)}: no marker is printed" 'ONLY_RESUME|NOT_RESUME' rb $v
 done
+
+# fixes-2 J: a `team wait` the old session left in the gateway no longer holds the door after a restart:
+# the gateway ends it at once, the old session's requests and answers are removed, and the new
+# session's first `team status` is answered within a few seconds
+mk_workdir lead h1 h2; setup_wd; launch >/dev/null 2>&1; touch "$STUB_DIR/session"; start_gateway
+B="$W/harness/boss.sh"; rm -rf "$STUB_DIR/panes"; echo "x team-h1 y" > "$STUB_DIR/pane"
+( cd "$W/ws/h1" && PATH="$W/bin:$PATH" exec team wait 100 ) >/dev/null 2>&1 & OLD=$!
+sleep 2; echo "$OLD" > "$STUB_DIR/pane_pid"      # the old session's process tree: the waiting client
+echo '{"id": "deadbeef", "op": "whoami"}' > "$W/ws/h1/.gw/resp/0ld.json"     # an answer nobody fetched
+t0=$(date +%s); out=$(rs h1); t=$(( $(date +%s) - t0 ))
+check "the restart is reported" "restarted h1" echo "$out"
+[ "$t" -lt 15 ] && ok "and takes a few seconds (${t} s)" || no "and takes a few seconds" "${t} s"
+t0=$(date +%s%N); st=$(cd "$W/ws/h1" && PATH="$W/bin:$PATH" timeout 20 team status 2>&1); rc=$?; ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+check "the new session's first team status is answered" '^you: h1' echo "$st"
+[ "$ms" -lt 5000 ] && ok "  within a few seconds (${ms} ms)" || no "  within a few seconds" "${ms} ms rc=$rc"
+refute "no stale answer is left in h1's spool" . sh -c "ls '$W/ws/h1/.gw/resp' '$W/ws/h1/.gw/req' | grep json"
+check "the gateway log shows the old wait of 100 s ended within seconds" '"detail": "wait 100", "code": 0, "ms": [0-9]{1,4},' grep '"agent": "h1"' "$W/records/gateway.jsonl"
+check "the restart record counts what was removed" '"stale": [1-9]' tail -1 "$W/records/restarts.jsonl"
+( cd "$W/ws/h1" && PATH="$W/bin:$PATH" exec team wait 3 ) >/dev/null 2>&1 & NEW=$!; t0=$(date +%s)
+wait $NEW; t=$(( $(date +%s) - t0 ))
+[ "$t" -ge 2 ] && ok "a wait the new session starts is not cancelled by the old flag (${t} s)" || no "a wait the new session starts is not cancelled" "${t} s"
+stop_gateway
 finish

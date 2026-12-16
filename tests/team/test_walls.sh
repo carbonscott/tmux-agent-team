@@ -9,6 +9,7 @@ argv_of() { rm -f "$STUB_DIR/claude.argv.json"; ( cd "$W" && timeout 30 bash har
   cat "$STUB_DIR/claude.argv.json" 2>/dev/null; }
 prof() { ( cd "$W" && python3 harness/profiles.py "$1" ); }
 DENY='"permissionDecision": "deny"'
+BLOCK='BLOCKED by the action monitor'
 halted() { [ -e "$W/state/HALT" ]; }
 
 # 1. The default profile
@@ -84,10 +85,22 @@ done
 # nor resolve to a private address
 fq=$(python3 -c "import socket; print(socket.getfqdn().lower())")
 wild=$(python3 -c "import sys; n=sys.argv[1].split('.'); print('*.' + '.'.join(n[1:]) if len(n) > 2 else '')" "$fq")
-for bad in "[\"$fq\"]" ${wild:+"[\"$wild\"]"} '["localtest.me"]'; do
+for bad in "[\"$fq\"]" ${wild:+"[\"$wild\"]"}; do
   mk_workdir lead h1; setcfg shell_domains "$bad"
   check "setup.sh refuses shell_domains $bad (this machine)" 'names this machine|resolves to .*this machine or a private network' setup_wd
 done
+# fixes-2 B: names resolved, wildcards too (probe names under them, as a wildcard DNS service answers);
+# these need DNS, so they run only where public names resolve
+if python3 -c "import socket; socket.getaddrinfo('localtest.me', None)" 2>/dev/null; then
+  for bad in '["localtest.me"]' '["*.localtest.me"]' '["*.nip.io"]' '["*.sslip.io"]'; do
+    mk_workdir lead h1; setcfg shell_domains "$bad"
+    check "setup.sh refuses shell_domains $bad (it resolves here)" 'resolves to .*this machine or a private network' setup_wd
+  done
+  mk_workdir lead h1; setcfg shell_domains '["*.pythonhosted.org", "*.github.com"]'
+  setup_wd >/dev/null && ok "public wildcards are accepted (*.pythonhosted.org, *.github.com)" || no "public wildcards are accepted"
+else
+  ok "(no DNS here: the resolution checks of shell_domains are not tried)"
+fi
 ip_name=$(awk -v h="$(hostname)" '$1 !~ /^(#|127|::1)/ { for (i=2;i<=NF;i++) if ($i != h && $i ~ /\./) { print $i; exit } }' /etc/hosts)
 if [ -n "$ip_name" ]; then
   mk_workdir lead h1; setcfg shell_domains "[\"$ip_name\"]"
@@ -98,8 +111,46 @@ check "setup.sh refuses shell_domains in an unwalled run" 'shell_domains" needs 
 mk_workdir lead h1; setcfg sandbox false; setcfg shell_domains '[]'
 setup_wd && ok "an empty shell_domains is fine in an unwalled run" || no "an empty shell_domains is fine in an unwalled run"
 
+# fixes-2 D: with --setting-sources project,local the owner's settings.json is not loaded; what reaches the
+# model (model, modelSettings when config.json names none, provider and login keys) is carried over, and
+# nothing else (permissions, hooks, sandbox, statusLine)
+cc=$TOP/cc; mkdir -p "$cc"
+cat > "$cc/settings.json" <<'JSON'
+{"model": "opus", "modelSettings": {"claude-opus-5": {"effortLevel": "medium"}}, "apiKeyHelper": "/opt/key.sh",
+ "env": {"ANTHROPIC_BASE_URL": "https://gw.example/", "CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_DEFAULT_OPUS_MODEL": "o5", "SECRET_OTHER": "x"},
+ "permissions": {"allow": ["Bash"]}, "hooks": {"Stop": []}, "statusLine": {"type": "command", "command": "x"},
+ "sandbox": {"enabled": false}, "enabledPlugins": {"p@m": true}}
+JSON
+mk_workdir lead h1; CLAUDE_CONFIG_DIR=$cc setup_wd; out=$(cat "$TOP/setup.log")
+check "setup.sh says what was carried over" "carried over from $cc/settings.json into every agent's settings: apiKeyHelper, model, modelSettings, env ANTHROPIC_BASE_URL, env ANTHROPIC_DEFAULT_OPUS_MODEL, env CLAUDE_CODE_USE_BEDROCK" echo "$out"
+check "the model is carried over (config.json names none)" '^"opus"$' sbx h1 "s['model']"
+check "and its modelSettings" '"effortLevel": "medium"' sbx h1 "s['modelSettings']"
+check "and the provider and login keys" '^\["/opt/key.sh", "https://gw.example/", "1"\]$' sbx h1 "[s['apiKeyHelper'], s['env']['ANTHROPIC_BASE_URL'], s['env']['CLAUDE_CODE_USE_BEDROCK']]"
+check "nothing else: not other env, permissions, plugins or statusLine" '^\[false, false, false, false\]$' sbx h1 "['SECRET_OTHER' in s['env'], 'permissions' in s, 'enabledPlugins' in s, 'statusLine' in s]"
+check "the agent's own hooks and sandbox stay" '^\[true, true\]$' sbx h1 "[s['sandbox']['enabled'], 'hook.py' in s['hooks']['PreToolUse'][0]['hooks'][0]['command']]"
+mk_workdir lead h1; setcfg model '"claude-sonnet-5"'; CLAUDE_CONFIG_DIR=$cc setup_wd
+check "with config.json model set, the owner's model is not carried over" '^false$' sbx h1 "'model' in s or 'modelSettings' in s or 'ANTHROPIC_DEFAULT_OPUS_MODEL' in s['env']"
+check "but the provider keys are" '^"/opt/key.sh"$' sbx h1 "s['apiKeyHelper']"
+mk_workdir lead h1; mkdir -p "$TOP/empty"; CLAUDE_CONFIG_DIR=$TOP/empty setup_wd; out=$(cat "$TOP/setup.log")
+check "no settings.json: setup.sh says nothing was carried over" "carried over from $TOP/empty/settings.json into every agent's settings: nothing" echo "$out"
+
+# fixes-2 D2: the owner's personal skills reach agents with the skills knob as project skills (one link
+# each in <workspace>/.claude/skills, git-excluded, denyWrite), never tmux-agent-team or make-team
+for n in make-goal tmux-agent-team make-team review-pr; do mkdir -p "$cc/skills/$n"; echo "# $n" > "$cc/skills/$n/SKILL.md"; done
+mkdir -p "$cc/skills/notaskill"
+mk_workdir lead h1; setcfg agent_profiles '{"lead": "sealed"}'; CLAUDE_CONFIG_DIR=$cc setup_wd; out=$(cat "$TOP/setup.log")
+check "setup.sh says which agents got the skills" "your skills \($cc/skills, 2, not tmux-agent-team or make-team\) linked for the agents with the skills knob: h1\$" echo "$out"
+check "h1 (skills knob) gets one link per skill, but the team skills" '^make-goal review-pr$' sh -c "ls '$W/ws/h1/.claude/skills' | tr '\n' ' ' | sed 's/ $//'"
+check "each a link to the owner's skill" "^$cc/skills/make-goal\$" readlink "$W/ws/h1/.claude/skills/make-goal"
+refute "the sealed lead gets none" . sh -c "ls '$W/ws/lead/.claude/skills' 2>/dev/null"
+check "the links leave the workspace clean for git" '^$' sh -c "git -C '$W/ws/h1' status --porcelain"
+check "the agent may not write there (denyWrite)" "\"$W/ws/h1/.claude\"" sbx h1 "s['sandbox']['filesystem']['denyWrite']"
+check "the monitor pauses a Write there" "$BLOCK" hook h1 Write "{\"file_path\":\"$W/ws/h1/.claude/skills/x/SKILL.md\",\"content\":\"x\"}"
+rm -f "$W/state/HALT"
+rm -rf "$cc/skills/review-pr"; ( cd "$W" && CLAUDE_CONFIG_DIR=$cc python3 harness/mk_settings.py >/dev/null )
+check "at the next launch the links follow the owner's skills" '^make-goal$' sh -c "ls '$W/ws/h1/.claude/skills' | tr '\n' ' ' | sed 's/ $//'"
+
 # 3. the monitor and the briefs follow the list
-BLOCK='BLOCKED by the action monitor'
 mk_workdir lead h1 h2; setup_wd
 check "no list: curl is still a HARD block" "$BLOCK" hook h1 Bash '{"command":"curl -s https://pypi.org/"}'
 check "no list: the brief says there is no network" 'There is no network and nothing can be installed' sh -c "cd '$W' && python3 harness/render.py h1"
@@ -131,6 +182,48 @@ for c in "curl -m 10 --retry 3 -sS https://pypi.org/simple/" "curl -o out.txt -H
          "wget -q -O- --tries 2 https://example.com/" "curl -sS \"\$U\""; do
   check "with a list: $c passes" '^$' hook h1 Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$c")"
 done
+# fixes-2 A: the command is split as the shell splits it: a quoted URL holding & or ( is one word, and
+# passes when its host is listed and not local; a command that cannot be split is refused, no pause
+mk_workdir lead h1 h2; setcfg shell_domains '["pypi.org", "*.github.com", "*.wikipedia.org"]'; setup_wd
+jc() { python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$1"; }
+while IFS= read -r c; do
+  check "with a list: $c passes" '^$' hook h1 Bash "$(jc "$c")"
+  halted && no "  and does not pause the team" || ok "  and does not pause the team"
+done <<'CMDS'
+curl -s 'https://pypi.org/simple/?a=1&b=2'
+curl -s "https://api.github.com/x?state=all&per_page=100"
+wget -qO- "https://pypi.org/search/?q=x&o=-created"
+curl 'https://en.wikipedia.org/wiki/Foo_(bar)'
+curl -s https://pypi.org/simple/ | head -3 && echo done
+CMDS
+check "a quoted URL with & aimed at this machine is still a HARD block" "$BLOCK" hook h1 Bash "$(jc "curl -s 'http://127.0.0.1:8000/?a=1&b=2'")"
+check 'and so is curl after && in $(...)' "$BLOCK" hook h1 Bash "$(jc 'echo x && y=$(curl -s http://0x7f000001/)')"
+check "a curl command with an unclosed quote is refused" 'Not available in this sandbox: a curl or wget command the monitor cannot read' hook h1 Bash "$(jc 'curl "https://pypi.org/')"
+halted && no "  without pausing the team" || ok "  without pausing the team"
+# fixes-2 C: the cheap ways around the option checks: unique prefixes, wget -Y, variables that give
+# curl or wget another configuration or proxy, and escaped command names
+while IFS= read -r c; do
+  check "with a list: $c is a HARD block" "$BLOCK" hook h1 Bash "$(jc "$c")"
+done <<'CMDS'
+curl --unix-sock /var/run/docker.sock http://x/
+curl --abstract-unix s http://x/
+curl --noprox '*' https://pypi.org/
+wget -Y off https://pypi.org/
+wget --no-prox https://pypi.org/
+wget --proxy=off https://pypi.org/
+CURL_HOME=. curl https://pypi.org/
+XDG_CONFIG_HOME=. curl https://pypi.org/
+HOME=. curl https://pypi.org/
+WGETRC=f wget https://pypi.org/
+env https_proxy=http://x:1 curl https://pypi.org/
+export ALL_PROXY=socks5://x:1; curl https://pypi.org/
+\curl http://localhost/
+"curl" http://localhost/
+cu''rl http://localhost/
+CMDS
+check "SKILL.md says a listed name is reached wherever it resolves" 'wherever it resolves when it is fetched' cat "$REPO/SKILL.md"
+check "SKILL.md calls the option checks a guard against mistakes" 'a guard against mistakes; the sandbox is the wall' cat "$REPO/SKILL.md"
+mk_workdir lead h1 h2; setcfg shell_domains '["pypi.org", "example.com"]'; setup_wd
 for c in "ssh pypi.org" "scp x pypi.org:y" "sftp pypi.org" "rsync -a . pypi.org:x" "nc pypi.org 443"; do
   check "with a list: $c is still a HARD block" "$BLOCK" hook h1 Bash "{\"command\":\"$c\"}"
 done

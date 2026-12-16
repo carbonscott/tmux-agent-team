@@ -337,9 +337,9 @@ PROMPT_NO=$' Do you trust the files in this folder?\n Is this a project you crea
 PROMPT_YES=$' Do you trust the files in this folder?\n Is this a project you created or one you trust?\n \xe2\x9d\xaf 1. Yes, I trust this folder\n   2. No, exit\n Enter to confirm'
 panes() { local a=$1 i=0; shift; mkdir -p "$STUB_DIR/panes/$a"; for p in "$@"; do i=$((i+1)); printf '%s\n' "$p" > "$STUB_DIR/panes/$a/$i"; done; }
 panes lead "$PROMPT_YES" "$PROMPT_YES" ' > _\n team-lead · auto mode'
-panes h1 "$PROMPT_NO" ' Claude Code\n team-h1 · auto mode'
-panes h2 "$PROMPT_NO" '[claude exited; shell kept open so the window persists]'
-panes h3 "$PROMPT_NO" 'loading...'
+panes h1 "$PROMPT_NO" "$PROMPT_YES" ' Claude Code\n team-h1 · auto mode'
+panes h2 "$PROMPT_NO" "$PROMPT_YES" '[claude exited; shell kept open so the window persists]'
+panes h3 "$PROMPT_NO" "$PROMPT_YES" 'loading...'
 : > "$STUB_DIR/calls.log"
 out=$(cd "$W" && harness/boss.sh trust 2>&1)
 check "B a session seen running after the answer is reported started" '^\[[^]]+\] h1: answered yes, started$' echo "$out"
@@ -349,6 +349,19 @@ check "B a session never seen running is reported so" '^\[[^]]+\] h3: answered, 
 check "B with the cursor on Yes, only Enter is sent" '^\[[^]]+\] lead: answered yes, started$' echo "$out"
 refute "B and no Down that would move it to No" 'send-keys -t =[^ ]*:=lead Down' cat "$STUB_DIR/calls.log"
 check "B with the cursor on No, Down is sent first" 'send-keys -t =[^ ]*:=h1 Down' cat "$STUB_DIR/calls.log"
+# fixes-2 K: the cursor is looked at again after each Down; Enter only when the line with ❯ says Yes
+rm -rf "$STUB_DIR/panes"
+panes lead "$PROMPT_NO" "$PROMPT_NO" "$PROMPT_YES" ' > _\n team-lead · auto mode'
+panes h1 "$PROMPT_NO" "$PROMPT_NO" "$PROMPT_NO" "$PROMPT_NO" "$PROMPT_NO"
+panes h2 "$PROMPT_YES" ' > _\n team-h2 · auto mode'
+panes h3 ' > _\n team-h3 · auto mode'
+: > "$STUB_DIR/calls.log"
+setcfg timing.trust_wait_s 3; out=$(cd "$W" && harness/boss.sh trust 2>&1); setcfg timing.trust_wait_s 30
+check "K a Down that did not land on Yes is followed by another, then Enter" '^\[[^]]+\] lead: answered yes, started$' echo "$out"
+check "K  two Downs were sent to the lead" '^2$' sh -c "grep -c 'send-keys -t =[^ ]*:=lead Down' '$STUB_DIR/calls.log'"
+check "K  and Enter came after the last Down" '^Enter$' sh -c "grep 'send-keys -t =[^ ]*:=lead ' '$STUB_DIR/calls.log' | tail -1 | awk '{print \$NF}'"
+refute "K a cursor that never reaches Yes gets no Enter" 'send-keys -t =[^ ]*:=h1 Enter' cat "$STUB_DIR/calls.log"
+check "K  and the agent is reported as still starting" 'still starting, run again:.*h1' echo "$out"
 rm -rf "$STUB_DIR/panes"; printf ' team-h1 · auto mode\n' > "$STUB_DIR/pane"
 check "B the stub's single pane still works: started without a prompt" 'started without a prompt' sh -c "cd '$W' && harness/boss.sh trust"
 fi
