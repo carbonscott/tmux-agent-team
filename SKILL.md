@@ -8,9 +8,11 @@ argument-hint: <the goal, and the command that checks one piece of it>
 
 You are the **boss**. You set the team up, start it, watch it, and check the result.
 
+Two Claude Code sessions play the boss, one after the other. The **planning session**, where the user invoked this skill, plans the run with the user and sets it up (steps 1 to 3). It then hands the run to a **boss session** that it starts in tmux with `harness/launch-boss.sh`, and stops. The boss session tests, launches, watches and finishes the run (steps 4 to 7). It starts from its notes, `BOSS.md`, which a `SessionStart` hook prints at its start and again after every compaction. So a run that outlasts the boss's context never leaves it without the plan. **If `launch-boss.sh` started you, you are the boss session:** the plan is approved, so go on from step 4.
+
 | Role | Who | Does |
 |---|---|---|
-| Boss | You | Plans the task with the user, builds and starts the team, reviews pauses, verifies the result |
+| Boss | You: the planning session (steps 1 to 3), then the boss session it starts (steps 4 to 7) | Plans the task with the user, builds and starts the team, reviews pauses, verifies the result |
 | Lead | One Claude Code session | Sets up the board, writes the orders, assigns work, keeps helpers moving. Does not do the work. |
 | Helpers | The other sessions | Read the orders, claim a task, do it, get it merged, report. Repeat. |
 
@@ -627,11 +629,41 @@ run's page and the archive's `STATUS.txt` say `unwalled`. `selftest.sh` skips it
 parameter) and its relay step, and tests only the monitor. Each agent's brief gains a section saying the run is unwalled. A resumed run reads `config.json` again: do not
 change the flag before `--resume`.
 
-### 3. Set up
+### 3. Set up, and hand the run to a boss session
 
     ./setup.sh
 
 This sets up the work directory's Python (`tools/py`), runs `task/install.sh`, creates the central repository from `task/seed/`, and makes one workspace and one settings file per agent. With `"relays"` it checks every endpoint's settings first (step 3 of "Other machines").
+
+**Hand the run over.** A long run outlasts a context, and the planning session's context is already full of the planning. Start a fresh boss session whose whole brief is its notes. A hook gives it the same brief at its start and after every compaction.
+
+First make `BOSS.md` (step 2 wrote the approved plan into it) enough for a session that has seen none of this conversation:
+
+- a line `team: <absolute path of this work directory>`;
+- why the run exists, the approved plan and every decision, with the reasons the boss will need;
+- the sources, and anything the user said the boss must keep to;
+- what the user wants at the finish (a proof page, a report) and what the boss may decide alone;
+- a `## Log` section at the end. Its first line says the run was planned, approved and set up in the planning session.
+
+Long notes are cut in the middle, at line ends: the start (the plan) and the end (the newest log lines) are kept. So keep the plan near the top, and add log lines at the end. With `"journey"` on, every agent reads `BOSS.md` too; what only the boss may read needs `"journey": false`. Then:
+
+    harness/launch-boss.sh [--trust] [--no-rc] [-- <arguments for claude>]
+
+What it does:
+
+1. Arms the notes (`boss.sh arm-boss`, see step 6).
+2. Starts `claude --name boss-<session> --remote-control boss-<session> --settings boss.settings.json` in a tmux session `boss-<session>`, in the work directory.
+3. Waits for the hook's own record of the start: a `startup` line in `boss-hook.jsonl` beside the notes.
+
+The boss session's first message loads this skill and says that the plan is approved, so it goes on from step 4. The output ends with the attach command and `the boss session has the run now`.
+
+A new work directory makes Claude Code ask whether to trust the folder. The script leaves that prompt to the user and exits 4. With `--trust` it answers yes, but use `--trust` only when the user agreed in the planning session.
+
+Exit codes: 0 started, 1 refused (no notes), 2 no tmux or claude, 3 a boss session for this team is already running, 4 waiting at the folder-trust prompt, 5 not confirmed (it prints the last screen). Arguments after `--` go to the boss's `claude`, for example `-- --permission-mode auto --model claude-opus-5-5`. `--prompt TEXT` replaces the first message.
+
+Tell the user where the boss is: `tmux attach -t boss-<session>`, or the Remote Control session `boss-<session>` in the Claude app. From now on the user talks to the boss there. Then stop: the planning session neither launches nor watches the team.
+
+For a short run, or when the user asks, the planning session can do steps 4 to 7 itself. Arm it as step 6 says.
 
 ### 4. Test before launch
 
@@ -677,11 +709,17 @@ Keep your own notes in `BOSS.md` in the work directory: why the run exists, its 
 
 **The journey.** By default every agent can see the whole run, not only its own piece. The gateway keeps a table `journey` on the board with four rows: `goal` (config.json `goal`), `plan` (your `BOSS.md`, whole), `worklist` (every statement and its check, as `team checks` shows) and `landed` (what is on `main`). Any agent reads it with `team sql "SELECT item, body FROM journey"`; nobody can change it through `team sql`, the lead included, and each agent's brief says where it is and that a gap or a doubt about the whole belongs on the board. The gateway writes it when it starts, after every accepted merge and every `boss.sh extend`, and within a few seconds of a change to `BOSS.md` or to `goal` in `config.json` (no extend needed for those two). It reads `BOSS.md` as the agents' shells could, so write nothing there you would not want an agent to read. To keep the plan to yourself, set `"journey": false`: there is then no table, the briefs say nothing of it, and `BOSS.md` is hidden from the agents' shells (the sandbox's `denyRead`, so create `BOSS.md` before `launch.sh`, which writes the settings again) and a command or a Read that names it pauses the team. `harness/boss.sh settings` shows the setting.
 
-**Arm your own session against compaction.** A long run can outlast your context; when Claude Code compacts it, a hook can put your notes and every team's state back. In `BOSS.md`, name each team you run on a line of its own, `team: <absolute path of its work directory>` (one line per team, also when you run several). Then:
+**Arm your own session against compaction.** A long run can outlast your context; when Claude Code compacts it, a hook can put your notes and every team's state back. A boss session started by `launch-boss.sh` (step 3) is armed already. Otherwise, in `BOSS.md`, name each team you run on a line of its own, `team: <absolute path of its work directory>` (one line per team, also when you run several). Then:
 
     harness/boss.sh arm-boss <work dir>/BOSS.md
 
-It writes `boss.settings.json` beside `BOSS.md`: a `SessionStart` hook that, after a compaction and at the start of a session, prints `BOSS.md` whole and one line per team, such as `[team-a] RUNNING, 2/3 done, 25 min left, last seen: lead 0 min ago, h1 3 min ago`. It prints the command to use: `claude --settings <work dir>/boss.settings.json` for a new boss session, or `claude --continue --settings ...` to carry on the last one. Notes kept outside any work directory work the same way (`boss.sh arm-boss ~/notes/BOSS.md`, from any team's `boss.sh`). Without a `team:` line, the team whose folder holds the notes is shown. Over 9,000 characters the notes are cut, and the hook says where to read the rest.
+It writes `boss.settings.json` beside `BOSS.md`. That file holds a `SessionStart` hook that runs at the start of a session and after a compaction, a resume or `/clear`. It prints:
+
+- a line on how to load this skill again;
+- `BOSS.md`;
+- one line per team, such as `[team-a] RUNNING, 2/3 done, 25 min left, last seen: lead 0 min ago, h1 3 min ago`.
+
+**A session that is already running does not take the hook up.** Claude Code reads `--settings` only when a session starts, so arming yourself mid-run protects nothing until a new session starts with the file. Either hand the run to a new boss session (`harness/launch-boss.sh`: it starts from `BOSS.md` and the status lines, and only the conversation is lost), or carry on the same conversation with `claude --resume <session id> --settings <work dir>/boss.settings.json`. arm-boss also prints `claude --settings ...` and `claude --continue --settings ...`. Notes kept outside any work directory work the same way (`boss.sh arm-boss ~/notes/BOSS.md`, from any team's `boss.sh`). Without a `team:` line, the team whose folder holds the notes is shown. The whole is kept under 9,000 characters. Long notes are cut in the middle, at line ends: their start and their end (the newest log lines) are shown, with a line that names the lines left out and where to read them.
 
 **Agents are re-briefed after a compaction too.** Every agent's settings carry a `SessionStart` hook (matcher `compact`) that puts its rejoining brief and a `team status` digest back into its context and appends `{ts, agent, source, session}` to `records/rebrief.jsonl`. An agent without the `skills` knob is compacted only when its context fills: `/compact` is a slash command.
 
@@ -786,7 +824,8 @@ One boss can run several teams at once. Each team is its own copy of the templat
 | `harness/boss.sh settings` | Every setting of the run (top-level and `task` keys, profiles, locations, timings, table names, briefs, relay endpoints) and where each value came from |
 | `harness/boss.sh sink-count`, `sink-fetch DIR` | The record sink: `<local lines> <sink lines> <file>` per file, comparing the sink's lines with the local ones (`differs at line <i>`), then whether every file is identical; and a copy of the sink's files for this run into DIR |
 | `harness/boss.sh restart <id>` | Replaces one agent's session with a fresh one from its rejoining brief, same workspace, window and name; the others keep running. Refuses an unknown or removed agent and a run that is not live |
-| `harness/boss.sh arm-boss <notes file>` | Writes `boss.settings.json` beside the notes: a `SessionStart` hook that gives your own session the notes and one status line per `team: <work dir>` they list after a compaction; prints the `claude --settings ...` command |
+| `harness/launch-boss.sh [--notes FILE] [--trust] [--no-rc] [--prompt TEXT] [-- <claude arguments>]` | Hands a planned, set-up run to a boss session: arms the notes, starts `claude --name boss-<session> --remote-control boss-<session> --settings boss.settings.json` in the tmux session `boss-<session>` with a first message that loads this skill, and waits for the hook's `startup` record. Exits 0 started, 1 refused, 2 no tmux or claude, 3 already running, 4 at the folder-trust prompt, 5 not confirmed |
+| `harness/boss.sh arm-boss <notes file>` | Writes `boss.settings.json` beside the notes: a `SessionStart` hook that gives your own session the notes and one status line per `team: <work dir>` they list, at its start and after a compaction, resume or `/clear`; prints the `claude --settings ...` command |
 | `harness/boss.sh relays` | Each relay endpoint: its state as the gateway last found it (`up`, `down`, `refused`, `unchecked`) with the reason, ops, calls and last caller |
 | `harness/boss.sh status / trust / say <id or all> "<text>" / slash <id> "/<command>" / messages / resume / unstall / remove <id> / end` | The boss's controls. `messages` prints every message the agents sent each other; `slash` types a slash command into the window of an agent with the `skills` knob on; `unstall` reopens a stalled run; `status` has a `last seen:` line, the minutes since each agent's last recorded action. Every line it prints by itself starts with `[<session>] ` (`say` prints `[<session>] typed into <id>: <text>`); `status` starts with `[<session>] <work dir>`. |
 | `harness/py harness/verify.py` | Checks every statement on a fresh checkout of `main` |

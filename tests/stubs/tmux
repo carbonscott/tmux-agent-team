@@ -6,6 +6,7 @@
 # display-message and list-panes print $STUB_DIR/pane_pid (boss.sh restart asks for the pane's process).
 : "${STUB_DIR:?the tests set STUB_DIR}"
 echo "tmux $*" >> "$STUB_DIR/calls.log"
+[ "${1:-}" = -L ] && shift 2   # a private server (tmux -L <name>): the same one fact
 case "${1:-}" in
   has-session)  [ -e "$STUB_DIR/session" ] ;;
   new-session)  touch "$STUB_DIR/session" ;;

@@ -14,8 +14,13 @@ The teams are the work directories named in the notes file on lines of the form
 is a work directory. Each line comes from that team's own harness/seen.py --line, so each team is
 read with its own settings. Appends {ts, source, session, teams} to boss-hook.jsonl beside the notes.
 
+A second line says how to get the skill's steps back (the Skill tool, tmux-agent-team), since a
+compaction may summarise them away.
+
 Claude Code shows the model at most 10,000 characters of a hook's output, so the whole is kept under
-LIMIT: the team lines are kept, and the notes are cut, with a line that says where to read the rest.
+LIMIT: the team lines are kept, and long notes are cut in the middle, at line ends: their start (why
+the run exists, the plan) and their end (the newest log lines) are shown, with a line in between that
+says which lines are left out and where to read them.
 """
 import json
 import os
@@ -25,6 +30,10 @@ import sys
 import time
 
 LIMIT = 9000
+HEAD_SHARE = 0.55   # of the room for long notes: their start; the rest is their end
+SKILL = ("You are the boss of the team%s below, run with the tmux-agent-team skill. If that skill's steps are no "
+         "longer in your context, load it again (the Skill tool, tmux-agent-team) and read \"While it runs\" and "
+         "\"Finish\" before you act. Add new log lines at the end of your notes.")
 TEAM = re.compile(r"^\s*(?:[-*]\s+)?team:\s*(\S.*?)\s*$")
 
 
@@ -59,6 +68,24 @@ def team_line(d):
         return "[?] %s: %s" % (d, e)
 
 
+def cut_middle(text, room, notes):
+    """text whole if it fits in room characters; else its start and its end, cut at line ends, with a
+    line between them naming the lines left out and the file that has them."""
+    if len(text) <= room:
+        return text
+    keep = max(0, room - 300)                       # 300: the marker
+    head = text[:int(keep * HEAD_SHARE)]
+    head = head[:head.rfind("\n") + 1] if "\n" in head else head
+    tail = text[len(text) - (keep - len(head)):] if keep > len(head) else ""
+    tail = tail[tail.find("\n") + 1:] if "\n" in tail else tail
+    first = head.count("\n") + 1
+    last = text[:len(text) - len(tail)].rstrip("\n").count("\n") + 1
+    mark = ("[boss-hook] (the notes are cut here: lines %d to %d, %d of %d characters, are left out; the start "
+            "and the end are shown: read the rest in %s)\n" % (first, last, len(text) - len(head) - len(tail),
+                                                               len(text), notes))
+    return head + mark + tail
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit("usage: boss-hook.py <notes file>")
@@ -83,12 +110,10 @@ def main():
     why = {"compact": "Your context was compacted.", "startup": "A new session.",
            "resume": "A resumed session.", "clear": "Your context was cleared."}.get(d.get("source"), "")
     head = ("[boss-hook] %s Your notes (%s) and one status line per team follow." % (why, notes)).replace("  ", " ")
+    head += "\n" + SKILL % ("" if len(dirs) == 1 else "s")
     status = "## Your teams now (%d)\n\n%s" % (len(dirs), "\n".join(lines))
-    room = LIMIT - len(head) - len(status) - 30
-    if len(text) > room:
-        cut = "\n[boss-hook] (the notes are cut here: %d of %d characters shown; read the rest in %s)" % (
-            max(0, room - 200), len(text), notes)
-        text = text[:max(0, room - 200)] + cut
+    room = LIMIT - len(head) - len(status) - len(os.path.basename(notes)) - 30
+    text = cut_middle(text.rstrip("\n") + "\n", room, notes)
     print("%s\n\n## %s\n\n%s\n\n%s" % (head, os.path.basename(notes), text.rstrip("\n"), status))
 
 

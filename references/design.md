@@ -218,10 +218,21 @@ keep the team and the boss oriented:
   `claude-code.md`), not yet in a team. An agent without the `skills` knob cannot be compacted
   on demand (`/compact` is a slash command); it is compacted when its context fills.
 - **The boss's own session can be armed the same way.** `boss.sh arm-boss <notes>` writes a
-  settings file with a `SessionStart` hook (after a compaction and at the start of a session) that
-  prints the notes file (`BOSS.md`) whole and one line per team it lists on `team: <work dir>` lines,
-  each from that team's own `seen.py --line` and tagged with its session. The boss starts its
-  session with `claude --settings <file>`; nothing arms it by itself.
+  settings file with a `SessionStart` hook (at the start of a session, and after a compaction, a
+  resume or `/clear`). The hook prints a line on how to load the skill again, the notes file
+  (`BOSS.md`), and one line per team the notes list on `team: <work dir>` lines. Each team line
+  comes from that team's own `seen.py --line` and is tagged with its session. Long notes are cut
+  in the middle, at line ends, so the plan at the top and the newest log lines at the end both
+  survive.
+- **The boss that runs the team is not the one that planned it.** Claude Code reads `--settings`
+  only when a session starts, so a session that planned the run and then armed itself was never
+  armed. A live run showed this: a planning session that had been started for another job ran
+  arm-boss, and went on with no hook for the run's notes. Instead, the planning session hands the
+  run over after setup: `launch-boss.sh` arms the notes and starts a fresh boss session in tmux
+  with them. The hook brief the boss starts from is the one it gets back after a compaction, so
+  nothing the boss needs lives only in a conversation that can be summarised away. The script
+  counts the session as started only on the hook's own `startup` record, not on what the screen
+  shows.
 - **Silent agents show.** `boss.sh status` prints, for every agent, the minutes since its last
   record in `records/actions.jsonl` (a tool call of its own or of one of its subagents, as the
   monitor recorded it), `never` or `removed`, and marks `(silent)` one quiet for
