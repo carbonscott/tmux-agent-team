@@ -149,7 +149,7 @@ PY
 )
           tmux respawn-pane -k -t "=$S:=$a" -c "$WSDIR/$a" \
               "TEAM_REMOTE_CONTROL=${TEAM_REMOTE_CONTROL:-} bash $R/harness/run-agent.sh $a --restart" ||
-            { p "refused: tmux could not restart the window $S:$a (is it there? tmux list-windows -t $S)"; exit 1; }
+            { p "refused: tmux could not restart the window $S:$a (is it there? tmux list-windows -t '=$S:')"; exit 1; }
           rm -f "$STATE/stops.$a"
           "$R/harness/py" -c "import json,sys,time
 open(sys.argv[1]+'/restarts.jsonl','a').write(json.dumps(dict(ts=round(time.time(),3), agent=sys.argv[2], by='boss', killed=int(sys.argv[3] or 0)))+'\n')" \

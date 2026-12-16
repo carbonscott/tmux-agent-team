@@ -50,12 +50,12 @@ fi
 OUT=$("$R/harness/py" "$R/harness/mk_settings.py")
 grep -A9 '^WARNING' <<<"$OUT" || true   # an unwalled run says so on every launch
 tmux new-session -d -s "$S" -n gateway -c "$R" "$R/harness/py -u $R/harness/gateway.py; exec bash"
-tmux set-option -t "$S" remain-on-exit on
-tmux new-window -d -t "$S" -n board -c "$R" "bash $R/harness/board.sh; exec bash"
+tmux set-option -t "=$S:" remain-on-exit on
+tmux new-window -d -t "=$S:" -n board -c "$R" "bash $R/harness/board.sh; exec bash"
 # config.json "record_sink": the shipper sends every line of records/ to the sink, in its own window
 if "$R/harness/py" "$R/harness/sink.py" on; then
   "$R/harness/py" "$R/harness/sink.py" check || true
-  tmux new-window -d -t "$S" -n sink -c "$R" "$R/harness/py -u $R/harness/sink.py run; exec bash"
+  tmux new-window -d -t "=$S:" -n sink -c "$R" "$R/harness/py -u $R/harness/sink.py run; exec bash"
 fi
 if [ -z "$MODE" ]; then
   sleep 1
@@ -65,8 +65,8 @@ fi
 for a in $(cfg agents); do
   # a helper the boss removed stays removed: it gets no window and the gateway still refuses it
   [ "$MODE" = --resume ] && [ -e "$STATE/removed/$a" ] && continue
-  tmux new-window -d -t "$S" -n $a -c "$WSDIR/$a" "TEAM_REMOTE_CONTROL=${TEAM_REMOTE_CONTROL:-} bash $R/harness/run-agent.sh $a $BRIEF"
+  tmux new-window -d -t "=$S:" -n $a -c "$WSDIR/$a" "TEAM_REMOTE_CONTROL=${TEAM_REMOTE_CONTROL:-} bash $R/harness/run-agent.sh $a $BRIEF"
 done
-tmux new-window -d -t "$S" -n reminders -c "$R" "bash $R/harness/remind.sh; exec bash"
-tmux list-windows -t "$S" -F '#{window_index} #{window_name}'
+tmux new-window -d -t "=$S:" -n reminders -c "$R" "bash $R/harness/remind.sh; exec bash"
+tmux list-windows -t "=$S:" -F '#{window_index} #{window_name}'
 echo "If an agent window asks whether to trust its workspace folder, answer it (harness/boss.sh trust)."

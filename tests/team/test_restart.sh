@@ -86,6 +86,11 @@ check "SKILL.md's command table lists restart" '^\| `harness/boss.sh restart <id
 # window, so the pane's process is found with list-panes)
 mk_workdir lead h1 h10; setup_wd; launch >/dev/null 2>&1; touch "$STUB_DIR/session"
 S=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['session'])" "$W/config.json"); B="$W/harness/boss.sh"
+# fixes-2 F: launch.sh names the session exactly too (=<session>:), so a session whose name starts
+# another's is never the one targeted
+check "launch.sh creates every window in =<session>:" "new-window -d -t =$S: -n h10 " cat "$STUB_DIR/calls.log"
+refute "launch.sh targets no session by a bare name" "(set-option|new-window|list-windows|send-keys|kill-session|has-session) (-d )?-t ($S|=$S)[ ]" cat "$STUB_DIR/calls.log"
+refute "no script targets a session by a bare name" "tmux [a-z-]+ (-[a-z] )*-t \"\\\$(S|SESSION)\"" sh -c "cat '$W'/harness/*.sh '$W'/*.sh"
 : > "$STUB_DIR/calls.log"; echo "x team-h1 y" > "$STUB_DIR/pane"
 rs h1 >/dev/null; bash "$B" say h1 "hello" >/dev/null; bash "$B" slash h1 "/goal x" >/dev/null 2>&1; bash "$B" trust >/dev/null 2>&1
 check "restart h1 targets the window h1 exactly" "respawn-pane -k -t =$S:=h1 " cat "$STUB_DIR/calls.log"
