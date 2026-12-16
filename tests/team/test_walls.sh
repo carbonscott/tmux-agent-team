@@ -9,6 +9,7 @@ argv_of() { rm -f "$STUB_DIR/claude.argv.json"; ( cd "$W" && timeout 30 bash har
   cat "$STUB_DIR/claude.argv.json" 2>/dev/null; }
 prof() { ( cd "$W" && python3 harness/profiles.py "$1" ); }
 DENY='"permissionDecision": "deny"'
+BLOCK='BLOCKED by the action monitor'
 halted() { [ -e "$W/state/HALT" ]; }
 
 # 1. The default profile
@@ -133,8 +134,23 @@ check "but the provider keys are" '^"/opt/key.sh"$' sbx h1 "s['apiKeyHelper']"
 mk_workdir lead h1; mkdir -p "$TOP/empty"; CLAUDE_CONFIG_DIR=$TOP/empty setup_wd; out=$(cat "$TOP/setup.log")
 check "no settings.json: setup.sh says nothing was carried over" "carried over from $TOP/empty/settings.json into every agent's settings: nothing" echo "$out"
 
+# fixes-2 D2: the owner's personal skills reach agents with the skills knob as project skills (one link
+# each in <workspace>/.claude/skills, git-excluded, denyWrite), never tmux-agent-team or make-team
+for n in make-goal tmux-agent-team make-team review-pr; do mkdir -p "$cc/skills/$n"; echo "# $n" > "$cc/skills/$n/SKILL.md"; done
+mkdir -p "$cc/skills/notaskill"
+mk_workdir lead h1; setcfg agent_profiles '{"lead": "sealed"}'; CLAUDE_CONFIG_DIR=$cc setup_wd; out=$(cat "$TOP/setup.log")
+check "setup.sh says which agents got the skills" "your skills \($cc/skills, 2, not tmux-agent-team or make-team\) linked for the agents with the skills knob: h1\$" echo "$out"
+check "h1 (skills knob) gets one link per skill, but the team skills" '^make-goal review-pr$' sh -c "ls '$W/ws/h1/.claude/skills' | tr '\n' ' ' | sed 's/ $//'"
+check "each a link to the owner's skill" "^$cc/skills/make-goal\$" readlink "$W/ws/h1/.claude/skills/make-goal"
+refute "the sealed lead gets none" . sh -c "ls '$W/ws/lead/.claude/skills' 2>/dev/null"
+check "the links leave the workspace clean for git" '^$' sh -c "git -C '$W/ws/h1' status --porcelain"
+check "the agent may not write there (denyWrite)" "\"$W/ws/h1/.claude\"" sbx h1 "s['sandbox']['filesystem']['denyWrite']"
+check "the monitor pauses a Write there" "$BLOCK" hook h1 Write "{\"file_path\":\"$W/ws/h1/.claude/skills/x/SKILL.md\",\"content\":\"x\"}"
+rm -f "$W/state/HALT"
+rm -rf "$cc/skills/review-pr"; ( cd "$W" && CLAUDE_CONFIG_DIR=$cc python3 harness/mk_settings.py >/dev/null )
+check "at the next launch the links follow the owner's skills" '^make-goal$' sh -c "ls '$W/ws/h1/.claude/skills' | tr '\n' ' ' | sed 's/ $//'"
+
 # 3. the monitor and the briefs follow the list
-BLOCK='BLOCKED by the action monitor'
 mk_workdir lead h1 h2; setup_wd
 check "no list: curl is still a HARD block" "$BLOCK" hook h1 Bash '{"command":"curl -s https://pypi.org/"}'
 check "no list: the brief says there is no network" 'There is no network and nothing can be installed' sh -c "cd '$W' && python3 harness/render.py h1"

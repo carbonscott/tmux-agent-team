@@ -124,7 +124,9 @@ Check flags and settings against your own version.
   `mk_settings.py` copies those (and only those) into each agent's settings. And it drops the user's
   skills: a `claude -p --tools Skill` session asked to list its skills named about 40 (the
   `~/.claude/skills` ones and plugin skills among them) without the flag, and only the 16 built-in
-  ones with it (2.1.348).
+  ones with it (2.1.348). Project skills do load with it, links included: with one link per owner skill in
+  `<workspace>/.claude/skills/` (`mk_settings.py`), a session started as `run-agent.sh` starts an agent
+  listed `make-goal` and the other owner skills, and not the two left without a link.
 - **`autoAllowBashIfSandboxed` is false**, so that sandboxed commands are not approved
   automatically and the agents' commands go through auto mode.
 - **Stop hooks have a cap** on consecutive blocks, according to the documentation. The
