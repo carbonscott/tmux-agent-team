@@ -44,7 +44,6 @@ import socket
 import sys
 import threading
 import time
-import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import profiles  # noqa: E402
@@ -390,14 +389,11 @@ def sink_problems(c):
                 bad.append('"record_sink".token_file %s is empty: the sink would take any request' % tf)
         except OSError as e:
             bad.append('"record_sink".token_file %s cannot be read (%s)' % (tf, e.strerror or e))
-    host = urllib.parse.urlsplit(u).hostname if isinstance(u, str) and re.fullmatch(r"https?://[^\s/]+(/\S*)?", u) else None
-    if host and not s.get("token_file") and profiles.sandbox_on(c):
-        cover = [d for d in (c.get("shell_domains") if isinstance(c.get("shell_domains"), list) else [])
-                 if isinstance(d, str) and _covers(d, host)]
-        if cover:
-            bad.append('"record_sink".url %s is a host the agents\' shells may reach (shell_domains %s), and it has no '
-                       'token_file: an agent could add lines there. Set a token_file, or take the host out of '
-                       'shell_domains' % (host, ", ".join(cover)))
+    doms = c.get("shell_domains") if isinstance(c.get("shell_domains"), list) else []
+    if s.get("url") and not s.get("token_file") and doms and profiles.sandbox_on(c):
+        bad.append('"record_sink".url needs a token_file while "shell_domains" lists hosts: the agents\' shells '
+                   'reach those hosts by name, wherever they resolve, so a name or address check cannot keep them '
+                   'from the sink; without a token they could add lines there')
     h = s.get("header", SINK["header"][0])
     if not isinstance(h, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,64}", h):
         bad.append('"record_sink".header must be a header name (letters, digits and -)')
@@ -405,13 +401,6 @@ def sink_problems(c):
     if type(v) not in (int, float) or not 1 <= v <= 3600:
         bad.append('"record_sink".flush_s must be a number of seconds from 1 to 3600, not %s' % json.dumps(v))
     return bad
-
-
-def _covers(entry, host):
-    """True when a "shell_domains" entry (a host or a *. wildcard, with an optional :port) lets the
-    shells reach host. Ports are not compared: either way the host is reachable on some port."""
-    e, h = entry.split(":")[0].lower(), host.lower().rstrip(".")
-    return h == e[2:] or h.endswith(e[1:]) if e.startswith("*.") else h == e
 
 
 def sink_private():

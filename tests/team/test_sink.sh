@@ -59,10 +59,13 @@ bad "a flush_s of 0"                 '{"socket": "/srv/s.sock", "flush_s": 0}'  
 bad "an empty token file"            "{\"url\": \"https://x.example/s\", \"token_file\": \"$SOCKD/empty.tok\"}" 'token_file .*empty.tok is empty'
 bad "a token file that is not there" "{\"url\": \"https://x.example/s\", \"token_file\": \"$SOCKD/none.tok\"}" 'token_file .*none.tok cannot be read'
 setcfg shell_domains '["*.example.org"]'
-bad "a URL a shell_domains entry covers, with no token" '{"url": "https://sink.example.org/s"}' 'sink.example.org is a host the agents. shells may reach \(shell_domains \*.example.org\)'
+bad "a URL a shell_domains entry covers, with no token" '{"url": "https://sink.example.org/s"}' 'url needs a token_file while "shell_domains" lists hosts'
+# fixes-2 H: any URL sink, whatever its name or address, needs a token while shell_domains lists hosts
+bad "a URL no entry names, with no token, while shell_domains lists hosts" '{"url": "https://203.0.113.7:8443/s"}' 'url needs a token_file while "shell_domains" lists hosts'
 echo tok > "$SOCKD/ok.tok"; setcfg record_sink "{\"url\": \"https://sink.example.org/s\", \"token_file\": \"$SOCKD/ok.tok\"}"
 refute "the same URL with a token is accepted"          'record_sink' conf_check
-setcfg shell_domains '[]'
+setcfg shell_domains '[]'; setcfg record_sink '{"url": "https://203.0.113.7:8443/s"}'
+refute "no shell_domains: a URL sink without a token is accepted, as before" 'record_sink' conf_check
 setcfg relays '{"hpc": {"socket": "/srv/s.sock"}}'
 bad "the socket of a relay endpoint" '{"socket": "/srv/s.sock"}'                       'also a relay endpoint.s socket: the sink must not be one of "relays"'
 setcfg relays '{}'
