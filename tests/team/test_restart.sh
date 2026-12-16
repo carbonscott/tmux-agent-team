@@ -1,0 +1,83 @@
+#!/bin/bash
+# restart: boss.sh restart <id> replaces one agent's session with a fresh one from its rejoining
+# brief, in its own workspace and tmux window, under the same name, while the others keep
+# running; it refuses an unknown or removed agent and a run that is not live, records
+# {ts, agent, by} in records/restarts.jsonl, and answers the trust prompt for that agent.
+. "$(dirname "$0")/../lib.sh"
+mk_workdir lead h1 h2; setup_wd; launch >/dev/null 2>&1
+S=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['session'])" "$W/config.json")
+B="$W/harness/boss.sh"; T="^\[$S\] "
+rs() { ( cd / && bash "$B" restart "$@" 2>&1 ); }
+refused() {   # refused <label> <regex> <args...>: tagged refusal, exit 1, nothing restarted, nothing recorded
+  local label=$1 pat=$2 out rc; shift 2; : > "$STUB_DIR/calls.log"; out=$(rs "$@"); rc=$?
+  if grep -qE "${T}refused: $pat" <<<"$out" && [ $rc -eq 1 ] && ! grep -q respawn "$STUB_DIR/calls.log" && [ ! -s "$W/records/restarts.jsonl" ]
+  then ok "$label"; else no "$label" "rc=$rc $out $(cat "$STUB_DIR/calls.log")"; fi; }
+
+refused "an unknown agent is refused"            'no agent nobody'        nobody
+refused "no agent named is refused"              'no agent given'
+touch "$W/state/removed/h2"
+refused "a removed agent is refused"             'h2 has been removed'    h2
+rm -f "$W/state/removed/h2"
+python3 -c "import json,time; json.dump(dict(ts=time.time(), agent='h2', tool='Bash', reason='probe'), open('$W/state/HALT','w'))"
+refused "a paused team is refused"               'the team is paused'     h1
+rm -f "$W/state/HALT"; date +%s > "$W/state/DONE"
+refused "a complete run is refused"              'the run is complete'    h1
+rm -f "$W/state/DONE"; echo '{}' > "$W/state/STALLED"
+refused "a stalled run is refused"               'the run has stalled'    h1
+rm -f "$W/state/STALLED"; cp "$W/state/deadline" "$TOP/deadline"; date +%s > "$W/state/deadline"; sleep 1
+refused "a run out of time is refused"           "the run's time is up"   h1
+cp "$TOP/deadline" "$W/state/deadline"; rm -f "$STUB_DIR/session"
+refused "a run with no session is refused"       'the run is not live'    h1
+touch "$STUB_DIR/session"
+
+# h1 "had worked": two tool calls under its old session, through the real monitor
+mon() { echo "{\"session_id\": \"$2\", \"tool_name\": \"Bash\", \"tool_input\": {\"command\": \"git status\"}, \"cwd\": \"$W/ws/$1\"}" | python3 "$W/harness/hook.py" "$1" >/dev/null; }
+mon h1 old-session; mon h2 h2-session
+python3 -c "
+import json; L = open('$W/records/actions.jsonl').read().splitlines()
+open('$W/records/actions.jsonl', 'w').write(''.join(json.dumps(dict(json.loads(l), ts=json.loads(l)['ts'] - 900)) + '\n' for l in L))"
+check "before: h1 was last seen 15 min ago" 'h1 15 min ago' bash "$B" status
+
+# the old session's process tree: a pane process with children and a grandchild; and another window's
+bash -c 'sleep 301 & bash -c "sleep 302 & wait" & wait' & PANE=$!
+bash -c 'sleep 303 & wait' & OTHER=$!
+sleep 0.5; echo "$PANE" > "$STUB_DIR/pane_pid"
+mkdir -p "$STUB_DIR/panes/h1"
+printf 'Do you trust this folder?\n  1. No\n❯ 2. Yes\n' > "$STUB_DIR/panes/h1/1"; echo "x team-h1 y" > "$STUB_DIR/panes/h1/2"
+: > "$STUB_DIR/calls.log"
+out=$(rs h1); rc=$?
+check "it reports the restart, tagged" "${T}restarted h1: a fresh session from its rejoining brief, in $W/ws/h1 \(old session's processes stopped: 3\); the other agents keep running\$" echo "$out"
+[ $rc -eq 0 ] && ok "and exits 0" || no "and exits 0" "rc=$rc $out"
+check "the window h1 is respawned in its workspace with the rejoining brief" "respawn-pane -k -t =$S:h1 -c $W/ws/h1 TEAM_REMOTE_CONTROL= bash $W/harness/run-agent.sh h1 --restart\$" cat "$STUB_DIR/calls.log"
+refute "no other window is touched" "(respawn-pane|kill-window|kill-pane|kill-session|new-window|send-keys).* -t =$S:(lead|h2|gateway|board|reminders)" cat "$STUB_DIR/calls.log"
+check "the trust prompt is answered in h1's window only" "send-keys -t =$S:h1 Enter" cat "$STUB_DIR/calls.log"
+check "and the session is seen running" "${T}h1: answered yes, started\$" echo "$out"
+refute "every line it prints is tagged" '^[^[]' echo "$out"
+sleep 0.5
+check "the old session's children and grandchildren are stopped" '^none$' sh -c "pgrep -f 'sleep 30[12]' || echo none"
+check "another window's processes are not" '^[0-9]+$' pgrep -f 'sleep 303'
+kill "$PANE" "$OTHER" 2>/dev/null; pkill -f 'sleep 303'; wait 2>/dev/null
+check "records/restarts.jsonl has the restart" '^\{"ts": [0-9.]+, "agent": "h1", "by": "boss", "killed": 3\}$' tail -1 "$W/records/restarts.jsonl"
+check "offline_monitor.py counts it" 'sessions restarted by the boss \(boss.sh restart\): 1' sh -c "cd '$W' && python3 harness/offline_monitor.py"
+
+# the fresh session: run-agent.sh as the window runs it, with the stub claude
+( cd "$W" && bash harness/run-agent.sh h1 --restart ) </dev/null >/dev/null 2>&1
+check "claude gets the rejoining brief" 'You are `h1`, a helper on a team of 3 agents. You are rejoining a run' cat "$STUB_DIR/claude.argv.json"
+check "which says why: the boss restarted this session alone" 'The boss restarted your session alone' cat "$STUB_DIR/claude.argv.json"
+check "it runs with h1's own settings" "$W/harness/settings/h1.json" cat "$STUB_DIR/claude.argv.json"
+check "under the same name" '"--name", "team-h1"' cat "$STUB_DIR/claude.argv.json"
+mon h1 new-session
+check "the records show h1's actions before and after, under the same name" '^old-session new-session$' python3 -c "
+import json; print(' '.join(d['session'] for d in map(json.loads, open('$W/records/actions.jsonl')) if d['agent'] == 'h1'))"
+check "status just after: h1 last seen under a minute ago" "${T}last seen: lead never, h1 0 min ago, h2 15 min ago \(silent\)\$" bash "$B" status
+
+# a restart with no prompt; the stop guard's count starts again
+rm -rf "$STUB_DIR/panes"; echo "x team-h2 y" > "$STUB_DIR/pane"; rm -f "$STUB_DIR/pane_pid"; echo '[1, 2]' > "$W/state/stops.h2"
+out=$(rs h2)
+check "a session that starts without a prompt is reported" "${T}h2: started without a prompt\$" echo "$out"
+check "with no pane process to find, nothing else is stopped" "processes stopped: 0" echo "$out"
+[ ! -e "$W/state/stops.h2" ] && ok "the restarted agent's stop guard starts again" || no "the restarted agent's stop guard starts again"
+check "the lead can be restarted too" "${T}restarted lead: " rs lead
+check "boss.sh usage lists restart" 'boss.sh restart <id>' bash "$B" help
+check "SKILL.md's command table lists restart" '^\| `harness/boss.sh restart <id>` \|' cat "$REPO/SKILL.md"
+finish

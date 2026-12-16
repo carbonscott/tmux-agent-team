@@ -193,6 +193,41 @@ What a resume does not cover: a lost disk (copy `central.git`, `records/` and a 
 under `state/ci/` is left behind; `main` moves only by one atomic ref update, so it is
 either merged or not), and an agent's train of thought.
 
+## Staying oriented: compaction, silent agents, one restart
+
+A long run outlives an agent's context. Claude Code then compacts it: the conversation so far is
+replaced by a summary, and the brief, the first user message, may be gone from it. Three parts
+keep the team and the boss oriented:
+
+- **After a compaction the brief comes back.** Every agent's settings carry a `SessionStart` hook
+  with matcher `compact` (`rebrief.py <agent>`). It prints one `[harness]` line, the rejoining
+  brief (its last section says the context was compacted) and the answer of a real `team status`,
+  run in the agent's workspace through the gateway as that agent, so it is the gateway's own view
+  and not a copy. The whole stays under 9,000 characters, below Claude Code's 10,000 for one hook;
+  a brief too long is cut and says so. Each time it runs it appends `{ts, agent, source, session}`
+  to `records/rebrief.jsonl`, a record the agent cannot write. Hooks run outside the sandbox, as the
+  owner. Tested with stubs; the hook mechanism itself was seen live in one plain session (see
+  `claude-code.md`), not yet in a team. An agent without the `skills` knob cannot be compacted
+  on demand (`/compact` is a slash command); it is compacted when its context fills.
+- **The boss's own session can be armed the same way.** `boss.sh arm-boss <notes>` writes a
+  settings file with a `SessionStart` hook (after a compaction and at the start of a session) that
+  prints the notes file (`BOSS.md`) whole and one line per team it lists on `team: <work dir>` lines,
+  each from that team's own `seen.py --line` and tagged with its session. The boss starts its
+  session with `claude --settings <file>`; nothing arms it by itself.
+- **Silent agents show.** `boss.sh status` prints, for every agent, the minutes since its last
+  record in `records/actions.jsonl` (a tool call of its own or of one of its subagents, as the
+  monitor recorded it), `never` or `removed`, and marks `(silent)` one quiet for
+  `timing.silent_min` while the run goes. A silent agent may be thinking, waiting in `team wait`
+  (one tool call that lasts up to 110 s) or stuck; the line does not tell which.
+- **One agent can be restarted.** `boss.sh restart <id>` stops the processes of that agent's
+  window, respawns the window with `run-agent.sh <id> --restart` (a fresh session from the
+  rejoining brief, in the same workspace and under the same name) and leaves every other window
+  alone. Its records go on under the same name; `records/restarts.jsonl` holds `{ts, agent, by,
+  killed}`. It refuses an unknown or removed agent and a run that is not live (no session,
+  complete, stalled, paused or out of time). As with a resume, the new session remembers nothing:
+  it finds its place on the board and in its workspace. A process the old session had moved out
+  of its window's process tree (a daemon) is not stopped.
+
 ## Profiles
 
 The sealed team is the default because every wall in it has been tested from inside a

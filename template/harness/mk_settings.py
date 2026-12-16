@@ -1,4 +1,6 @@
 """Write harness/settings/<agent>.json: the monitor hooks and the shell sandbox for each agent.
+Its hooks: PreToolUse (hook.py, the monitor), PermissionDenied (denied.py), Stop (keepgoing.py)
+and SessionStart with matcher compact (rebrief.py: the brief and `team status` after a compaction).
 
 Claude Code specific. The sandbox hides (denyRead) the harness, the records, the state, the task
 files and the other agents' workspaces, and in the home directory everything except:
@@ -103,6 +105,10 @@ for a in cfg["agents"]:
             "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": hook + "hook.py " + a, "timeout": HOOK_S}]}],
             "PermissionDenied": [{"matcher": "*", "hooks": [{"type": "command", "command": hook + "denied.py " + a, "timeout": HOOK_S}]}],
             "Stop": [{"hooks": [{"type": "command", "command": hook + "keepgoing.py " + a, "timeout": HOOK_S}]}],
+            # after a compaction (automatic or /compact): the rejoining brief and `team status` back
+            # into the agent's context, and a line in records/rebrief.jsonl
+            "SessionStart": [{"matcher": "compact", "hooks": [{"type": "command", "command": hook + "rebrief.py " + a,
+                                                               "timeout": max(HOOK_S, 45)}]}],
         },
         "sandbox": {
             "enabled": WALLED,

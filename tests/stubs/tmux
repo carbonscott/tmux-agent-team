@@ -3,6 +3,7 @@
 # keeps one fact, whether "the session" exists, as the file $STUB_DIR/session.
 # capture-pane prints $STUB_DIR/pane; or, when $STUB_DIR/panes/<window>/ holds numbered files,
 # the lowest-numbered one, which it then deletes unless it is the last (a scripted sequence).
+# display-message prints $STUB_DIR/pane_pid (boss.sh restart asks for the pane's process).
 : "${STUB_DIR:?the tests set STUB_DIR}"
 echo "tmux $*" >> "$STUB_DIR/calls.log"
 case "${1:-}" in
@@ -14,5 +15,6 @@ case "${1:-}" in
                 first=$(ls "$d" 2>/dev/null | sort -n | head -1)
                 if [ -n "$first" ]; then cat "$d/$first"; [ "$(ls "$d" | wc -l)" -gt 1 ] && rm -f "$d/$first"
                 else cat "$STUB_DIR/pane" 2>/dev/null; fi; true ;;
+  display-message) cat "$STUB_DIR/pane_pid" 2>/dev/null; true ;;   # '#{pane_pid}': the pid a test put there
   *)            true ;;
 esac

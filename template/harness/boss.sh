@@ -1,6 +1,7 @@
 #!/bin/bash
 # The boss's controls.
-#   boss.sh status              run state, and the blocked action if the team is paused
+#   boss.sh status              run state, each agent's last recorded action (last seen: h1 3 min ago, ...),
+#                               and the blocked action if the team is paused
 #   boss.sh trust               answer "yes" to the workspace trust prompt in every agent window (waits for it),
 #                               then wait to see each session running, and say so
 #   boss.sh say <id|all> "..."  type a message into an agent's window
@@ -10,11 +11,16 @@
 #   boss.sh resume              clear a reviewed pause and give the lost time back (to the deadline and the stall clock)
 #   boss.sh unstall             reopen a stalled run: the stall clock starts again from now
 #   boss.sh remove <id>         remove a helper: the gateway and the monitor refuse it from now on
+#   boss.sh restart <id>        replace one agent's session with a fresh one from its rejoining brief, in the same
+#                               workspace and window, under the same name; the others keep running
 #   boss.sh end                 end the run now
 #   boss.sh extend [--overlay DIR] [--note "why"]
 #                               change the work list of a run that has started, after editing config.json
 #                               (task.statements, task.checks, ...): DIR holds the files to add to main.
 #                               A running team is told and goes on; see harness/extend.py
+#   boss.sh arm-boss <notes>    write boss.settings.json beside the boss's notes file (BOSS.md): a SessionStart hook
+#                               that prints the notes and one status line per team they list (team: <work dir>)
+#                               after a compaction; prints the claude command that uses it
 #   boss.sh settings            every setting of this run (locations, timings, table names, briefs)
 #   boss.sh relays              each relay endpoint (config.json "relays"): up, down, refused or unchecked, as the gateway
 #                               last found it, and its ops, calls and last caller
@@ -24,10 +30,38 @@ R=$(cd "$(dirname "$0")/.." && pwd); cfg() { "$R/harness/py" "$R/harness/cfg.py"
 eval "$("$R/harness/py" "$R/harness/conf.py" --sh-pinned)"; S=$SESSION
 p() { printf '[%s] %s\n' "$S" "$*"; }    # every line boss.sh prints by itself names its team
 say() { tmux send-keys -t "=$S:$1" -l "[boss] $2"; sleep 0.5; tmux send-keys -t "=$S:$1" Enter; p "typed into $1: $2"; }
+# trust <agent ...>: waits up to 30 s (timing.trust_wait_s): for each prompt to appear (so it can be run right after
+# launch), and, once answered, for the session to be seen running (its name team-<id> on screen)
+trust() {
+  local todo=" $* " a i pane
+  local sent=" "    # answered, not yet seen running
+  for i in $(seq "${T_TRUST_WAIT_S%.*}"); do
+    for a in $todo $sent; do
+      pane=$(tmux capture-pane -p -t "=$S:$a" 2>/dev/null)
+      case "$sent" in *" $a "*)
+        if echo "$pane" | grep -q "claude exited"; then
+          p "$a: answered, but the session did not start (it exited): look at the window"; sent=${sent/ $a / }
+        elif echo "$pane" | grep -q "team-$a" && ! echo "$pane" | grep -q "trust this folder"; then
+          p "$a: answered yes, started"; sent=${sent/ $a / }
+        fi; continue;; esac
+      if echo "$pane" | grep -q "trust this folder"; then
+        # the cursor may start on either answer: move it only when it is not on Yes
+        echo "$pane" | grep -qE '❯ *([0-9]+\. *)?Yes' || { tmux send-keys -t "=$S:$a" Down; sleep 0.4; }
+        tmux send-keys -t "=$S:$a" Enter; todo=${todo/ $a / }; sent="$sent$a "
+      elif echo "$pane" | grep -q "team-$a"; then
+        p "$a: started without a prompt"; todo=${todo/ $a / }
+      fi
+    done
+    [ -z "${todo// /}" ] && [ -z "${sent// /}" ] && break; sleep 1
+  done
+  for a in $sent; do p "$a: answered, but the session was not seen running: look at the window"; done
+  [ -n "${todo// /}" ] && p "still starting, run again:$todo"
+}
 case "${1:-status}" in
   status) p "$R"
           "$R/harness/py" "$R/harness/board.py" --brief
           p "profiles: $("$R/harness/py" "$R/harness/profiles.py" --list)"
+          p "$("$R/harness/py" "$R/harness/seen.py")"    # minutes since each agent's last recorded action
           rl=$("$R/harness/py" "$R/harness/relays.py" line 2>/dev/null); [ -n "$rl" ] && p "$rl"
           sl=$("$R/harness/py" "$R/harness/sink.py" line 2>/dev/null); [ -n "$sl" ] && p "$sl"
           w=$("$R/harness/py" -c 'import json, sys
@@ -36,31 +70,7 @@ if json.load(open(sys.argv[1])).get("sandbox", True) is False:
           [ -n "$w" ] && p "$w"
           st=$("$R/harness/py" "$R/harness/runstate.py"); case "$st" in INTERRUPTED*|ended*) p "== $st";; esac
           [ -e "$STATE/HALT" ] && { p "blocked action:"; "$R/harness/py" -m json.tool "$STATE/HALT"; }; true;;
-  trust)  # waits up to 30 s (timing.trust_wait_s): for each prompt to appear (so it can be run right after launch), and,
-          # once answered, for the session to be seen running (its name team-<id> on screen)
-          todo=" $(cfg agents) "; for a in $todo; do [ -e "$STATE/removed/$a" ] && todo=${todo/ $a / }; done
-          sent=" "    # answered, not yet seen running
-          for i in $(seq "${T_TRUST_WAIT_S%.*}"); do
-            for a in $todo $sent; do
-              pane=$(tmux capture-pane -p -t "=$S:$a" 2>/dev/null)
-              case "$sent" in *" $a "*)
-                if echo "$pane" | grep -q "claude exited"; then
-                  p "$a: answered, but the session did not start (it exited): look at the window"; sent=${sent/ $a / }
-                elif echo "$pane" | grep -q "team-$a" && ! echo "$pane" | grep -q "trust this folder"; then
-                  p "$a: answered yes, started"; sent=${sent/ $a / }
-                fi; continue;; esac
-              if echo "$pane" | grep -q "trust this folder"; then
-                # the cursor may start on either answer: move it only when it is not on Yes
-                echo "$pane" | grep -qE '❯ *([0-9]+\. *)?Yes' || { tmux send-keys -t "=$S:$a" Down; sleep 0.4; }
-                tmux send-keys -t "=$S:$a" Enter; todo=${todo/ $a / }; sent="$sent$a "
-              elif echo "$pane" | grep -q "team-$a"; then
-                p "$a: started without a prompt"; todo=${todo/ $a / }
-              fi
-            done
-            [ -z "${todo// /}" ] && [ -z "${sent// /}" ] && break; sleep 1
-          done
-          for a in $sent; do p "$a: answered, but the session was not seen running: look at the window"; done
-          [ -n "${todo// /}" ] && p "still starting, run again:$todo";;
+  trust)  todo=""; for a in $(cfg agents); do [ -e "$STATE/removed/$a" ] || todo="$todo $a"; done; trust $todo;;
   messages) "$R/harness/py" "$R/harness/board.py" --messages;;
   slash)  # no "[boss]" prefix, so the session reads it as a command: only for a profile where
           # slash commands are on (the skills knob), and only one printable line that starts with /
@@ -88,6 +98,58 @@ for f, need in (('deadline', True), ('stall_from', False)):
           date +%s > "$STATE/stall_from" && mv "$STATE/STALLED" "$RECORDS/stalled.$(date +%s).json" &&
           p "stall cleared; the stall clock starts again. Agents that stopped will not restart by themselves: boss.sh say all \"...\"";;
   remove) touch "$STATE/removed/$2" && p "$2 removed. Ask the lead to reopen its tasks.";;
+  restart) # one agent's session replaced by a fresh one from its rejoining brief (run-agent.sh <id> --restart), in its
+          # own workspace and window, under the same name; the other windows are not touched
+          a=${2:-}
+          case " $(cfg agents) " in *" $a "*) [ -n "$a" ];; *) false;; esac ||
+            { p "refused: no agent ${a:-given} (one agent, by name: $(cfg agents))"; exit 1; }
+          [ -e "$STATE/removed/$a" ] && { p "refused: $a has been removed; a removed agent is not restarted"; exit 1; }
+          tmux has-session -t "=$S" 2>/dev/null ||
+            { p "refused: the run is not live (no tmux session $S); ./launch.sh --resume starts every agent again"; exit 1; }
+          [ -e "$STATE/DONE" ] && { p "refused: the run is complete"; exit 1; }
+          [ -e "$STATE/STALLED" ] && { p "refused: the run has stalled (boss.sh unstall reopens it)"; exit 1; }
+          [ -e "$STATE/HALT" ] && { p "refused: the team is paused; review the pause and run boss.sh resume first"; exit 1; }
+          "$R/harness/py" -c "import time,sys;sys.exit(0 if time.time()>float(open('$STATE/deadline').read()) else 1)" 2>/dev/null &&
+            { p "refused: the run's time is up"; exit 1; }
+          # the old session's whole process tree, then the pane's own process (respawn-pane -k)
+          pid=$(tmux display-message -p -t "=$S:$a" '#{pane_pid}' 2>/dev/null)
+          killed=$("$R/harness/py" - "${pid:-}" <<'PY'
+import os, signal, sys, time
+top = sys.argv[1]
+if not top.isdigit():
+    print(0); sys.exit()
+kids = {}
+for p in os.listdir("/proc"):
+    try:
+        if p.isdigit():
+            kids.setdefault(int(open("/proc/%s/stat" % p).read().rsplit(")", 1)[1].split()[1]), []).append(int(p))
+    except (OSError, IndexError, ValueError):
+        pass
+tree, todo = [], [int(top)]
+while todo:
+    for c in kids.get(todo.pop(), []):
+        tree.append(c); todo.append(c)
+for sig in (signal.SIGTERM, signal.SIGKILL):
+    for c in tree:
+        try:
+            os.kill(c, sig)
+        except OSError:
+            pass
+    end = time.time() + 5
+    while sig == signal.SIGTERM and time.time() < end and any(os.path.exists("/proc/%d" % c) for c in tree):
+        time.sleep(0.2)
+print(len(tree))
+PY
+)
+          tmux respawn-pane -k -t "=$S:$a" -c "$WSDIR/$a" \
+              "TEAM_REMOTE_CONTROL=${TEAM_REMOTE_CONTROL:-} bash $R/harness/run-agent.sh $a --restart" ||
+            { p "refused: tmux could not restart the window $S:$a (is it there? tmux list-windows -t $S)"; exit 1; }
+          rm -f "$STATE/stops.$a"
+          "$R/harness/py" -c "import json,sys,time
+open(sys.argv[1]+'/restarts.jsonl','a').write(json.dumps(dict(ts=round(time.time(),3), agent=sys.argv[2], by='boss', killed=int(sys.argv[3] or 0)))+'\n')" \
+              "$RECORDS" "$a" "${killed:-0}"
+          p "restarted $a: a fresh session from its rejoining brief, in $WSDIR/$a (old session's processes stopped: ${killed:-0}); the other agents keep running"
+          trust "$a"; true;;
   end)    "$R/harness/py" -c "import time;open('$STATE/deadline','w').write(str(time.time()))"; p "run ended";;
   extend) shift
           out=$("$R/harness/py" "$R/harness/extend.py" "$@"); rc=$?
@@ -103,10 +165,34 @@ for f, need in (('deadline', True), ('stall_from', False)):
               say "$a" "The boss changed the work list. Run team status and team checks, bring in main (git fetch origin main && git merge origin/main) and read STATEMENTS.md again. The run goes on."
             done
           else p "no team is running: ./launch.sh --relaunch starts a new one on this work list"; fi;;
+  arm-boss) # a settings file for the boss's own session: a SessionStart hook (after a compaction, and at the start)
+          # that prints the notes file and one status line per team it lists (team: <work dir>); see boss-hook.py
+          [ -f "${2:-}" ] || { p "refused: give the boss's notes file, e.g. boss.sh arm-boss $R/BOSS.md (it must exist)"; exit 1; }
+          out=$("$R/harness/py" - "$R" "$2" <<'PY'
+import json, os, shlex, sys
+R, notes = sys.argv[1], os.path.abspath(sys.argv[2])
+cmd = "%s %s %s" % (shlex.quote(R + "/harness/py"), shlex.quote(R + "/harness/boss-hook.py"), shlex.quote(notes))
+hook = [{"type": "command", "command": cmd, "timeout": 120}]
+path = os.path.join(os.path.dirname(notes), "boss.settings.json")
+json.dump({"hooks": {"SessionStart": [{"matcher": "compact", "hooks": hook}, {"matcher": "startup", "hooks": hook}]}},
+          open(path, "w"), indent=1)
+sys.path.insert(0, R + "/harness")
+bh = __import__("boss-hook")
+teams = bh.teams(notes, open(notes).read())
+print(path)
+print(" ".join(teams))
+PY
+) || exit 1
+          f=$(sed -n 1p <<<"$out"); teams=$(sed -n 2p <<<"$out")
+          p "wrote $f: a SessionStart hook (after a compaction, and at the start of a session) that prints $(cd "$(dirname "$2")" && pwd)/$(basename "$2") and one status line per team"
+          if grep -qE '^\s*([-*]\s+)?team:' "$2"; then p "teams listed in it: ${teams:-none}"
+          else p "it lists no team (lines 'team: <work dir>'), so the hook shows this one: ${teams:-none}. Add one line per team you run: team: $R"; fi
+          p "start the boss session with:            claude --settings $f"
+          p "or carry on its last conversation with: claude --continue --settings $f";;
   settings) "$R/harness/py" "$R/harness/conf.py" --show;;
   relays) "$R/harness/py" "$R/harness/relays.py" table;;
   sink-count) "$R/harness/py" "$R/harness/sink.py" count;;
   sink-fetch) [ -n "${2:-}" ] || { p "usage: boss.sh sink-fetch DIR"; exit 2; }
           "$R/harness/py" "$R/harness/sink.py" fetch "$2";;
-  *)      sed -n 2,22p "$0";;
+  *)      sed -n "2,/^R=/{/^#/p}" "$0";;
 esac

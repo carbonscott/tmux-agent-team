@@ -136,6 +136,7 @@ Nothing below has to be set: a `config.json` that names none of it runs as the t
 | `teardown_wait_s` | 15 | Seconds `teardown.sh` waits for the sessions and the gateway to exit |
 | `beat_fresh_s` | 10 | A heartbeat younger than this means a gateway may still be serving |
 | `extend_wait_s` | 900 | Seconds `boss.sh extend` waits for the running gateway |
+| `silent_min` | 10 | Minutes without a recorded action after which `boss.sh status` marks an agent `(silent)` |
 
 `budget_min`, `stall_min`, `sql_timeout_s` and `task.check_timeout_s` stay where they are, at the top of `config.json` and under `task`.
 
@@ -574,6 +575,18 @@ Keep your own notes in `BOSS.md` in the work directory: why the run exists, its 
 
 **The journey.** By default every agent can see the whole run, not only its own piece. The gateway keeps a table `journey` on the board with four rows: `goal` (config.json `goal`), `plan` (your `BOSS.md`, whole), `worklist` (every statement and its check, as `team checks` shows) and `landed` (what is on `main`). Any agent reads it with `team sql "SELECT item, body FROM journey"`; nobody can change it through `team sql`, the lead included, and each agent's brief says where it is and that a gap or a doubt about the whole belongs on the board. The gateway writes it when it starts, after every accepted merge and every `boss.sh extend`, and within a few seconds of a change to `BOSS.md` or to `goal` in `config.json` (no extend needed for those two). It reads `BOSS.md` as the agents' shells could, so write nothing there you would not want an agent to read. To keep the plan to yourself, set `"journey": false`: there is then no table, the briefs say nothing of it, and `BOSS.md` is hidden from the agents' shells (the sandbox's `denyRead`, so create `BOSS.md` before `launch.sh`, which writes the settings again) and a command or a Read that names it pauses the team. `harness/boss.sh settings` shows the setting.
 
+**Arm your own session against compaction.** A long run can outlast your context; when Claude Code compacts it, a hook can put your notes and every team's state back. In `BOSS.md`, name each team you run on a line of its own, `team: <absolute path of its work directory>` (one line per team, also when you run several). Then:
+
+    harness/boss.sh arm-boss <work dir>/BOSS.md
+
+It writes `boss.settings.json` beside `BOSS.md`: a `SessionStart` hook that, after a compaction and at the start of a session, prints `BOSS.md` whole and one line per team, such as `[team-a] RUNNING, 2/3 done, 25 min left, last seen: lead 0 min ago, h1 3 min ago`. It prints the command to use: `claude --settings <work dir>/boss.settings.json` for a new boss session, or `claude --continue --settings ...` to carry on the last one. Notes kept outside any work directory work the same way (`boss.sh arm-boss ~/notes/BOSS.md`, from any team's `boss.sh`). Without a `team:` line, the team whose folder holds the notes is shown. Over 9,000 characters the notes are cut, and the hook says where to read the rest.
+
+**Agents are re-briefed after a compaction too.** Every agent's settings carry a `SessionStart` hook (matcher `compact`) that puts its rejoining brief and a `team status` digest back into its context and appends `{ts, agent, source, session}` to `records/rebrief.jsonl`. An agent without the `skills` knob is compacted only when its context fills: `/compact` is a slash command.
+
+**Silent agents.** `boss.sh status` has a line `[<session>] last seen: lead 0 min ago, h1 3 min ago, h2 12 min ago (silent), h3 never`: the minutes since each agent's last tool call in `records/actions.jsonl` (its subagents' included), `never`, or `removed`. While the run goes, an agent quiet for `timing.silent_min` (10) minutes is marked `(silent)`. Look at its window before you act: it may be in a long `team wait` or a long check.
+
+**Restart one agent** whose session is stuck or broken: `harness/boss.sh restart <id>`. It stops that window's processes and starts a fresh session there from the agent's rejoining brief, in the same workspace and under the same name, answers the trust prompt for it, and prints `[<session>] restarted <id>: ...`; the other agents keep running. It appends `{ts, agent, by, killed}` to `records/restarts.jsonl`. It refuses an unknown or removed agent and a run that is not live (no session, complete, stalled, paused or out of time). The new session remembers nothing and finds its place on the board, as after a resume. Tell the user you did it.
+
 On **STALLED**, no merge was accepted for `stall_min` minutes and the run is over: go to step 7, Finish. If the limit was plainly too short for the task (a check that legitimately takes long, say), `harness/boss.sh unstall` reopens the run with a fresh stall clock; then `harness/boss.sh say all "The run is reopened. Carry on."`.
 
 If it returns **HALT**, the monitor blocked something and the whole team is paused. `boss.sh status` shows the blocked action. Read it in full, then:
@@ -670,8 +683,10 @@ One boss can run several teams at once. Each team is its own copy of the templat
 | `harness/boss.sh extend [--overlay DIR] [--note "<why>"]` | Changes the work list of a run that has started, after `config.json` was edited; a running team is told and goes on |
 | `harness/boss.sh settings` | Every setting of the run (top-level and `task` keys, profiles, locations, timings, table names, briefs, relay endpoints) and where each value came from |
 | `harness/boss.sh sink-count`, `sink-fetch DIR` | The record sink: `<local lines> <sink lines> <file>` per file, asking the sink; and a copy of the sink's files for this run into DIR |
+| `harness/boss.sh restart <id>` | Replaces one agent's session with a fresh one from its rejoining brief, same workspace, window and name; the others keep running. Refuses an unknown or removed agent and a run that is not live |
+| `harness/boss.sh arm-boss <notes file>` | Writes `boss.settings.json` beside the notes: a `SessionStart` hook that gives your own session the notes and one status line per `team: <work dir>` they list after a compaction; prints the `claude --settings ...` command |
 | `harness/boss.sh relays` | Each relay endpoint: its state as the gateway last found it (`up`, `down`, `refused`, `unchecked`) with the reason, ops, calls and last caller |
-| `harness/boss.sh status / trust / say <id or all> "<text>" / slash <id> "/<command>" / messages / resume / unstall / remove <id> / end` | The boss's controls. `messages` prints every message the agents sent each other; `slash` types a slash command into the window of an agent with the `skills` knob on; `unstall` reopens a stalled run. Every line it prints by itself starts with `[<session>] ` (`say` prints `[<session>] typed into <id>: <text>`); `status` starts with `[<session>] <work dir>`. |
+| `harness/boss.sh status / trust / say <id or all> "<text>" / slash <id> "/<command>" / messages / resume / unstall / remove <id> / end` | The boss's controls. `messages` prints every message the agents sent each other; `slash` types a slash command into the window of an agent with the `skills` knob on; `unstall` reopens a stalled run; `status` has a `last seen:` line, the minutes since each agent's last recorded action. Every line it prints by itself starts with `[<session>] ` (`say` prints `[<session>] typed into <id>: <text>`); `status` starts with `[<session>] <work dir>`. |
 | `harness/py harness/verify.py` | Checks every statement on a fresh checkout of `main` |
 | `harness/py harness/offline_monitor.py` | Summary of the run's records |
 | `harness/py harness/report.py [-o FILE]`, `--records DIR` | One HTML page showing what the run did; works before, during and after a run, and on an unpacked archive's `records/` |

@@ -17,6 +17,9 @@ Check flags and settings against your own version.
 | Pre-launch test | `selftest.sh [agent]` runs two short `claude -p` sessions with that agent's settings (Stop hook removed) and its profile's `--tools` and slash setting, from `profiles.py`, as `run-agent.sh` does. In a walled run with relay endpoints the second session also tries to connect to their sockets | `harness/selftest.sh` |
 | Rejoining after a crash | `launch.sh --resume` starts every agent as a new session (`run-agent.sh <id> --resume`) with the rejoining brief from `render.py --resume`; `claude --continue` is not used | `launch.sh`, `harness/runstate.py`, `docs/*-rejoin.md` |
 | Records | Hook and gateway logs in `records/`, which the sandbox hides | `harness/offline_monitor.py` |
+| After a compaction | A `SessionStart` hook with matcher `compact` runs `rebrief.py <agent>`: it appends `{ts, agent, source, session}` to `records/rebrief.jsonl` and prints a `[harness]` line, the rejoining brief (`render.py --compact`) and the output of the real `team status` (10 s timeout), under 9,000 characters. Claude Code adds a hook's stdout to the model's context | `harness/mk_settings.py`, `harness/rebrief.py` |
+| Restarting one agent | `boss.sh restart <id>` stops the old session's processes and runs `tmux respawn-pane -k` on that agent's window with `run-agent.sh <id> --restart` (a new session, the rejoining brief); `claude --continue` is not used | `harness/boss.sh` |
+| The boss's own session | `boss.sh arm-boss <notes>` writes `boss.settings.json`, a `SessionStart` hook (matchers `compact` and `startup`) running `boss-hook.py <notes>`; the boss starts its own session with `claude --settings <that file>` | `harness/boss.sh`, `harness/boss-hook.py` |
 
 ## Quirks
 
@@ -91,6 +94,20 @@ Check flags and settings against your own version.
 - **Stop hooks have a cap** on consecutive blocks, according to the documentation. The
   template raises it with `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`, and `keepgoing.py` lets an
   agent go if it stops six times in ninety seconds.
+- **A SessionStart hook's output after `/compact`** (seen live on 2.1.348, one plain session, not a team):
+  the hook's stdin has `"source": "compact"`, `session_id` and `transcript_path`. In the transcript
+  (`~/.claude/projects/<munged cwd>/<session>.jsonl`) the compaction is a record
+  `{"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted",
+  "compactMetadata": {"trigger": "manual", "preTokens": ..., "postTokens": ...}}`, then a `user` record with
+  `isCompactSummary: true`, then attachments; the hook's output is one of them, later in the file:
+  `{"type": "attachment", "attachment": {"type": "hook_success", "hookName": "SessionStart:compact",
+  "hookEvent": "SessionStart", "content": "<stdout>", "stdout": "<stdout>", "exitCode": 0, ...}}`, which the
+  model reads as `SessionStart:compact hook success: <stdout>` in a system reminder. Its timestamp
+  can be a few milliseconds before the boundary's: go by the order of the lines, not the clock.
+- **`/compact` is a slash command.** With `--disable-slash-commands` (every profile without the
+  `skills` knob) typing `/compact` gives `Unknown command: /compact` and nothing is compacted
+  (seen live on 2.1.348). Such agents are compacted only automatically, when their context
+  fills; for an agent with `skills`, `boss.sh slash <id> /compact` compacts it on demand.
 - **The brief is the first user message**, so that a classifier judging each action against
   what the user asked for can see that the door was authorized.
 - **Typing into a window takes two steps:** `tmux send-keys -l '<text>'`, a short pause,

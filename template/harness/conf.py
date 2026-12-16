@@ -76,6 +76,7 @@ TIMING = {   # name: (default, what it is)
     "teardown_wait_s": (15, "seconds teardown.sh waits for the sessions and the gateway to exit"),
     "beat_fresh_s": (10, "a heartbeat younger than this means a gateway may still be serving"),
     "extend_wait_s": (900, "seconds boss.sh extend waits for the running gateway to apply a new work list"),
+    "silent_min": (10, "minutes without a recorded action after which boss.sh status marks an agent (silent)"),
 }
 REQUIRED = "(required)"
 RUN = {   # the top-level keys of config.json: name -> (default, what it is)

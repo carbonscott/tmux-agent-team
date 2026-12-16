@@ -1,0 +1,65 @@
+#!/bin/bash
+# rebrief: after a compaction, a SessionStart hook (matcher compact) puts the agent's rejoining
+# brief and a `team status` digest back into its context, and records it in records/rebrief.jsonl.
+# The hook is run here as Claude Code runs it: the command from the agent's settings file, the
+# hook's JSON on stdin, against the real gateway.
+. "$(dirname "$0")/../lib.sh"
+hookcmd() { python3 -c "
+import json, sys
+h = json.load(open(sys.argv[1]))['hooks']['SessionStart']
+print(json.dumps([(e.get('matcher'), [x['command'] for x in e['hooks']]) for e in h]) if sys.argv[2] == 'all' else h[0]['hooks'][0]['command'])" "$W/harness/settings/$1.json" "${2:-cmd}"; }
+fire() { echo "{\"session_id\": \"$2\", \"transcript_path\": \"/x.jsonl\", \"cwd\": \"$W/ws/$1\", \"hook_event_name\": \"SessionStart\", \"source\": \"compact\"}" | sh -c "$(hookcmd "$1")"; }
+
+mk_workdir lead h1 h2; setup_wd; launch >/dev/null 2>&1
+check "every agent's settings carry one SessionStart hook, matcher compact" '^\[\["compact", \[".*/harness/rebrief\.py h1"\]\]\]$' hookcmd h1 all
+check "the lead's runs rebrief.py lead" 'rebrief\.py lead$' hookcmd lead
+
+start_gateway
+out=$(fire h1 sess-1); first=$(cd "$W" && python3 harness/render.py h1 --resume | head -1)
+[ "$(head -1 <<<"$out")" = "[harness] Your context was compacted. Your brief and the run's status follow." ] \
+  && ok "the output opens with the [harness] line" || no "the output opens with the [harness] line" "$(head -3 <<<"$out")"
+[ "$(sed -n 3p <<<"$out")" = "$first" ] && ok "then the rejoining brief's first line" || no "then the rejoining brief's first line" "$(sed -n 3p <<<"$out")"
+check "the brief says why: a compaction" 'Your session.s context was compacted' echo "$out"
+check "a team status digest follows the brief" '## The run now \(`team status`\)' echo "$out"
+check "the digest is the gateway's own answer" 'done on main \(0/3\)' echo "$out"
+check "the digest comes after the brief" '^ok$' python3 -c "import sys; t = sys.stdin.read(); print('ok' if t.index('Why you are rejoining') < t.index('## The run now') else 'no')" <<<"$out"
+n=$(wc -c <<<"$out"); [ "$n" -lt 9100 ] && ok "the output is under Claude Code's limit ($n characters)" || no "the output is under Claude Code's limit" "$n"
+check "records/rebrief.jsonl has the line: agent, source, session" '"agent": "h1", "source": "compact", "session": "sess-1"' tail -1 "$W/records/rebrief.jsonl"
+check "the status went through the gateway as h1" '"agent": "h1".*"op": "status"|"op": "status".*"agent": "h1"' grep '"status"' "$W/records/gateway.jsonl"
+check "the lead's hook gives the lead's brief" '^You are `lead`, the lead' sh -c "$(declare -f hookcmd fire); W='$W'; fire lead sess-2 | sed -n 3p"
+check "and its own record line" '"agent": "lead", "source": "compact", "session": "sess-2"' tail -1 "$W/records/rebrief.jsonl"
+check "the record's ts is a number" '^ok$' python3 -c "import json; d = json.loads(open('$W/records/rebrief.jsonl').read().splitlines()[-1]); print('ok' if isinstance(d['ts'], float) else d)"
+
+# a paused team: the digest carries the gateway's own refusal
+python3 -c "import json,time; json.dump(dict(ts=time.time(), agent='h2', tool='Bash', reason='probe'), open('$W/state/HALT','w'))"
+check "a pause shows in the digest" 'TEAM PAUSED' fire h1 sess-3
+rm -f "$W/state/HALT"
+
+# no gateway: the digest says so, the brief and the record are still there
+stop_gateway
+t0=$(date +%s); out=$(fire h2 sess-4); t=$(( $(date +%s) - t0 ))
+check "without a gateway the digest says it did not answer" 'did not answer `team status` within 10 s' echo "$out"
+[ "$t" -lt 30 ] && ok "and the hook still ends in time (${t} s)" || no "and the hook still ends in time" "${t} s"
+check "the brief is still given" '^You are `h2`, a helper' sed -n 3p <<<"$out"
+check "and the record still written" '"agent": "h2", "source": "compact"' tail -1 "$W/records/rebrief.jsonl"
+echo '' | sh -c "$(hookcmd h1)" >/dev/null 2>&1
+check "an empty stdin is recorded with source null, not lost" '"agent": "h1", "source": null' tail -1 "$W/records/rebrief.jsonl"
+rm -f "$W"/ws/*/.gw/req/*.json
+check "offline_monitor.py counts the briefs given back" 'briefs given back after a compaction \(rebrief.py\): 5' sh -c "cd '$W' && python3 harness/offline_monitor.py"
+
+# a brief too long for one hook's output is cut, and says so
+python3 -c "open('$W/docs/helper.md','a').write('\n## Padding\n\n' + 'word ' * 4000 + '\n')"
+start_gateway
+out=$(fire h1 sess-5); n=$(wc -c <<<"$out")
+[ "$n" -le 9001 ] && ok "a long brief is cut to fit ($n characters)" || no "a long brief is cut to fit" "$n"
+check "the cut is marked" 'the brief is cut here' echo "$out"
+check "and the digest is kept whole" 'done on main \(0/3\)' echo "$out"
+stop_gateway
+
+# the other two reasons for a rejoining brief
+check "--restart: the brief says the boss restarted this session alone" 'The boss restarted your session alone' sh -c "cd '$W' && python3 harness/render.py h1 --restart"
+check "--resume: the brief says the whole run was resumed" 'The whole run was interrupted and has now been resumed' sh -c "cd '$W' && python3 harness/render.py lead --resume"
+check "the three share their first line" '^1$' sh -c "cd '$W' && for v in --resume --restart --compact; do python3 harness/render.py h1 \$v | head -1; done | sort -u | wc -l"
+refute "a first brief has no 'Why you are rejoining'" 'Why you are rejoining' sh -c "cd '$W' && python3 harness/render.py h1"
+check "claude-code.md says how the hook's output shows in a transcript" 'hookName": "SessionStart:compact' cat "$REPO/references/claude-code.md"
+finish

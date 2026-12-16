@@ -1,8 +1,12 @@
-"""Print an agent's brief with the team and task filled in. usage: render.py <agent> [--resume | --takeover]
+"""Print an agent's brief with the team and task filled in.
+usage: render.py <agent> [--resume | --restart | --compact | --takeover]
 
 With --resume it prints the brief for an agent that rejoins an interrupted run: the opening
 paragraph of docs/<role>-rejoin.md replaces the brief's first paragraph, and each of its
 sections replaces the brief's section with the same heading. The rest is the usual brief.
+--restart (boss.sh restart: this one agent's session was replaced) and --compact (rebrief.py:
+the session's context was compacted) print the same rejoining brief; the three differ only in
+the closing section "Why you are rejoining".
 With --takeover it does the same with docs/<role>-takeover.md, for a new team that starts where
 an earlier one stopped (launch.sh --relaunch, or a board that already holds an earlier team's
 tables). The briefs are files named in config.json "briefs"; the board's table names and the
@@ -32,7 +36,17 @@ def split(t):
     return parts[0], [(p.split("\n", 1)[0], p) for p in parts[1:]]
 
 
-variant = "rejoin" if "--resume" in sys.argv[2:] else "takeover" if "--takeover" in sys.argv[2:] else None
+WHY = {   # the rejoining brief's last section: why this agent is rejoining
+    "--resume": "The whole run was interrupted and has now been resumed: every agent that was not removed is "
+                "rejoining with you, each as a fresh session. The time the run was down has been given back.",
+    "--restart": "The boss restarted your session alone: you are a fresh session, and the rest of the team kept "
+                 "running. Nothing about the run itself changed.",
+    "--compact": "Your session's context was compacted: Claude Code replaced the conversation so far with a "
+                 "summary. The rest of the team kept running. Trust the board, `team status` and your "
+                 "workspace over your memory of the summary.",
+}
+why = next((a for a in sys.argv[2:] if a in WHY), None)
+variant = "rejoin" if why else "takeover" if "--takeover" in sys.argv[2:] else None
 if variant:
     head, secs = split(text)
     new_head, new_secs = split(open(conf.brief("%s_%s" % (role, variant))).read())
@@ -156,4 +170,6 @@ if RELAYS and _relay(cfg, agent):
              "redirect it into your workspace to keep it. `team relay help` shows every flag; exit\n"
              "status 69 means that machine cannot be used right now: tell the lead.\n"
              % (" (sooner where a machine's limit is lower)" if min(limits) < 100 else "", upto))
+if why:
+    tail += "\n## Why you are rejoining\n\n" + WHY[why] + "\n"
 print(text.rstrip("\n") + "\n" + tail)
