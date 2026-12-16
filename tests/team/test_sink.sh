@@ -161,6 +161,23 @@ spec = importlib.util.spec_from_file_location("judge", sys.argv[1]); j = importl
 spec.loader.exec_module(j); print(j.sink_diff(sys.argv[2], sys.argv[3]))
 PY
 check "sink-fetch refuses records/ itself"              'outside records/' sh -c "cd '$W' && harness/boss.sh sink-fetch '$W/records'"
+# fixes-1 #9: fetch checks every file name the sink returns against the store's own rule
+python3 - "$SOCKD/evil.sock" > "$SOCKD/evil.log" 2>&1 <<'PY' & EVPID=$!
+import json, os, socket, sys
+s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(5)
+while True:
+    c, _ = s.accept(); req = json.loads(c.makefile().readline())
+    ans = {"ok": True, "id": req["id"], "files": {"../escaped.jsonl": 1, "actions.jsonl": 1}} if req["op"] == "count" else \
+          {"ok": True, "id": req["id"], "lines": ["x"], "count": 1}
+    c.sendall((json.dumps(ans) + "\n").encode()); c.close()
+PY
+wait_for 10 test -S "$SOCKD/evil.sock"
+cp "$W/config.json" "$TOP/config.keep"; setcfg record_sink "{\"socket\": \"$SOCKD/evil.sock\"}"
+mkdir -p "$TOP/evil/out"
+out=$(cd "$W" && python3 harness/sink.py fetch "$TOP/evil/out" 2>&1); rc=$?
+check "fetch refuses a sink that names ../escaped.jsonl" "fetch refused: the sink named 1 file\(s\) that are not plain file names: '../escaped.jsonl'" echo "$out"
+[ $rc -ne 0 ] && [ ! -e "$TOP/evil/escaped.jsonl" ] && [ -z "$(ls "$TOP/evil/out")" ] && ok "  and writes nothing, inside the folder or outside it" || no "  and writes nothing" "rc=$rc $(ls -R "$TOP/evil")"
+cp "$TOP/config.keep" "$W/config.json"; kill $EVPID 2>/dev/null; wait $EVPID 2>/dev/null
 
 # a local file cut short after shipping: the shipper stops shipping it, and says so
 unship
@@ -211,7 +228,20 @@ cp "$RH/record-sink/runs/$(RUN)/actions.jsonl" "$W/records/actions.jsonl"    # u
 # ... and says how many lines are not there when the sink is down
 touch "$SOCKD/remote/down"; act z1
 out=$(cd "$W" && ./teardown.sh --purge 2>&1)
+rc=$?
 check "teardown with the sink down says how many lines are not on it" 'record sink: 1 of [0-9]+ lines in records/ are NOT on the sink \(actions.jsonl 1\): .*ssh exit 255' echo "$out"
+# fixes-1 #9: a failed flush stops --purge (and --archive) before anything is deleted
+check "and stops before purging, saying why and how to go on" 'teardown.sh --purge stopped here: the record sink does not hold every line' echo "$out"
+check "  naming --force"                                '--purge --force' echo "$out"
+refute "  and deletes nothing"                          'runtime files deleted' echo "$out"
+[ $rc -ne 0 ] && ok "  and exits non-zero" || no "  and exits non-zero" "rc=$rc"
+[ -s "$W/state/sink.json" ] && [ -s "$W/state/sink_run" ] && ok "  state/sink.json and state/sink_run are kept" || no "  state/sink.json and state/sink_run are kept"
+mkdir -p "$TOP/arch"; out=$(cd "$W" && ./teardown.sh --archive "$TOP/arch" 2>&1); rc=$?
+check "--archive stops the same way"                    'teardown.sh --archive stopped here' echo "$out"
+refute "  and writes no archive"                        'archived:' echo "$out"
+[ -d "$W/records" ] && [ $rc -ne 0 ] && ok "  and keeps records/" || no "  and keeps records/" "rc=$rc"
+out=$(cd "$W" && ./teardown.sh --purge --force 2>&1)
+check "--force goes on, and says so"                    '--force: going on with --purge although the sink does not hold every line' echo "$out"
 check "and then does what it was asked"                 'runtime files deleted' echo "$out"
 check "a second teardown has nothing to send"           'record sink: nothing to send' sh -c "cd '$W' && ./teardown.sh"
 mkdir -p "$W/state" "$W/records"; echo x > "$W/state/sink_run"; shipper; sleep 1; rm -rf "$W/state" "$W/records"

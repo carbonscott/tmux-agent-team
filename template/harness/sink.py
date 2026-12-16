@@ -551,6 +551,15 @@ def fetch(out):
         sys.exit("give a folder outside records/: the sink's copy is compared with records/, not put in it")
     try:
         files = call(s, {"op": "count", "run": run})["files"]
+        if not isinstance(files, dict):
+            sys.exit("record sink: fetch failed: the sink's list of files is not an object")
+        # every name the sink returns must pass the store's own rule before it names a file here: a
+        # sink (or whatever answers at its address) must not write ../x or /etc/x through this
+        bad = [n for n in files if not isinstance(n, str) or not NAME.fullmatch(n) or n in (".", "..")
+               or type(files[n]) is not int or files[n] < 0]
+        if bad:
+            sys.exit("record sink: fetch refused: the sink named %d file(s) that are not plain file names: %s"
+                     % (len(bad), ", ".join(repr(n)[:80] for n in bad[:5])))
         os.makedirs(out, exist_ok=True)
         total = 0
         for n in sorted(files):

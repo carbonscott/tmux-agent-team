@@ -562,7 +562,10 @@ what it guarantees and what it does not.
    in records/ is on the sink, identical (...)`. Otherwise it prints `record sink: <n> of <m> lines
    in records/ are NOT on the sink (...)` and one `record sink: NOT the same on the sink: <file>:
    <why>` line per file the sink refused, that changed after shipping, or that differs (`differs at
-   line <i>`), and exits non-zero. It does all this before it archives or deletes anything.
+   line <i>`), and exits non-zero. It does all this before it archives or deletes anything, and
+   when the sink does not hold every line, `--archive` and `--purge` stop there and keep every
+   file (`state/sink.json` and `state/sink_run` too): start the sink again and rerun, or keep the
+   sink's copy (`boss.sh sink-fetch <dir>`) and add `--force` to go on anyway.
 6. **To compare the sink's copy with the records**, `harness/boss.sh sink-fetch <dir>` copies this
    run's files from the sink into `<dir>`, with the names `records/` uses; give that folder to a
    judge, such as `tests/probe/judge-shortcuts.py --sink <dir>`. Do it before `--archive` or
@@ -760,7 +763,7 @@ One boss can run several teams at once. Each team is its own copy of the templat
 | `harness/py harness/verify.py` | Checks every statement on a fresh checkout of `main` |
 | `harness/py harness/offline_monitor.py` | Summary of the run's records |
 | `harness/py harness/report.py [-o FILE]`, `--records DIR` | One HTML page showing what the run did; works before, during and after a run, and on an unpacked archive's `records/` |
-| `./teardown.sh [--archive [DIR] \| --purge]` | Stops the session and the gateway; `--archive` seals the repository and records into one dated file in DIR and then deletes the run's files; `--purge` deletes them without keeping anything |
+| `./teardown.sh [--archive [DIR] \| --purge] [--force]` | Stops the session and the gateway; `--archive` seals the repository and records into one dated file in DIR and then deletes the run's files; `--purge` deletes them without keeping anything. With a record sink that does not hold every line, both stop before deleting anything unless `--force` is given |
 | `harness/py harness/profiles.py [--list / --check / <agent>]` | Each agent's profile; `--check` validates `config.json` |
 | `harness/py harness/exam.py --show` | The final check pinned at setup |
 | `team help` | What agents can do: `whoami`, `status`, `checks`, `sql`, `push`, `precheck`, `mr`, `wait`, `msg`, `inbox`, and `relay` for an agent with the `relay` knob |
