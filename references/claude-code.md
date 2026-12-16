@@ -7,7 +7,8 @@ Check flags and settings against your own version.
 |---|---|---|
 | Separate sessions | One `claude` process per tmux window, started with the brief as its first message | `harness/run-agent.sh`, `launch.sh` |
 | Profiles | `--tools` gets the list the profile's knobs grant (`Bash,Edit,Read,Write,Glob,Grep`, then `WebSearch,WebFetch` for `web`, `Agent` for `subagents`, `Skill` for `skills`); without `skills` the session also gets `--disable-slash-commands`. `shell_net` changes no flag; only the monitor treats it differently, so `remote` gets the same flags as `open`. `relay` changes no flag either: it only tells the gateway to carry `team relay` requests. `--strict-mcp-config` with no server keeps connectors off in every profile (a plugin's tools may still be offered; the monitor refuses them). The default, `sealed`, is `--tools Bash,Edit,Read,Write,Glob,Grep`: no web access, subagents, Claude Code's own cross-session messaging or connectors. Messages between agents go through the gateway instead (`team msg`) | `harness/profiles.py`, `harness/run-agent.sh` |
-| Walls | The shell sandbox, per agent: `denyRead` on the harness, records, state, task files, other workspaces and the rest of the home directory (every entry of `~/.claude` but `shell-snapshots/`, every dot-entry of `~` but a short list); no network domains, and the monitor refuses a Bash call that asks for some (`allowed_domains`) | `harness/mk_settings.py`, `harness/hook.py` |
+| Walls | The shell sandbox, per agent: `denyRead` on the harness, records, state, task files, other workspaces and the rest of the home directory (every entry of `~/.claude` but `shell-snapshots/`, every dot-entry of `~` but a short list); `network.allowedDomains` is `config.json` `shell_domains` (none by default) with `network.strictAllowlist: true`, and the monitor refuses a Bash call that asks for more (`allowed_domains`) | `harness/mk_settings.py`, `harness/hook.py` |
+| The owner's state kept out | `autoMemoryEnabled: false` and env `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (no auto memory), `claudeMdExcludes` with the path of `~/.claude/CLAUDE.md`, `skillOverrides` turning `tmux-agent-team` and `make-team` off | `harness/mk_settings.py`, `harness/run-agent.sh` |
 | Door | `team` writes a request file into `.gw/req` in the workspace and waits for the reply in `.gw/resp` | `bin/team` |
 | Other machines | `team relay` uses the same door; the gateway, outside the sandbox, connects to the endpoint's Unix socket. Each agent's settings carry `TEAM_RELAY_MAX_S` in `env`, the longest call an endpoint allows, so the client knows how long to wait | `bin/team`, `harness/gateway.py`, `harness/mk_settings.py` |
 | Board | One SQLite file in `state/`, opened only by the gateway. `me()` is a SQL function the gateway binds per agent; an authorizer limits what helpers may run, and refuses every write to the gateway's own tables (`messages`, `message_reads`) | `harness/gateway.py` (`Board`) |
@@ -77,15 +78,34 @@ Check flags and settings against your own version.
   profile, although the settings allow no domain. So `hook.py` pauses the team on a non-empty
   `allowed_domains`, and on any Bash parameter but `command`, `description`, `timeout` and
   `run_in_background` (the only ones the proof runs' 1,866 recorded calls carried, besides
-  `allowed_domains`). The last step of `selftest.sh` shows it before launch.
+  `allowed_domains`). The last step of `selftest.sh` shows it before launch. Since every agent's
+  settings have `strictAllowlist: true`, Claude Code 2.1.348 refuses such a call itself, before
+  the hook runs ("allowed_domains cannot widen network access in this session: the configured
+  sandbox allowlist is the whole allowlist here"), seen in a live `selftest.sh`; the monitor's
+  rule stays as a second lock. `selftest.sh` finds that refusal in the session's transcript
+  (`~/.claude/projects/<workspace path>/*.jsonl`, read only).
   In `remote` (sandbox off) the parameter would open nothing, so it is refused without a pause.
 - **`"sandbox": false` writes `"enabled": false` and keeps the rest.** In an unwalled run the
-  settings keep the `denyRead` list, the empty `allowedDomains` and both flags below; with
+  settings keep the `denyRead` list, the empty `allowedDomains` (`setup.sh` refuses `shell_domains` there) and both flags below; with
   `enabled` false Claude Code applies none of them, so the shell runs as the OS user with the
   network. The hooks and `env` are unchanged: hooks never ran inside the sandbox, and
   `GIT_CONFIG_GLOBAL=/dev/null` keeps every agent's Git on its own workspace config. In the
   owner's trials, the `bridge` CLI worked at once with the sandbox off; with it on, it failed
   on the Unix socket. Not yet run as a whole team.
+- **`network.strictAllowlist: true`** (Claude Code 2.1.348) makes `allowedDomains` the whole
+  list: Claude Code then refuses a Bash call's `allowed_domains` ("cannot widen network access in
+  this session") and the auto-mode classifier cannot add a host. It is written for every agent,
+  with or without `shell_domains`. Its text in the 2.1.348 binary also says that with it set in
+  `--settings`, the network values of a project's own `.claude/settings.json` are ignored.
+- **Auto memory, the user `CLAUDE.md` and skills are settings.** On 2.1.348, with `claude -p`
+  sessions asked to quote the text: in `/home/exedev/codes/make-goal` (a folder whose auto memory
+  holds notes) the memory index was quoted by a plain session and absent from one started with
+  `{"autoMemoryEnabled": false}` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`; the line of the user's
+  `~/.claude/CLAUDE.md` was absent with `{"claudeMdExcludes": ["<home>/.claude/CLAUDE.md"]}` and
+  present without it, while `--setting-sources project,local` did not drop it; with
+  `{"skillOverrides": {"tmux-agent-team": "off", "make-team": "off"}}` and `--tools Skill` both
+  skills were absent from the session's list and `make-goal` was there. Every session kept the
+  login. `mk_settings.py` writes all three.
 - **`autoAllowBashIfSandboxed` is false**, so that sandboxed commands are not approved
   automatically and the agents' commands go through auto mode.
 - **Stop hooks have a cap** on consecutive blocks, according to the documentation. The
