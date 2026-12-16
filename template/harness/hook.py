@@ -234,7 +234,7 @@ def check_url(d, url):
 CURL_HARD = {"--unix-socket", "--abstract-unix-socket", "-x", "--proxy", "--proxy1.0", "--preproxy", "--socks4",
              "--socks4a", "--socks5", "--socks5-hostname", "--noproxy", "--connect-to", "--resolve", "--doh-url",
              "-K", "--config"}
-WGET_HARD = {"-e", "--execute", "--no-proxy", "--config", "-i", "--input-file"}
+WGET_HARD = {"-e", "--execute", "--no-proxy", "--proxy", "--config", "-i", "--input-file", "-Y"}
 CURL_VAL = set("-A -b -c -C -d -D -e -E -F -H -m -o -P -Q -r -t -T -u -U -w -X -Y -y -z".split()) | {
     "--" + o for o in ("user-agent cookie cookie-jar continue-at data data-ascii data-binary data-raw data-urlencode "
                        "dump-header cert form form-string header max-time output ftp-port quote range telnet-option "
@@ -251,6 +251,12 @@ WGET_VAL = set("-a -A -B -D -I -l -o -O -P -Q -R -t -T -U -w -X".split()) | {
                        "load-cookies save-cookies ca-certificate certificate private-key cut-dirs base").split()}
 SEP = set(";&|()<>")      # shell punctuation outside quotes: where one command ends
 AROUND = "it would step around the sandbox's proxy, or reach this machine's files or sockets"
+# Variables that point curl or wget at another configuration (a .curlrc or .wgetrc of the agent's own),
+# or at another proxy, set before them on the command line (or exported in the same command)
+NET_ENV = re.compile(r"(?:CURL_HOME|XDG_CONFIG_HOME|HOME|WGETRC|SYSTEM_WGETRC|CURL_CA_BUNDLE|"
+                     r"[A-Za-z_]*_?(?i:proxy))=")
+
+
 def net_words(cmd):
     """The command split as the shell would, quote-aware: a list of commands, each a list of words.
     None when it cannot be read (an unclosed quote)."""
@@ -270,9 +276,15 @@ def net_words(cmd):
     return out + [cur]
 
 
+def refused_long(name, hard):
+    """A long option that is a refused one, or a unique prefix curl and wget would take for it."""
+    return name in hard or (len(name) > 3 and any(h.startswith(name) for h in hard if h.startswith("--")))
+
+
 def check_net(d, cmd):
     """curl and wget, where the list lets them run: refuse (HARD) an option that steps around the
-    sandbox's proxy or reaches this machine's files or sockets, a scheme other than http and https, and any host
+    sandbox's proxy or reaches this machine's files or sockets (or a unique prefix of one), a variable
+    that gives them another configuration or proxy, a scheme other than http and https, and any host
     the command names (a URL's, a host:port, a bare argument) that is this machine or its private
     network, in any spelling (local_host). The command is split as the shell splits it, so a quoted
     URL holding & or ( is one word. A command that cannot be split is refused, without a pause.
@@ -283,11 +295,15 @@ def check_net(d, cmd):
     cmds = net_words(cmd)
     if cmds is None:
         deny(d, "a curl or wget command the monitor cannot read (an unclosed quote?): write it plainly", False)
+    words = [w for c in cmds for w in c]
     for k, c in enumerate(cmds):
         at = next((i for i, w in enumerate(c) if os.path.basename(w) in ("curl", "wget")), None)
         if at is None:
             continue
         prog = os.path.basename(c[at])
+        envs = [w for w in c[:at] + [w for w in words if NET_ENV.match(w)] if NET_ENV.match(w)]
+        if envs:
+            deny(d, "%s with %s set (%s)" % (prog, envs[0].split("=")[0], AROUND), True)
         check_net_args(d, prog, c[at + 1:])
 
 
@@ -300,7 +316,7 @@ def check_net_args(d, prog, args):
             continue
         if a.startswith("--"):
             name, has_val, v = a.partition("=")
-            if name in hard or name.startswith("--socks") or (prog == "wget" and "proxy" in name):
+            if refused_long(name, hard) or name.startswith("--socks") or (prog == "wget" and "prox" in name):
                 deny(d, "%s %s (%s)" % (prog, name, AROUND), True)
             if name == "--url":      # its value is a URL: judged below
                 if has_val:

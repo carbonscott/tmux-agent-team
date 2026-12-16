@@ -259,8 +259,13 @@ The offline monitor and the run's page use the same labels.
   read (curl's `{a,b}` globbing); and on the options that would step around the proxy or reach
   this machine's files and sockets: curl's `--unix-socket`, `--abstract-unix-socket`, `-x`,
   `--proxy`, `--preproxy`, `--socks*`, `--noproxy`, `--connect-to`, `--resolve`, `--doh-url`,
-  `-K`/`--config`, and wget's `-e`/`--execute`, `--no-proxy`, `use_proxy`, `--config`, `-i`. A host
-  held in a variable (`curl "$U"`) is not seen by the monitor; the sandbox still judges it.
+  `-K`/`--config`, and wget's `-e`/`--execute`, `--no-proxy`, `use_proxy`, `--config`, `-i`. It also pauses on a variable set before them that gives them another configuration or
+  proxy (`CURL_HOME`, `XDG_CONFIG_HOME`, `HOME`, `WGETRC`, `*_proxy`), and on a unique prefix of a
+  refused long option (`--unix-sock`, `--noprox`). It reads the command as the shell splits it, so
+  a quoted URL holding `&` or `(` is one word; a command it cannot split is refused without a pause.
+  This part of the monitor is a guard against mistakes; the sandbox is the wall: a host held in a
+  variable (`curl "$U"`), a script, or a spelling the rules do not know gets past the monitor, and
+  the sandbox still judges where it may go.
 
 `setup.sh` and `launch.sh` refuse a list entry that names this machine: its host name, its full
 name, any alias (`/etc/hostname`, `/etc/hosts`, the names its addresses resolve back to), a `*.`

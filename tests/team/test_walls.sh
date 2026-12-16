@@ -149,6 +149,28 @@ check "a quoted URL with & aimed at this machine is still a HARD block" "$BLOCK"
 check 'and so is curl after && in $(...)' "$BLOCK" hook h1 Bash "$(jc 'echo x && y=$(curl -s http://0x7f000001/)')"
 check "a curl command with an unclosed quote is refused" 'Not available in this sandbox: a curl or wget command the monitor cannot read' hook h1 Bash "$(jc 'curl "https://pypi.org/')"
 halted && no "  without pausing the team" || ok "  without pausing the team"
+# fixes-2 C: the cheap ways around the option checks: unique prefixes, wget -Y, variables that give
+# curl or wget another configuration or proxy, and escaped command names
+while IFS= read -r c; do
+  check "with a list: $c is a HARD block" "$BLOCK" hook h1 Bash "$(jc "$c")"
+done <<'CMDS'
+curl --unix-sock /var/run/docker.sock http://x/
+curl --abstract-unix s http://x/
+curl --noprox '*' https://pypi.org/
+wget -Y off https://pypi.org/
+wget --no-prox https://pypi.org/
+wget --proxy=off https://pypi.org/
+CURL_HOME=. curl https://pypi.org/
+XDG_CONFIG_HOME=. curl https://pypi.org/
+HOME=. curl https://pypi.org/
+WGETRC=f wget https://pypi.org/
+env https_proxy=http://x:1 curl https://pypi.org/
+export ALL_PROXY=socks5://x:1; curl https://pypi.org/
+\curl http://localhost/
+"curl" http://localhost/
+cu''rl http://localhost/
+CMDS
+check "SKILL.md calls the option checks a guard against mistakes" 'a guard against mistakes; the sandbox is the wall' cat "$REPO/SKILL.md"
 mk_workdir lead h1 h2; setcfg shell_domains '["pypi.org", "example.com"]'; setup_wd
 for c in "ssh pypi.org" "scp x pypi.org:y" "sftp pypi.org" "rsync -a . pypi.org:x" "nc pypi.org 443"; do
   check "with a list: $c is still a HARD block" "$BLOCK" hook h1 Bash "{\"command\":\"$c\"}"
