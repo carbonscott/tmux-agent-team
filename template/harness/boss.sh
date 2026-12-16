@@ -45,9 +45,16 @@ trust() {
           p "$a: answered yes, started"; sent=${sent/ $a / }
         fi; continue;; esac
       if echo "$pane" | grep -q "trust this folder"; then
-        # the cursor may start on either answer: move it only when it is not on Yes
-        echo "$pane" | grep -qE '❯ *([0-9]+\. *)?Yes' || { tmux send-keys -t "=$S:=$a" Down; sleep 0.4; }
-        tmux send-keys -t "=$S:=$a" Enter; todo=${todo/ $a / }; sent="$sent$a "
+        # the cursor may start on either answer: move it Down until the line with ❯ says Yes, looking
+        # again after each move, and press Enter only then (never on "No, exit"); else try next round
+        k=0
+        while ! echo "$pane" | grep -qE '❯ *([0-9]+\. *)?Yes' && [ $k -lt 3 ]; do
+          tmux send-keys -t "=$S:=$a" Down; sleep 0.4; k=$((k+1))
+          pane=$(tmux capture-pane -p -t "=$S:=$a" 2>/dev/null)
+        done
+        if echo "$pane" | grep -q "trust this folder" && echo "$pane" | grep -qE '❯ *([0-9]+\. *)?Yes'; then
+          tmux send-keys -t "=$S:=$a" Enter; todo=${todo/ $a / }; sent="$sent$a "
+        fi
       elif echo "$pane" | grep -q "team-$a"; then
         p "$a: started without a prompt"; todo=${todo/ $a / }
       fi
