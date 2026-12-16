@@ -269,7 +269,7 @@ The offline monitor and the run's page use the same labels.
 
 `setup.sh` and `launch.sh` refuse a list entry that names this machine: its host name, its full
 name, any alias (`/etc/hostname`, `/etc/hosts`, the names its addresses resolve back to), a `*.`
-wildcard that covers one of them (`*.exe.xyz` on `indigo-galaxy.exe.xyz`), and a plain name that
+wildcard that covers one of them (`*.exe.xyz` on `<vm>.exe.xyz`), and a plain name that
 resolves (best effort, 2 s) to an address that is not public or is this machine's, and a wildcard
 under which names that wildcard DNS services answer (`localhost.<suffix>`, `127.0.0.1.<suffix>`, this
 machine's addresses under it, a random name) resolve to such an address (`*.nip.io`, `*.sslip.io`,

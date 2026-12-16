@@ -101,7 +101,7 @@ Check flags and settings against your own version.
   with or without `shell_domains`. Its text in the 2.1.348 binary also says that with it set in
   `--settings`, the network values of a project's own `.claude/settings.json` are ignored.
 - **Auto memory, the user `CLAUDE.md` and skills are settings.** On 2.1.348, with `claude -p`
-  sessions asked to quote the text: in `/home/exedev/codes/make-goal` (a folder whose auto memory
+  sessions asked to quote the text: in a project folder whose auto memory
   holds notes) the memory index was quoted by a plain session and absent from one started with
   `{"autoMemoryEnabled": false}` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`; the line of the user's
   `~/.claude/CLAUDE.md` was absent with `{"claudeMdExcludes": ["<home>/.claude/CLAUDE.md"]}` and
