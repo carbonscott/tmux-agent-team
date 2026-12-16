@@ -53,6 +53,13 @@ if variant:
     head = new_head.rstrip("\n") + "\n\n" + head.split("\n\n", 1)[1]
     new_secs = dict(new_secs)
     text = head + "".join(new_secs.get(h, s) for h, s in secs)
+# A line that starts with {ONLY_RESUME} is for a rejoining brief after --resume (the whole run was
+# interrupted, and helpers may not come back) and dropped from every other brief; one that starts with
+# {NOT_RESUME} is the opposite. The marker itself is never printed.
+text = "".join(l[len("{ONLY_RESUME}"):] if l.startswith("{ONLY_RESUME}") and why == "--resume" else
+               l[len("{NOT_RESUME}"):] if l.startswith("{NOT_RESUME}") and why != "--resume" else
+               "" if l.startswith(("{ONLY_RESUME}", "{NOT_RESUME}")) else l
+               for l in text.splitlines(True))
 removed = set(os.listdir(STATE + "/removed")) if os.path.isdir(STATE + "/removed") else set()
 
 # The check command. With task.checks, statements may each have their own: the brief then

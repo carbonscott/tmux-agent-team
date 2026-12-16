@@ -80,4 +80,17 @@ check "with no pane process to find, nothing else is stopped" "processes stopped
 check "the lead can be restarted too" "${T}restarted lead: " rs lead
 check "boss.sh usage lists restart" 'boss.sh restart <id>' bash "$B" help
 check "SKILL.md's command table lists restart" '^\| `harness/boss.sh restart <id>` \|' cat "$REPO/SKILL.md"
+
+# fixes-1 #7: reopening the claims of helpers that posted nothing within the grace time is for a resumed
+# run only; after a restart or a compaction the helpers never left
+rb() { ( cd "$W" && python3 harness/render.py lead "$@" ); }
+check "--resume: the lead reopens the claims of helpers that do not come back" 'posted nothing within [0-9]+ minutes' rb --resume
+check "--resume: then keeps the team moving as step 4" '^4\. \*\*Keep the team moving' rb --resume
+for v in --restart --compact; do
+  refute "$v: no step about helpers that did not come back" 'posted nothing within|does not come back' rb $v
+  check "$v: keeping the team moving is step 3" '^3\. \*\*Keep the team moving' rb $v
+done
+for v in --resume --restart --compact ""; do
+  refute "render.py lead ${v:-(first brief)}: no marker is printed" 'ONLY_RESUME|NOT_RESUME' rb $v
+done
 finish
