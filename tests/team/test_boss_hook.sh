@@ -60,4 +60,6 @@ out=$(bash "$WA/harness/boss.sh" arm-boss "$TOP/missing.md" 2>&1); rc=$?
 check "arm-boss without a notes file is refused" "^\[$SA\] refused: give the boss's notes file" echo "$out"
 [ $rc -eq 1 ] && ok "and exits 1" || no "and exits 1" "rc=$rc"
 check "boss.sh usage lists arm-boss" 'boss.sh arm-boss <notes>' bash "$WA/harness/boss.sh" help
+check "SKILL.md step 6 says how to arm the boss's session" 'harness/boss.sh arm-boss <work dir>/BOSS.md' cat "$REPO/SKILL.md"
+check "SKILL.md gives the team: line convention" 'team: <absolute path of its work directory>' cat "$REPO/SKILL.md"
 finish

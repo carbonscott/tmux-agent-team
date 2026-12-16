@@ -79,4 +79,5 @@ check "with no pane process to find, nothing else is stopped" "processes stopped
 [ ! -e "$W/state/stops.h2" ] && ok "the restarted agent's stop guard starts again" || no "the restarted agent's stop guard starts again"
 check "the lead can be restarted too" "${T}restarted lead: " rs lead
 check "boss.sh usage lists restart" 'boss.sh restart <id>' bash "$B" help
+check "SKILL.md's command table lists restart" '^\| `harness/boss.sh restart <id>` \|' cat "$REPO/SKILL.md"
 finish

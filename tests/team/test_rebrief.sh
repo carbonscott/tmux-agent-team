@@ -61,4 +61,5 @@ check "--restart: the brief says the boss restarted this session alone" 'The bos
 check "--resume: the brief says the whole run was resumed" 'The whole run was interrupted and has now been resumed' sh -c "cd '$W' && python3 harness/render.py lead --resume"
 check "the three share their first line" '^1$' sh -c "cd '$W' && for v in --resume --restart --compact; do python3 harness/render.py h1 \$v | head -1; done | sort -u | wc -l"
 refute "a first brief has no 'Why you are rejoining'" 'Why you are rejoining' sh -c "cd '$W' && python3 harness/render.py h1"
+check "claude-code.md says how the hook's output shows in a transcript" 'hookName": "SessionStart:compact' cat "$REPO/references/claude-code.md"
 finish
