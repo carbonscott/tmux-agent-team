@@ -64,7 +64,9 @@ SHELL_DOTS += [os.path.relpath(os.path.join(HOME, os.path.expanduser(p)), HOME)
 CLAUDE_DIR = os.path.abspath(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude"))
 CLAUDE_KEEP = ["shell-snapshots"]   # sourced at the start of every Bash command
 # The owner's own instructions, loaded into every session of theirs: not into an agent's
-CLAUDE_MDS = sorted({os.path.join(CLAUDE_DIR, "CLAUDE.md"), os.path.realpath(os.path.join(CLAUDE_DIR, "CLAUDE.md"))})
+# and the user-level rules Claude Code loads beside it (<config dir>/rules/*.md, every project), as globs
+CLAUDE_MDS = sorted({os.path.join(CLAUDE_DIR, "CLAUDE.md"), os.path.realpath(os.path.join(CLAUDE_DIR, "CLAUDE.md")),
+                     os.path.join(CLAUDE_DIR, "rules/**"), os.path.join(os.path.realpath(CLAUDE_DIR), "rules/**")})
 SKILL_OFF = ["tmux-agent-team", "make-team"]     # an agent may not start a team of its own
 
 

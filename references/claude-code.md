@@ -109,6 +109,17 @@ Check flags and settings against your own version.
   `{"skillOverrides": {"tmux-agent-team": "off", "make-team": "off"}}` and `--tools Skill` both
   skills were absent from the session's list and `make-goal` was there. Every session kept the
   login. `mk_settings.py` writes all three.
+- **`--setting-sources project,local`** (2.1.348) leaves the user's `~/.claude/settings.json` out
+  of a session; a `--settings` file still loads. Shown live: a session whose Bash ran
+  `echo "X${ANTHROPIC_CUSTOM_MODEL_OPTION}X"` (a variable set only in the user settings' `env`, unset
+  in the caller) printed the value without the flag and `XX` with it; with it, `selftest.sh` on a
+  fresh setup with two `shell_domains` printed every PASS line (the agent's sandbox, hooks and
+  `strictAllowlist` from its `--settings` file all held), and an interactive `--permission-mode auto`
+  session in tmux started in auto mode, ran a Bash command and kept the login, with no prompt but
+  the folder-trust one. `run-agent.sh` and `selftest.sh` pass it. The user `CLAUDE.md` is not a
+  settings source (see above): `claudeMdExcludes` keeps it out, and `<config dir>/rules/**` with it,
+  where Claude Code's documentation says user-level rules are loaded from (not live-tested: no
+  rules folder on this machine).
 - **`autoAllowBashIfSandboxed` is false**, so that sandboxed commands are not approved
   automatically and the agents' commands go through auto mode.
 - **Stop hooks have a cap** on consecutive blocks, according to the documentation. The

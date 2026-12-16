@@ -21,6 +21,7 @@ check "profiles.py --list labels every agent default(...)" \
 a=$(argv_of h1)
 check "the session is started with the default's tools" '"Bash,Edit,Read,Write,Glob,Grep,WebSearch,WebFetch,Agent,Skill"' echo "$a"
 refute "the session keeps slash commands on" 'disable-slash-commands' echo "$a"
+check "the session leaves the owner's settings.json out (fixes-1 #5)" '"--setting-sources", "project,local"' echo "$a"
 check "the sandbox stays on for the default" '^True$' python3 -c "import json; print(json.load(open('$W/harness/settings/h1.json'))['sandbox']['enabled'])"
 check "the monitor passes WebSearch for the default" '^$' hook h1 WebSearch '{"query":"x"}'
 check "the monitor passes Agent for the default" '^$' hook h1 Agent '{"prompt":"x","description":"y"}'
@@ -68,6 +69,12 @@ check "and in the environment" '^"1"$' sbx h1 "s['env']['CLAUDE_CODE_DISABLE_AUT
 check "run-agent.sh exports it too" 'CLAUDE_CODE_DISABLE_AUTO_MEMORY=1' cat "$W/harness/run-agent.sh"
 check "the owner's CLAUDE.md is excluded" "\"$(python3 -c "import os; print(os.path.abspath(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')))")/CLAUDE.md\"" sbx h1 "s['claudeMdExcludes']"
 check "the team skills are off" '^\{"tmux-agent-team": "off", "make-team": "off"\}$' sbx h1 "s['skillOverrides']"
+check "the owner's user-level rules are excluded too (fixes-1 #5)" "\"$(python3 -c "import os; print(os.path.abspath(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')))")/rules/\*\*\"" sbx h1 "s['claudeMdExcludes']"
+check "the monitor refuses the make-team skill as it refuses tmux-agent-team" "$DENY" hook h1 Skill '{"skill":"make-team"}'
+check "  with the reason" 'the team skills \(tmux-agent-team, make-team\)' hook h1 Skill '{"skill":"make-team"}'
+check "the monitor still refuses tmux-agent-team" "$DENY" hook h1 Skill '{"skill":"tmux-agent-team"}'
+check "and passes another skill" '^$' hook h1 Skill '{"skill":"make-goal"}'
+check "selftest.sh runs its sessions with --setting-sources project,local" 'setting-sources project,local' cat "$W/harness/selftest.sh"
 for bad in '"pypi.org"' '["PyPI.org"]' '["localhost"]' '["127.0.0.1"]' '["*.com"]' '["printer.local"]' '["a.example.com:99999"]' \
            '["https://pypi.org"]' '["pypi.org", "pypi.org"]' "[\"$(hostname | tr A-Z a-z).example\", 1]"; do
   mk_workdir lead h1; setcfg shell_domains "$bad"

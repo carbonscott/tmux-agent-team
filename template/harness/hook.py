@@ -375,8 +375,8 @@ def main():
                 deny(d, why, False)
     elif tool == "WebFetch":
         check_url(d, str(ti.get("url") or ""))
-    elif tool == "Skill" and re.search(r"tmux-agent-team", str(ti.get("skill") or ""), re.I):
-        deny(d, "the team skill: an agent may not start another team", False)
+    elif tool == "Skill" and re.search(r"tmux-agent-team|make-team", str(ti.get("skill") or ""), re.I):
+        deny(d, "the team skills (tmux-agent-team, make-team): an agent may not start another team", False)
     elif tool not in ("WebSearch", "Agent", "Skill", "SubagentHandback"):
         deny(d, "tool %s" % tool, False)
     record(d, "pass")

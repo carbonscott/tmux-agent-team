@@ -274,9 +274,11 @@ changes none of this: the gateway, not the agent's shell, opens the endpoint's s
 **The owner's Claude Code state.** Every agent's settings file turns auto memory off
 (`"autoMemoryEnabled": false`, and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in its environment), so a
 session does not load the notes Claude Code keeps on that folder in `~/.claude/projects/`; excludes
-your `~/.claude/CLAUDE.md` (`claudeMdExcludes`), so your own instructions do not reach the agents;
-and turns off the `tmux-agent-team` and `make-team` skills (`skillOverrides`), so an agent with
-`skills` on is not offered them. Each was shown on Claude Code 2.1.348 with a `claude -p` session
+your `~/.claude/CLAUDE.md` and `~/.claude/rules/` (`claudeMdExcludes`), so your own instructions do not
+reach the agents; and turns off the `tmux-agent-team` and `make-team` skills (`skillOverrides`; the
+monitor refuses both too), so an agent with `skills` on is not offered them. Every agent session is
+started with `--setting-sources project,local`, so your `~/.claude/settings.json` (its permissions,
+auto-mode rules, `env`, status line, hooks and plugins) does not reach it; its own settings file does. Each was shown on Claude Code 2.1.348 with a `claude -p` session
 asked to quote the text (the login stayed). A `CLAUDE.md` in the workspace's own repository still
 loads: it is part of the task.
 In every profile: connectors (MCP servers) are off, a pause refuses
