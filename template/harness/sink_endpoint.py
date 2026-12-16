@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """The record sink's endpoint for the socket form: it listens on a Unix socket and hands each
 request to sink_store.py on another machine, over ssh. The boss starts it before launch, from a
 folder outside the work directory, and names its socket in config.json "record_sink". It is not

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """The record sink: it keeps a copy of a run's records on another machine, where lines can only
 be added. It runs on that other machine: standard library only, Python 3.8 or newer, no setup.
 
