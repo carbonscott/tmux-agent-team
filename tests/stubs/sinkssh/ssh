@@ -1,0 +1,22 @@
+#!/bin/sh
+# Stub ssh for the record sink's tests (tests/team/test_sink.sh): it reaches no other machine. It
+# runs the remote command here, with sh, in $SINK_REMOTE_HOME (the "remote home"), passing stdin
+# through, and logs each command and its input (as one line) to $SINK_REMOTE_HOME/../ssh.log.
+# While $SINK_REMOTE_HOME/../down exists it fails as ssh does when the host cannot be reached (255).
+# -o options are skipped; "-O exit" (stop the control master) succeeds and does nothing.
+: "${SINK_REMOTE_HOME:?the tests set SINK_REMOTE_HOME}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) shift 2;;
+    -O) exit 0;;
+    -*) shift;;
+    *)  break;;
+  esac
+done
+host=$1; shift
+[ -e "$SINK_REMOTE_HOME/../down" ] && { echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255; }
+mkdir -p "$SINK_REMOTE_HOME"
+in=$(mktemp); cat > "$in"
+case "$*" in *sink_store.py\ request*) { printf '%s\t' "$host"; head -c 100000 "$in"; } >> "$SINK_REMOTE_HOME/../ssh.log";; esac
+cd "$SINK_REMOTE_HOME" && sh -c "$*" < "$in"; rc=$?
+rm -f "$in"; exit $rc

@@ -85,6 +85,8 @@ os.makedirs(R + "/harness/settings", exist_ok=True)
 private = private_paths()
 # the board's own files (and folder), when the board is not inside the state folder (a location that was given)
 board_out = conf.board_guard()
+SINK = conf.sink()
+board_out += conf.sink_private()     # config.json "record_sink": its token file is hidden too
 HOOK_S = int(conf.timing("hook_timeout_s"))
 for a in cfg["agents"]:
     others = [x for x in cfg["agents"] if x != a]
@@ -126,3 +128,6 @@ else:
     if RELAYS:
         print("WARNING: relay endpoints in an unwalled run: an agent's shell could connect to their sockets\n"
               "  directly (%s), so `team relay` then adds only the log." % ", ".join(sorted(RELAYS)))
+    if SINK:
+        print("WARNING: a record sink in an unwalled run: an agent's shell could reach it directly and add lines\n"
+              "  there that the harness did not write (it still cannot change a line the sink holds).")

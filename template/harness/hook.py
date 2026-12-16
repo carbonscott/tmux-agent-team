@@ -51,6 +51,7 @@ BOARD_OUT = conf.board_guard()
 
 SENSITIVE = [R + "/harness", RECDIR, STATE, R + "/task", HOME + "/.claude", HOME + "/.ssh",
              HOME + "/.config", HOME + "/.aws", "/run/user"] + ["%s/%s" % (WSDIR, a) for a in OTHERS] + BOARD_OUT
+SENSITIVE += conf.sink_private()     # the record sink's token file (config.json "record_sink")
 if os.environ.get("CLAUDE_CONFIG_DIR"):
     SENSITIVE.append(os.path.realpath(os.environ["CLAUDE_CONFIG_DIR"]))
 READ_OK = [WS, R + "/bin", R + "/docs", R + "/tools", _P["tools"], os.path.realpath(_P["tools"]), _P["central"]]
