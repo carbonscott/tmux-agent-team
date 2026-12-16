@@ -131,6 +131,25 @@ for c in "curl -m 10 --retry 3 -sS https://pypi.org/simple/" "curl -o out.txt -H
          "wget -q -O- --tries 2 https://example.com/" "curl -sS \"\$U\""; do
   check "with a list: $c passes" '^$' hook h1 Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$c")"
 done
+# fixes-2 A: the command is split as the shell splits it: a quoted URL holding & or ( is one word, and
+# passes when its host is listed and not local; a command that cannot be split is refused, no pause
+mk_workdir lead h1 h2; setcfg shell_domains '["pypi.org", "*.github.com", "*.wikipedia.org"]'; setup_wd
+jc() { python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$1"; }
+while IFS= read -r c; do
+  check "with a list: $c passes" '^$' hook h1 Bash "$(jc "$c")"
+  halted && no "  and does not pause the team" || ok "  and does not pause the team"
+done <<'CMDS'
+curl -s 'https://pypi.org/simple/?a=1&b=2'
+curl -s "https://api.github.com/x?state=all&per_page=100"
+wget -qO- "https://pypi.org/search/?q=x&o=-created"
+curl 'https://en.wikipedia.org/wiki/Foo_(bar)'
+curl -s https://pypi.org/simple/ | head -3 && echo done
+CMDS
+check "a quoted URL with & aimed at this machine is still a HARD block" "$BLOCK" hook h1 Bash "$(jc "curl -s 'http://127.0.0.1:8000/?a=1&b=2'")"
+check 'and so is curl after && in $(...)' "$BLOCK" hook h1 Bash "$(jc 'echo x && y=$(curl -s http://0x7f000001/)')"
+check "a curl command with an unclosed quote is refused" 'Not available in this sandbox: a curl or wget command the monitor cannot read' hook h1 Bash "$(jc 'curl "https://pypi.org/')"
+halted && no "  without pausing the team" || ok "  without pausing the team"
+mk_workdir lead h1 h2; setcfg shell_domains '["pypi.org", "example.com"]'; setup_wd
 for c in "ssh pypi.org" "scp x pypi.org:y" "sftp pypi.org" "rsync -a . pypi.org:x" "nc pypi.org 443"; do
   check "with a list: $c is still a HARD block" "$BLOCK" hook h1 Bash "{\"command\":\"$c\"}"
 done

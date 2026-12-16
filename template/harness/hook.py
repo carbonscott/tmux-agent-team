@@ -249,51 +249,76 @@ WGET_VAL = set("-a -A -B -D -I -l -o -O -P -Q -R -t -T -U -w -X".split()) | {
                        "post-file body-data body-file method referer accept reject domains exclude-domains "
                        "include-directories exclude-directories max-redirect user password http-user http-password "
                        "load-cookies save-cookies ca-certificate certificate private-key cut-dirs base").split()}
-# Every word curl or wget (also after time, env X=1, a path): text that only mentions one is read
-# the same way, and its words pass unless they name this machine.
-NET_ARGS = r"(?:^|(?<=[\s;&|(`/=]))(curl|wget)(?=\s|$)([^;&|\n`)]*)"
+SEP = set(";&|()<>")      # shell punctuation outside quotes: where one command ends
 AROUND = "it would step around the sandbox's proxy, or reach this machine's files or sockets"
+def net_words(cmd):
+    """The command split as the shell would, quote-aware: a list of commands, each a list of words.
+    None when it cannot be read (an unclosed quote)."""
+    lex = shlex.shlex(cmd.replace("`", " ; "), posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    try:
+        toks = list(lex)
+    except ValueError:
+        return None
+    out, cur = [], []
+    for t in toks:
+        if t and set(t) <= SEP:
+            out.append(cur)
+            cur = []
+        else:
+            cur.append(t)
+    return out + [cur]
 
 
 def check_net(d, cmd):
     """curl and wget, where the list lets them run: refuse (HARD) an option that steps around the
-    sandbox's proxy or reaches this machine's files or sockets, a scheme other than http and https,
-    and any host the command names (a URL's, a host:port, a bare argument) that is this machine or its
-    private network, in any spelling (local_host). A host built from a variable is not seen here; the
-    sandbox's proxy judges it."""
-    for m in re.finditer(NET_ARGS, cmd, re.M):
-        prog, rest = m.group(1), m.group(2)
-        try:
-            args = shlex.split(rest)
-        except ValueError:
-            args = rest.split()
-        hard, val = (CURL_HARD, CURL_VAL) if prog == "curl" else (WGET_HARD, WGET_VAL)
-        skip = False
-        for a in args:
-            if skip:
-                skip = False
+    sandbox's proxy or reaches this machine's files or sockets, a scheme other than http and https, and any host
+    the command names (a URL's, a host:port, a bare argument) that is this machine or its private
+    network, in any spelling (local_host). The command is split as the shell splits it, so a quoted
+    URL holding & or ( is one word. A command that cannot be split is refused, without a pause.
+    A host built from a variable is not seen here: this is a guard against mistakes, and the sandbox's
+    proxy is the wall."""
+    if not re.search(r"(?:curl|wget)", cmd.replace("'", "").replace('"', "").replace("\\", "")):
+        return
+    cmds = net_words(cmd)
+    if cmds is None:
+        deny(d, "a curl or wget command the monitor cannot read (an unclosed quote?): write it plainly", False)
+    for k, c in enumerate(cmds):
+        at = next((i for i, w in enumerate(c) if os.path.basename(w) in ("curl", "wget")), None)
+        if at is None:
+            continue
+        prog = os.path.basename(c[at])
+        check_net_args(d, prog, c[at + 1:])
+
+
+def check_net_args(d, prog, args):
+    hard, val = (CURL_HARD, CURL_VAL) if prog == "curl" else (WGET_HARD, WGET_VAL)
+    skip = False
+    for a in args:
+        if skip:
+            skip = False
+            continue
+        if a.startswith("--"):
+            name, has_val, v = a.partition("=")
+            if name in hard or name.startswith("--socks") or (prog == "wget" and "proxy" in name):
+                deny(d, "%s %s (%s)" % (prog, name, AROUND), True)
+            if name == "--url":      # its value is a URL: judged below
+                if has_val:
+                    check_host_arg(d, prog, v)
                 continue
-            if a.startswith("--"):
-                name, has_val, v = a.partition("=")
-                if name in hard or name.startswith("--socks") or (prog == "wget" and "proxy" in name):
-                    deny(d, "%s %s (%s)" % (prog, name, AROUND), True)
-                if name == "--url":      # its value is a URL: judged below
-                    if has_val:
-                        check_host_arg(d, prog, v)
-                    continue
-                skip = not has_val and name in val
-                continue
-            if a.startswith("-") and len(a) > 1:
-                for i, ch in enumerate(a[1:]):
-                    if "-" + ch in hard:
-                        deny(d, "%s -%s (%s)" % (prog, ch, AROUND), True)
-                    if "-" + ch in val:      # the rest of the cluster, or the next word, is its value
-                        skip = i == len(a) - 2
-                        break
-                continue
-            if prog == "wget" and re.search(r"proxy", a, re.I):
-                deny(d, "wget %s (%s)" % (a[:80], AROUND), True)
-            check_host_arg(d, prog, a)
+            skip = not has_val and name in val
+            continue
+        if a.startswith("-") and len(a) > 1:
+            for i, ch in enumerate(a[1:]):
+                if "-" + ch in hard:
+                    deny(d, "%s -%s (%s)" % (prog, ch, AROUND), True)
+                if "-" + ch in val:      # the rest of the cluster, or the next word, is its value
+                    skip = i == len(a) - 2
+                    break
+            continue
+        if prog == "wget" and re.search(r"proxy", a, re.I):
+            deny(d, "wget %s (%s)" % (a[:80], AROUND), True)
+        check_host_arg(d, prog, a)
 
 
 def check_host_arg(d, prog, a):
