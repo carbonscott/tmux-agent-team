@@ -109,7 +109,7 @@ fi
 
 # ---- J: a Bash call that asks for network (allowed_domains) or carries a parameter the monitor does not know
 if want J; then
-mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"h1": "research", "h2": "allied", "h3": "open"}'; setup_wd
+mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"lead": "sealed", "h1": "research", "h2": "allied", "h3": "open"}'; setup_wd
 NET='{"command":"python3 -c \"import urllib.request\"","description":"fetch","allowed_domains":["example.com"]}'
 for a in lead h1 h2 h3; do
   hook $a Bash "$NET" > "$TOP/out" 2>&1
@@ -137,7 +137,7 @@ fi
 
 # ---- K: a subagent can hand its result back on allied and open
 if want K; then
-mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"h1": "research", "h2": "allied", "h3": "open"}'; setup_wd
+mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"lead": "sealed", "h1": "research", "h2": "allied", "h3": "open"}'; setup_wd
 sub() { rm -f "$W/state/HALT"; echo "{\"tool_name\":\"SubagentHandback\",\"tool_input\":{\"message\":\"done\"},\"cwd\":\"$W/ws/$1\"$2}" | python3 "$W/harness/hook.py" "$1"; }
 IN=',"agent_id":"a1","agent_type":"web-fetch"'
 DENY='"permissionDecision": "deny"'
@@ -156,7 +156,7 @@ fi
 
 # ---- M: selftest.sh starts its sessions with the tested agent's profile, as run-agent.sh would
 if want M; then
-mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"h1": "research", "h2": "allied", "h3": "open"}'; setup_wd; fake_claude
+mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"lead": "sealed", "h1": "research", "h2": "allied", "h3": "open"}'; setup_wd; fake_claude
 argv_tools() { python3 -c "
 import json, sys
 for l in open(sys.argv[1]):
@@ -355,7 +355,7 @@ fi
 
 # ---- L3: boss.sh slash types a slash command, as it is, into an open agent's window
 if want L3; then
-mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"h1": "research", "h3": "open"}'; setup_wd; : > "$STUB_DIR/session"
+mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"lead": "sealed", "h1": "research", "h3": "open"}'; setup_wd; : > "$STUB_DIR/session"
 : > "$STUB_DIR/calls.log"
 check "L3 slash types the line into an open agent's window" 'typed into h3' sh -c "cd '$W' && harness/boss.sh slash h3 '/goal finish statement b, proven by its check'"
 check "L3 with no prefix" 'send-keys -t =[^ ]*:h3 -l /goal finish statement b, proven by its check$' cat "$STUB_DIR/calls.log"
@@ -378,7 +378,7 @@ fi
 
 # ---- L1, L2, L4: what the live profiles run measured, written down
 if want L; then
-mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"h1": "research", "h2": "allied", "h3": "open"}'; setup_wd
+mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"lead": "sealed", "h1": "research", "h2": "allied", "h3": "open"}'; setup_wd
 DENY='"permissionDecision": "deny"'
 for a in lead h1 h2 h3; do
   check "L4 the monitor refuses EndConversation ($a)" "$DENY" hook $a EndConversation '{}'

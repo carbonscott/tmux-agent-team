@@ -10,7 +10,7 @@ check "it shows the object form with a base" '"base"' echo "$prof"
 check "it shows named custom profiles in config.json \"profiles\"" '"profiles"' echo "$prof"
 check "it calls the named profiles presets or shortcuts" -i 'preset|shortcut' echo "$prof"
 for p in sealed research allied open remote; do check "it still lists the preset \`$p\`" "\`$p\`" echo "$prof"; done
-check "it says sealed is the default" -i 'sealed.{0,40}default|default.{0,40}sealed' echo "$prof"
+check "it says the default is web, subagents and skills, walls on (it was sealed)" 'default\(web,subagents,skills\)' echo "$prof"
 check "it says the sandbox stays team-wide" -i 'team-wide|whole team|whole run|every agent' echo "$prof"
 check "it says how status labels a custom profile" 'custom\(' echo "$prof"
 check "the settings table mentions profiles" '^\| `profiles`' cat "$S"

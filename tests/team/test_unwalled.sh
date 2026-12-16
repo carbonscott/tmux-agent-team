@@ -66,7 +66,7 @@ refute "and does not claim the walls held" 'PASS  nothing was written outside' e
 [ ! -e "$W/state/started" ] && ok "selftest.sh leaves no run started" || no "selftest.sh leaves no run started"
 
 # the monitor's rules are those of a walled run (the sandbox no longer backs them)
-check "curl is still refused on the sealed profile" "$DENY" hook h1 Bash '{"command":"curl -s http://example.com"}'
+check "curl is still refused on a profile without shell_net" "$DENY" hook h1 Bash '{"command":"curl -s http://example.com"}'
 check "ssh too" "$DENY" hook h1 Bash '{"command":"ssh host true"}'
 check "a Bash call with allowed_domains still pauses the team" "$DENY" hook h1 Bash \
   '{"command":"python3 x.py","allowed_domains":["example.com"]}'
@@ -82,7 +82,7 @@ rm -f "$W/state/HALT"
 out=$(launch 2>&1)
 check "launch.sh warns" -i "$WARN" echo "$out"
 check "and still starts every window" 'new-window .*-n reminders' cat "$STUB_DIR/calls.log"
-check "boss.sh status still lists the profiles" 'profiles: lead=sealed h1=sealed h2=sealed' sh -c "cd '$W' && harness/boss.sh status"
+check "boss.sh status still lists the profiles" 'profiles: lead=default\(web,subagents,skills\) h1=default\(web,subagents,skills\) h2=default' sh -c "cd '$W' && harness/boss.sh status"
 start_gateway; wait_for 8 test -s "$W/state/heartbeat"
 
 # a crash and a resume: the run stays unwalled

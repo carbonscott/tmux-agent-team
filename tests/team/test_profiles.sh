@@ -10,7 +10,7 @@ DENY='"permissionDecision": "deny"'
 fetch() { hook h1 WebFetch "{\"url\":\"$1\",\"prompt\":\"x\"}"; }
 halted() { [ -e "$W/state/HALT" ]; }
 
-mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"h1": "research", "h2": "allied", "h3": "open"}'; setup_wd
+mk_workdir lead h1 h2 h3; setcfg agent_profiles '{"lead": "sealed", "h1": "research", "h2": "allied", "h3": "open"}'; setup_wd
 
 # WebFetch: every way of writing "this machine" or "the private network" is refused
 for u in "http://2130706433/" "http://127.1/" "http://0x7f.0.0.1/" "http://[::1]/" "http://0.0.0.0:8000/" \

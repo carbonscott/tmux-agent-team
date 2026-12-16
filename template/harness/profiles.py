@@ -12,11 +12,14 @@ A profile is a set of five knobs (KNOBS):
   relay      `team relay`: the gateway forwards the agent's requests to every endpoint in config.json
              "relays". It grants no tool and is allowed with the sandbox on; no preset has it
 
-config.json gives a profile in "profile" (the team default, sealed if absent), in each value of
-"agent_profiles" (agent -> profile) and in each value of "profiles" (named custom profiles). A value
-is a name (a preset in PRESETS or a key of "profiles") or an object of knobs: an optional "base" (a
-name; sealed when absent) and any knob as true or false, which overrides the base. Anything else
-does not resolve: --check (and so setup.sh) refuses it, and the monitor grants such an agent nothing.
+config.json gives a profile in "profile" (the team default), in each value of "agent_profiles"
+(agent -> profile) and in each value of "profiles" (named custom profiles). An agent for which none
+is given gets DEFAULT: the knobs web, subagents and skills, plus relay when config.json "relays"
+names at least one endpoint (labelled default(web,subagents,skills) or default(...,relay)). The
+walls (the sandbox) stay on; everything else is open. A value is a name (a preset in PRESETS,
+"default", or a key of "profiles") or an object of knobs: an optional "base" (a name; sealed when
+absent) and any knob as true or false, which overrides the base. Anything else does not resolve:
+--check (and so setup.sh) refuses it, and the monitor grants such an agent nothing.
 
 The sandbox is team-wide (top-level "sandbox"), never a knob. The shell has no network unless
 shell_net is on and the sandbox is off; the monitor (hook.py) pauses the team on a Bash call that
@@ -42,9 +45,13 @@ PRESETS = {
     "open": ("web", "subagents", "skills"),
     "remote": ("web", "subagents", "skills", "shell_net"),
 }
+# The profile of an agent for which config.json gives none: everything but shell_net, with relay only
+# when there is an endpoint to use (an explicit relay knob without "relays" is refused by setup.sh)
+DEFAULT = "default"
+DEFAULT_KNOBS = ("web", "subagents", "skills")
 NAME_RE = re.compile(r"[a-z][a-z0-9_-]*")   # always used with fullmatch: "$" would let "reader\n" through
 # Names no custom profile may take: the presets, and the words a label uses for something else
-RESERVED = ("custom", "invalid")
+RESERVED = ("custom", "invalid", DEFAULT)
 # load_cfg() puts here the keys config.json gives twice (json keeps only the last, silently):
 # problems() refuses them and resolve() resolves nothing while any is present.
 DUPS = "__duplicate_keys__"
@@ -57,7 +64,8 @@ class ProfileError(ValueError):
 
 
 SETTINGS = {   # the config.json keys this module owns: name -> (default, what it is); conf.RUN lists them
-    "profile": ("sealed", "what every agent may use: a preset, a name in profiles, or a knob object"),
+    "profile": (DEFAULT, "what every agent may use: a preset, a name in profiles, or a knob object; "
+                         "default is web, subagents, skills (and relay when relays names an endpoint)"),
     "agent_profiles": ({}, "per-agent exceptions to profile: {agent: profile}"),
     "profiles": ({}, "named custom profiles, each a knob object"),
 }
@@ -101,7 +109,13 @@ def profile_of(cfg, agent):
     ap = cfg.get("agent_profiles")
     if isinstance(ap, dict) and agent in ap:
         return ap[agent]
-    return cfg.get("profile", "sealed")
+    return cfg.get("profile", DEFAULT)
+
+
+def default_knobs(cfg):
+    """The knobs of DEFAULT: web, subagents and skills, and relay when "relays" names an endpoint."""
+    r = cfg.get("relays")
+    return set(DEFAULT_KNOBS) | ({"relay"} if isinstance(r, dict) and r else set())
 
 
 def _custom(cfg):
@@ -116,10 +130,12 @@ def _knobs_of(cfg, value, seen):
     if isinstance(value, str):
         if value in PRESETS:
             return set(PRESETS[value])
+        if value == DEFAULT:
+            return default_knobs(cfg)
         custom = _custom(cfg)
         if not NAME_RE.fullmatch(value) or value in RESERVED or value not in custom:
-            raise ProfileError("profile %s is neither a preset (%s) nor a name in \"profiles\""
-                               % (json.dumps(value), ", ".join(PRESETS)))
+            raise ProfileError("profile %s is neither a preset (%s), %s, nor a name in \"profiles\""
+                               % (json.dumps(value), ", ".join(PRESETS), DEFAULT))
         if value in seen:
             raise ProfileError("profiles %s form a cycle of bases" % " -> ".join(seen + [value]))
         return _knobs_of(cfg, custom[value], seen + [value])
