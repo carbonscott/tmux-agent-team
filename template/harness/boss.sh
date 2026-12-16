@@ -55,7 +55,7 @@ trust() {
     [ -z "${todo// /}" ] && [ -z "${sent// /}" ] && break; sleep 1
   done
   for a in $sent; do p "$a: answered, but the session was not seen running: look at the window"; done
-  [ -n "${todo// /}" ] && p "still starting, run again:$todo"
+  [ -n "${todo// /}" ] && p "still starting, run again:$todo"; true   # every agent answered: exit 0
 }
 case "${1:-status}" in
   status) p "$R"
@@ -80,7 +80,12 @@ if json.load(open(sys.argv[1])).get("sandbox", True) is False:
           [ -e "$STATE/removed/$2" ] && { p "refused: $2 has been removed"; exit 1; }
           "$R/harness/py" -c 'import sys; s = sys.argv[1]; sys.exit(0 if s.startswith("/") and s.isprintable() else 1)' "${3:-}" ||
             { p "refused: give one line of printable text that starts with /, such as \"/<command> ...\""; exit 1; }
-          tmux send-keys -t "=$S:=$2" -l "$3"; sleep 0.5; tmux send-keys -t "=$S:=$2" Enter; p "typed into $2: $3";;
+          # Claude Code filters its command menu as the text arrives; an Enter sent before the menu has caught
+          # up picks whatever entry was first (a live run got /auto-mode-setup for /compact). So wait until
+          # the pane shows the whole command, and a moment more, before Enter (at most about 4 s).
+          tmux send-keys -t "=$S:=$2" -l "$3"
+          for i in 1 2 3 4 5 6; do sleep 0.5; tmux capture-pane -p -t "=$S:=$2" 2>/dev/null | grep -qF -- "$3" && break; done
+          sleep 1; tmux send-keys -t "=$S:=$2" Enter; p "typed into $2: $3";;
   say)    if [ "$2" = all ]; then for a in $(cfg agents); do say "$a" "$3"; done; else say "$2" "$3"; fi;;
   resume) "$R/harness/py" -c "
 import json,time
