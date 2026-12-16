@@ -162,11 +162,13 @@ wait_for 15 sh -c "cd '$W' && harness/boss.sh status | grep -q 'NOT SHIPPED any 
 check "and the sink keeps the lines as they were sent"  '^2 rebrief.jsonl$' sh -c "python3 '$ST' count --dir '$RH/record-sink/runs' --run '$(RUN)' | grep rebrief"
 cp "$TOP/fetched/rebrief.jsonl" "$W/records/rebrief.jsonl"     # put it back for the flush below
 
-# teardown flushes: the shipper stopped, lines written after it
-unship; stop_gateway
+# teardown flushes: it stops the shipper, however it was started, then sends what came after it
+stop_gateway; unship; shipper; sleep 1
 for i in 8 9; do act "y$i"; done
 echo '{"late": true}' > "$W/records/restarts.jsonl"
 out=$(cd "$W" && ./teardown.sh 2>&1)
+kill -0 "$SHPID" 2>/dev/null && no "teardown.sh stops the shipper (started here by a relative path)" || ok "teardown.sh stops the shipper (started here by a relative path)"
+wait "$SHPID" 2>/dev/null; SHPID=
 check "teardown.sh flushes: every line is on the sink"  'record sink: every line in records/ is on the sink \([0-9]+ lines in 6 files, run tat-' echo "$out"
 counted && ok "after teardown, every file has the same count on both sides" || no "after teardown, every file has the same count on both sides" "$(cd "$W" && python3 harness/sink.py count)"
 check "teardown's flush sent the late file"             '^1 restarts.jsonl$' sh -c "python3 '$ST' count --dir '$RH/record-sink/runs' --run '$(RUN)' | grep restarts"
@@ -175,6 +177,11 @@ touch "$SOCKD/remote/down"; act z1
 out=$(cd "$W" && ./teardown.sh --purge 2>&1)
 check "teardown with the sink down says how many lines are not on it" 'record sink: 1 of [0-9]+ lines in records/ are NOT on the sink \(actions.jsonl 1\): .*ssh exit 255' echo "$out"
 check "and then does what it was asked"                 'runtime files deleted' echo "$out"
+check "a second teardown has nothing to send"           'record sink: nothing to send' sh -c "cd '$W' && ./teardown.sh"
+mkdir -p "$W/state" "$W/records"; echo x > "$W/state/sink_run"; shipper; sleep 1; rm -rf "$W/state" "$W/records"
+wait_for 10 sh -c "! kill -0 $SHPID" && ok "a shipper stops by itself once the run's state folder is gone" || no "a shipper stops by itself once the run's state folder is gone" "$(tail -3 "$TOP/ship.log")"
+refute "and does not make it again"                     . sh -c "ls -d '$W/state' 2>/dev/null"
+SHPID=
 rm -f "$SOCKD/remote/down"
 kill "$EPID" 2>/dev/null; wait "$EPID" 2>/dev/null; EPID=
 

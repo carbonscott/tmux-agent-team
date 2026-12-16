@@ -17,6 +17,7 @@ host=$1; shift
 [ -e "$SINK_REMOTE_HOME/../down" ] && { echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255; }
 mkdir -p "$SINK_REMOTE_HOME"
 in=$(mktemp); cat > "$in"
-case "$*" in *sink_store.py\ request*) { printf '%s\t' "$host"; head -c 100000 "$in"; } >> "$SINK_REMOTE_HOME/../ssh.log";; esac
+# one write per request, so that requests logged at the same time do not mix
+case "$*" in *sink_store.py\ request*) l=$(head -c 100000 "$in"); printf '%s\t%s\n' "$host" "$l" >> "$SINK_REMOTE_HOME/../ssh.log";; esac
 cd "$SINK_REMOTE_HOME" && sh -c "$*" < "$in"; rc=$?
 rm -f "$in"; exit $rc

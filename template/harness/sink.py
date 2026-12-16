@@ -2,7 +2,7 @@
 "record_sink", in order, where the sink keeps it and lines can only be added (sink_store.py).
 
   sink.py run            ship for as long as it runs: launch.sh starts it in the tmux window "sink"
-  sink.py flush          ship what is left, once, then say whether every line in records/ is on the
+  sink.py flush          stop the running shipper, ship what is left, once, then say whether every line in records/ is on the
                          sink (exit 0) or how many are not (exit 1). teardown.sh runs it, after the
                          team has stopped and before anything is archived or deleted
   sink.py check          ask the sink once and print one line (launch.sh)
@@ -44,7 +44,8 @@ import conf  # noqa: E402
 
 P = conf.paths()
 STATE, RECDIR = P["state"], P["records"]
-STATEFILE, RUNFILE, LOCKFILE = STATE + "/sink.json", STATE + "/sink_run", STATE + "/sink.lock"
+STATEFILE, RUNFILE, LOCKFILE, PIDFILE = (STATE + "/sink.json", STATE + "/sink_run", STATE + "/sink.lock",
+                                         STATE + "/sink.pid")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")     # the sink's rule for a file name
 BATCH_LINES, BATCH_BYTES, LINE_MAX = 1000, 1 << 20, 32 << 20
 SETTLE_S, POLL_S, BACKOFF_MAX_S, CALL_S = 3.0, 1.0, 15.0, 60.0
@@ -56,6 +57,10 @@ class SinkError(Exception):
 
 class Refused(Exception):
     """The sink refused a batch by its rules: sending it again will not help."""
+
+
+class Gone(Exception):
+    """The run's state folder is gone: it was purged or archived."""
 
 
 def now_s():
@@ -290,7 +295,8 @@ class Lock:
         self.wait, self.f = wait, None
 
     def __enter__(self):
-        os.makedirs(STATE, exist_ok=True)
+        if not os.path.isdir(STATE):
+            raise Gone()
         self.f = open(LOCKFILE, "a")
         end = time.time() + self.wait
         while True:
@@ -318,6 +324,8 @@ def daemon():
     s = need()
     run = run_id(make=True)
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+    with open(PIDFILE, "w") as f:      # sink.py flush stops this process first
+        f.write("%d\n" % os.getpid())
     say("shipping %s to the record sink (%s), run %s" % (RECDIR, where(s), run))
     wait, last_err = 0.0, None
     while True:
@@ -330,6 +338,9 @@ def daemon():
                 say("the sink answers again")
             wait, last_err = 0.0, None
             time.sleep(POLL_S)
+        except Gone:
+            say("the run's state folder is gone (put away or purged): stopping")
+            return 0
         except SinkError as e:
             wait = min(BACKOFF_MAX_S, max(1.0, wait * 2))
             if str(e) != last_err:
@@ -340,14 +351,32 @@ def daemon():
                     d = load()
                     d.update(error=str(e), error_at=time.time())
                     save(d)
-            except SinkError:
+            except (SinkError, Gone):
                 pass
             time.sleep(wait)
+
+
+def stop_daemon():
+    """Stop the shipper that runs for this run, however it was started (its pid is in state/sink.pid)."""
+    try:
+        pid = int(open(PIDFILE).read())
+        if pid != os.getpid() and "sink.py" in open("/proc/%d/cmdline" % pid).read():
+            os.kill(pid, signal.SIGTERM)
+            for _ in range(50):
+                if not os.path.exists("/proc/%d" % pid):
+                    break
+                time.sleep(0.1)
+    except (OSError, ValueError):
+        pass
 
 
 def flush():
     s = conf.sink()
     if not s:
+        return 0
+    stop_daemon()
+    if not os.path.isdir(STATE) or not os.path.isdir(RECDIR):
+        print("record sink: nothing to send (no records/ or state/ here)")
         return 0
     run = run_id(make=True)
     limit = s["flush_s"]
@@ -359,6 +388,9 @@ def flush():
                 d["run"] = run
                 one_round(s, d, run, final=True)
             err = None
+            break
+        except Gone:
+            err = "the run's state folder is gone"
             break
         except SinkError as e:
             err = str(e)
