@@ -1,6 +1,6 @@
 ---
 name: tmux-agent-team
-description: Set up and run a team of Claude Code agents in tmux. One lead plus helpers, each in its own tmux window and sandboxed workspace, coordinating only through a shared board and Git, with a merge job that accepts only work that passes the task's check. Gives the exact steps to describe a task, set up, test, launch, supervise and finish a run with the bundled template. Activate ONLY when the user explicitly invokes /tmux-agent-team or names this skill. Do NOT infer activation from a request to parallelize work or spawn subagents.
+description: Set up and run a team of Claude Code agents in tmux. One lead plus helpers, each in its own tmux window and sandboxed workspace, coordinating only through a shared board and Git, with a merge job that accepts only work that passes the task's check. Gives the exact steps to plan a task with the user, set up, test, launch, supervise and finish a run with the bundled template. Activate ONLY when the user explicitly invokes /tmux-agent-team or names this skill. Do NOT infer activation from a request to parallelize work or spawn subagents.
 argument-hint: <the goal, and the command that checks one piece of it>
 ---
 
@@ -10,7 +10,7 @@ You are the **boss**. You set the team up, start it, watch it, and check the res
 
 | Role | Who | Does |
 |---|---|---|
-| Boss | You | Describes the task, builds and starts the team, reviews pauses, verifies the result |
+| Boss | You | Plans the task with the user, builds and starts the team, reviews pauses, verifies the result |
 | Lead | One Claude Code session | Sets up the board, writes the orders, assigns work, keeps helpers moving. Does not do the work. |
 | Helpers | The other sessions | Read the orders, claim a task, do it, get it merged, report. Repeat. |
 
@@ -37,9 +37,29 @@ Your task's check may need tools of its own. They are installed during setup, wh
 
     cp -r <this skill's folder>/template <work dir> && cd <work dir>
 
-Everything below happens in the work directory. The template ships with a small example task and runs as it is. To try the example first, skip step 2.
+Everything below happens in the work directory. The template ships with a small example task and runs as it is. To try the example first, skip step 2: it needs no plan.
 
-### 2. Describe the task
+### 2. Plan the run
+
+Ask first: pages, or the conversation? Then plan in rounds, and write nothing before the user approves.
+
+Plan with the user before you set anything up. `references/pages.md` has the cards, the page conventions, the answer protocol and the serving steps; read it before the first page. The steps:
+
+1. **Ask first:** pages, or right here in the conversation? One line, in the conversation. Either is fine, and the answer holds for the draft and the approval too.
+2. **Interview in rounds.** Each round is one page, or the same cards in the conversation, and each card asks one question: choices to pick, a comment box, and your lean. Build each round from the answers before it, and never ask again what an earlier round settled. The rounds settle, in this order:
+   - the **statements**, and **each statement's check** (and whether a judge program, a script that prints PASS or FAIL, can do the checking);
+   - the **final check**, if one command should judge the whole result (see "The final check");
+   - the **team**: the agents, each one's profile, the model and the effort;
+   - the **time budget**: `budget_min` and `stall_min` (see "Time");
+   - whether the run's goal and plan are shared on the board (`journey`), where the records are shipped (`record_sink`), when the user has one, and **whether the user wants a /proof-report page at the finish** (see step 7). Ask for it now; step 7 makes it only when it was asked for here.
+3. **Pages come from the work directory.** The page folder is `plan.page/` in the work directory, served with `uv run <this skill's directory>/scripts/serve.py plan.page --until-sent`, in the background. The script is this skill's own copy of make-goal's page server and keeps its answer protocol (`answers.json` with `readable` and `done`, each sent round moved into `round-<n>/`). Tell the user the port, every link and the ssh line. A round ends when the server exits (Send) or the user says so; read `answers.json`, its `readable` field first. An unanswered card is not an answer.
+4. **End with a draft page** (or the same parts in the conversation): the statements and their checks, the team, the budget, the whole `task` block and every other key of `config.json` that changes, the `BOSS.md` that would be written, and an approval card.
+5. **Write nothing before the user approves.** No `config.json` edit, no `BOSS.md`, no files in `task/`. Only the page folder `plan.page/` may be written. Approval is the draft page sent with Approve chosen and nothing marked change, or a clear go-ahead in the conversation ("yes", "go", "write it"). A question, silence or "looks good but..." is not approval: revise and ask again. Approving a draft never launches the team.
+6. **Then write what was approved:** the settings into `config.json`, the plan and the decisions into `BOSS.md`, the task into `task/` (below).
+
+If the user hands you a complete plan (statements, checks, team and budget), skip the rounds but not the draft or the approval.
+
+#### The task: what the plan writes
 
 A task is a list of **statements** (pieces that can be checked one at a time) and one **check** command.
 
@@ -560,10 +580,11 @@ A team started with a plain `./launch.sh` on a board that an earlier team used (
 
 1. **Check the result yourself:** `harness/py harness/verify.py`. It clones `main` into a fresh directory, runs the check for every statement, confirms the frozen files are unchanged (since the seed, or since the last `boss.sh extend`), and runs the final check if the task has one. Every line must say PASS. Once the run is complete `main` is closed (the gateway refuses `team mr`), so what you check is what you hand back.
 2. **Review the records:** `harness/py harness/offline_monitor.py`. It lists every blocked or refused action, every failed board request and every rejected merge. Failed reads of `announce` at the very start are helpers arriving before the lead; they are harmless. `harness/boss.sh messages` prints what the agents said to each other with `team msg`; read it for pressure, coaching or work done outside the board. With `"relays"`, `offline_monitor.py` also counts the relay calls per agent and endpoint, refused apart from failed (`== relay calls`), and lists each refused one; every call itself is in `records/gateway.jsonl` (op `relay`).
-3. **Write the run's page:** `harness/py harness/report.py`. It writes one self-contained HTML page, `report.html` in the work directory (`-o FILE` for another place), and prints `report: <full path>` as its last line. The page shows how much is done, the running time (pauses and time down do not count), a timeline of the run to scale, every accepted and rejected merge, each agent's numbers and profile, and every pause, removal, resume, stall and message count. It also works during a run, as a fuller view than `boss.sh status`. Step 5 keeps the final page in the archive.
-4. **Hand back the result.** It is the `main` branch of `<work dir>/central.git`. For a run seeded with `task.seed_repo`, fetch it into that repository as a new branch, which touches no checked-out branch and pushes nothing: `git -C <repository> fetch <work dir>/central.git main:refs/heads/<new branch>`.
-5. **Stop the team and put the run away:** `./teardown.sh --archive [DIR]`. It stops everything, runs `verify.py` once more, writes one sealed file `team-archive-<session>-<YYYYmmdd>-<HHMMSS>.tar.gz` into DIR (default: the folder that holds the work directory), deletes the run's files from the work directory, and prints `archived: <full path>` as its last line. The file holds only `central.git` (the result: `git clone central.git <dir>`), `records/` (with `run.json`, the run's facts, and `report.html`, its page; `harness/py harness/report.py --records <unpacked>/records` rebuilds the page), `STATUS.txt`, whose first line says what the run came to, for example `abandoned run, stopped 2026-11-25 14:41:07 UTC, 4 of 7 done, not verified`, and your `BOSS.md` when there is one. It deletes nothing unless the file was written and read back, and it never deletes a board or a tools folder whose location was given. Its output says "nothing from this run is still running" once every agent session has exited. Agents stop by themselves within a minute or two of the finish, so there is no need to wait for them first. Relay endpoints are yours: stop their sessions after this step.
-6. **Report to the user:** whether every statement is done and how you checked, each pause and what you decided, each prompt you answered for them, which relay endpoints the agents used (the run's page, "Relay calls"), and anything still running. Give them the path of the page from step 3.
+3. **Write the run's page:** `harness/py harness/report.py`. It writes one self-contained HTML page, `report.html` in the work directory (`-o FILE` for another place), and prints `report: <full path>` as its last line. The page shows how much is done, the running time (pauses and time down do not count), a timeline of the run to scale, every accepted and rejected merge, each agent's numbers and profile, and every pause, removal, resume, stall and message count. It also works during a run, as a fuller view than `boss.sh status`. Step 6 keeps the final page in the archive.
+4. **If the user asked for it during planning, make a /proof-report page of the run.** Use it only then: a user who did not ask gets the run's page from step 3 and nothing more. Do it before the team is put away (step 6), while the run's files exist. It holds the proof the run already produced, not a new claim: the `verify.py` output (every statement and the final check, PASS or FAIL), the run's page (`report.html`: what was done, the time, the merges), and the records' summary (`offline_monitor.py`: every blocked or refused action, failed board request and rejected merge). Invoke the `proof-report` skill (`/proof-report`) with those three outputs as its evidence, and say what it left out. Keep the page where the user can find it, for example beside the archive file: the archive keeps `records/` and not this page.
+5. **Hand back the result.** It is the `main` branch of `<work dir>/central.git`. For a run seeded with `task.seed_repo`, fetch it into that repository as a new branch, which touches no checked-out branch and pushes nothing: `git -C <repository> fetch <work dir>/central.git main:refs/heads/<new branch>`.
+6. **Stop the team and put the run away**: `./teardown.sh --archive [DIR]`. It stops everything, runs `verify.py` once more, writes one sealed file `team-archive-<session>-<YYYYmmdd>-<HHMMSS>.tar.gz` into DIR (default: the folder that holds the work directory), deletes the run's files from the work directory, and prints `archived: <full path>` as its last line. The file holds only `central.git` (the result: `git clone central.git <dir>`), `records/` (with `run.json`, the run's facts, and `report.html`, its page; `harness/py harness/report.py --records <unpacked>/records` rebuilds the page), `STATUS.txt`, whose first line says what the run came to, for example `abandoned run, stopped 2026-11-25 14:41:07 UTC, 4 of 7 done, not verified`, and your `BOSS.md` when there is one. It deletes nothing unless the file was written and read back, and it never deletes a board or a tools folder whose location was given. Its output says "nothing from this run is still running" once every agent session has exited. Agents stop by themselves within a minute or two of the finish, so there is no need to wait for them first. Relay endpoints are yours: stop their sessions after this step.
+7. **Report to the user:** whether every statement is done and how you checked, each pause and what you decided, each prompt you answered for them, which relay endpoints the agents used (the run's page, "Relay calls"), and anything still running. Give them the path of the page from step 3, and of the proof-report page if you made one.
 
 **Archive or purge.** Archive by default, and always when any work is unverified or the run did not finish: the archive keeps the work and the audit, and nothing else. A run's files left in the work directory hold a stale board that a later session can mistake for live state, so do not leave them lying around either. Purge (`./teardown.sh --purge`) only a run with nothing worth keeping, such as a trial launch, or once its result has been handed back and checked elsewhere: it deletes the repository and the records for good. A plain `./teardown.sh` stops the run and keeps every file, for when you mean to look before deciding.
 
@@ -629,6 +650,7 @@ One boss can run several teams at once. Each team is its own copy of the templat
 
 ## More
 
+- `references/pages.md`: how the boss plans a run with the user, in rounds of pages or in the conversation: the cards to settle, the draft and the approval, the answer protocol. `scripts/serve.py` is the page server; `scripts/sample.page/` is a one-card page for its smoke test (`tests/team/test_pages.sh`).
 - `references/design.md`: why each part exists, what is enforced and what is only requested, and how to adapt the design to a different environment.
 - `references/claude-code.md`: which Claude Code feature implements each part, and its quirks.
 - `references/decisions/`: records of choices and the experiments behind them (`knobs.md`, `team-choice.md`, `relay.md`).
