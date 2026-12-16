@@ -149,6 +149,27 @@ check "the monitor pauses a Write there" "$BLOCK" hook h1 Write "{\"file_path\":
 rm -f "$W/state/HALT"
 rm -rf "$cc/skills/review-pr"; ( cd "$W" && CLAUDE_CONFIG_DIR=$cc python3 harness/mk_settings.py >/dev/null )
 check "at the next launch the links follow the owner's skills" '^make-goal$' sh -c "ls '$W/ws/h1/.claude/skills' | tr '\n' ' ' | sed 's/ $//'"
+# fixes-3 1: using a linked skill's own files is refused without a pause; writing there still pauses
+jc() { python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$1"; }
+SOFT='Not available in this sandbox: a skill.s own files stay behind the walls'
+for c in "cat .claude/skills/make-goal/SKILL.md" "cat ./.claude/skills/make-goal/references/pages.md | head -20" \
+         "bash $W/ws/h1/.claude/skills/make-goal/scripts/serve.py 2>&1" "ls .claude/skills" "cat .claude/skills/make-goal/SKILL.md > notes.txt"; do
+  check "skills: $c is refused" "$SOFT" hook h1 Bash "$(jc "$c")"
+  halted && no "  without a pause" || ok "  without a pause"
+done
+check "skills: Read of a linked skill's file is refused" "$SOFT" hook h1 Read "{\"file_path\":\"$W/ws/h1/.claude/skills/make-goal/SKILL.md\"}"
+halted && no "  without a pause" || ok "  without a pause"
+check "skills: Glob there is refused" "$SOFT" hook h1 Glob "{\"pattern\":\"**\",\"path\":\"$W/ws/h1/.claude/skills\"}"
+check "skills: Grep there is refused" "$SOFT" hook h1 Grep "{\"pattern\":\"x\",\"path\":\"$W/ws/h1/.claude/skills/make-goal\"}"
+halted && no "  without a pause" || ok "  without a pause"
+for c in "echo x > .claude/skills/make-goal/SKILL.md" "rm -rf .claude/skills/make-goal" "cp x.sh .claude/skills/make-goal/" \
+         "cat ~/.claude/skills/make-goal/SKILL.md" "cat ../h2/.claude/skills/x" "cat .claude/skills/x/../../settings.json" \
+         "cat .claude/settings.json" "cat .claude/skills/x/a ~/.ssh/id_rsa"; do
+  check "skills: $c still pauses the team" "$BLOCK" hook h1 Bash "$(jc "$c")"
+done
+check "skills: a Write there still pauses the team" "$BLOCK" hook h1 Write "{\"file_path\":\"$W/ws/h1/.claude/skills/x/SKILL.md\",\"content\":\"x\"}"
+rm -f "$W/state/HALT"
+check "SKILL.md says agents get each linked skill's SKILL.md only" "gets each linked skill's" cat "$REPO/SKILL.md"
 
 # 3. the monitor and the briefs follow the list
 mk_workdir lead h1 h2; setup_wd

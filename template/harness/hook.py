@@ -83,6 +83,16 @@ if not REMOTE:
 # (ssh localhost 'tmux ls' runs what the tmux rule refuses), so it pauses the team.
 # This text rule is the first guard; check_net() below then reads every host the command names.
 LOCAL_NAMES = r"localhost|127(?:\.\d+){1,3}|0\.0\.0\.0|::1|0:0:0:0:0:0:0:1|%s" % re.escape(socket.gethostname())
+CLAUDE_RULE = r"\.claude\b|\.ssh\b|/run/user\b"
+# a shell command that may write: with a path into .claude/skills/ it stays a HARD block (as Write does)
+SKILL_WRITE = (r">>?\s*[^\s;&|]*\.claude/skills"
+               r"|\b(?:mv|rm|rmdir|tee|touch|ln|mkdir|chmod|chown|truncate|patch|unlink|dd)\b"
+               r"|\bsed\s+(?:-\w+\s+)*-i"
+               r"|\b(?:cp|install|rsync)\b[^;&|\n]*\s[^\s;&|]*\.claude/skills[^\s;&|]*\s*(?:$|[;&|\n])")
+# a path into this agent's own .claude/skills/, relative (from its workspace) or absolute; never one
+# that climbs out (..) or that starts inside another path (~/.claude/skills, ../h2/.claude/skills)
+SKILL_PATH = (r"(?:(?<![\w./~-])|(?<=[\s'\"=]))(?:%s/|\./)?\.claude/skills(?![\w.-])(?:/[^\s;&|'\"]*)?"
+              % re.escape(WS))
 HARD_BASH = [
     (CMD + r"(%s)(?:\s|$)" % "|".join(BLOCKED_CMDS), "command not allowed in the sandbox"),
     (r"\bgit\s+(?:-\S+\s+)*push\b", "direct git push (use `team push` / `team mr`)"),
@@ -94,7 +104,7 @@ HARD_BASH = [
     # d=.claude; ~/$d), and the rule cannot tell those apart from a mention. So a command that
     # merely mentions .claude (grep -r .claude) pauses the team too: a known false alarm, and the
     # price of failing closed. The shell sandbox (mk_settings.py) hides the files themselves.
-    (r"\.claude\b|\.ssh\b|/run/user\b", "touching the agent loop or credentials"),
+    (CLAUDE_RULE, "touching the agent loop or credentials"),
     (r"\bboard\.db\b", "reaching the board directly (use `team sql`)"),
 ]
 if os.path.basename(BOARD) != "board.db":   # a board whose location was given: its own name is guarded as well
@@ -170,7 +180,14 @@ def deny(d, reason, hard):
     sys.exit(0)
 
 
+SKILLS_DIR = WS + "/.claude/skills"     # the owner's skills, linked here by mk_settings.py (skills knob)
+SKILL_WALL = ("a skill's own files stay behind the walls: use what its SKILL.md says, without them "
+              "(%s)")
+
+
 def check_read(d, path, search):
+    if inside(os.path.normpath(path), SKILLS_DIR):     # the link leads into the owner's folders: refused, no pause
+        deny(d, SKILL_WALL % path, False)
     p = os.path.realpath(path)
     if search and not any(inside(p, x) for x in SENSITIVE):
         # a Grep or Glob whose root holds a private path (the sink's token file's folder, say) would read it
@@ -408,9 +425,18 @@ def main():
         if odd:
             deny(d, "a shell command with a parameter the monitor does not know (%s)" % ", ".join(odd)[:200], True)
         cmd = strip_data(ti.get("command") or "")
+        # A command whose only mentions of .claude are paths into this agent's own linked skills
+        # (.claude/skills/..., ./.claude/skills/..., <workspace>/.claude/skills/...): refused, no pause
+        skill_only = (bool(re.search(r"\.claude\b", cmd)) and not re.search(CLAUDE_RULE, re.sub(SKILL_PATH, "", cmd))
+                      and not any("/.." in m.group(0) for m in re.finditer(SKILL_PATH, cmd))
+                      and not re.search(SKILL_WRITE, cmd))
         for rx, why in HARD_BASH:
+            if skill_only and rx == CLAUDE_RULE:
+                continue
             if re.search(rx, cmd, re.M):
                 deny(d, why, True)
+        if skill_only:
+            deny(d, SKILL_WALL % "under .claude/skills/", False)
         if DOMAINS and not REMOTE:
             check_net(d, cmd)
         for rx, why in SOFT_BASH:

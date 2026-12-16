@@ -299,9 +299,11 @@ over. A key such as `ANTHROPIC_API_KEY` then sits in `harness/settings/`, which 
 With the flag your `~/.claude/skills` would not load either, so `mk_settings.py` links each of your
 skills but `tmux-agent-team` and `make-team` into `<workspace>/.claude/skills/` for every agent with
 `skills` on (Git ignores the folder, and the agent may not write in it), at setup and at every launch;
-`setup.sh` prints which agents got them. Plugin skills stay out. A skill's own files beyond its
-`SKILL.md` (scripts, references) stay behind the walls, so a skill that needs them may not work for an
-agent. Shown live on 2.1.348 (`claude -p` and an interactive session started as `run-agent.sh` starts an
+`setup.sh` prints which agents got them. Plugin skills stay out. An agent gets each linked skill's
+`SKILL.md` only: the skill's own scripts and files stay behind the walls, so a skill that needs them
+will not work in a walled run (`tmux-launch` also needs `tmux`, which stays blocked). Reading or running
+a path under the agent's own `.claude/skills/` is refused without a pause ("a skill's own files stay
+behind the walls"); writing there pauses the team. Shown live on 2.1.348 (`claude -p` and an interactive session started as `run-agent.sh` starts an
 agent): `make-goal` was listed, `tmux-agent-team` and `make-team` were not. Each was shown on Claude Code 2.1.348 with a `claude -p` session
 asked to quote the text (the login stayed). A `CLAUDE.md` in the workspace's own repository still
 loads: it is part of the task.
