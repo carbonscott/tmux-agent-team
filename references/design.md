@@ -207,7 +207,9 @@ keep the team and the boss oriented:
   only) and `central.git`, in the hook's process. It does not go through the agent's door: an agent
   interrupted in the middle of `team wait` still holds its door, and a `team status` sent through it
   waited behind the wait until the hook's 10 s ran out (seen in a live run, a lead compacted after
-  Escape). The whole stays under 9,000 characters, below Claude Code's 10,000 for one hook;
+  Escape). When the gateway's heartbeat (`state/heartbeat`) is older than `timing.beat_fresh_s` or
+  missing, the digest ends with a `GATEWAY SILENT` line, since a text read from files looks live
+  whether or not a gateway serves them. The whole stays under 9,000 characters, below Claude Code's 10,000 for one hook;
   the opening paragraph, "Why you are rejoining", Limits and the digest (2,000 characters at most)
   are always kept whole, and a brief too long loses whole middle sections instead, with a marker
   that names them and says which board table holds the lead's orders. Each time it runs it appends `{ts, agent, source, session}`

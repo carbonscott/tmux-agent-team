@@ -1746,7 +1746,18 @@ def status_view(agent):
                         % (h.get("agent"), h.get("reason")))
     if is_removed(agent):
         return OVER, "You have been removed from the team by the boss. Stop working."
-    return status_answer(agent, Board(agent))
+    code, text = status_answer(agent, Board(agent))
+    # This text is read from files: say so when no gateway is serving them (its beat is old or missing)
+    try:
+        age = time.time() - float(open(STATE + "/heartbeat").read())
+    except (OSError, ValueError):
+        age = None
+    fresh = float(conf.timing("beat_fresh_s"))
+    if age is None or age > fresh:
+        text += ("\nGATEWAY SILENT: the gateway has not beaten for %s, so it may be down and `team` may not "
+                 "answer. Tell the boss if `team status` does not answer." %
+                 ("ever" if age is None else "%d s" % age))
+    return code, text
 
 
 # -------------------------------------------------------------------- serve
