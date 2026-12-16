@@ -41,6 +41,7 @@ out=$(BOSS_START_WAIT_S=15 bash "$LB" 2>&1); rc=$?
 [ $rc -eq 0 ] && ok "a start confirmed by the hook exits 0" || no "a start confirmed by the hook exits 0" "rc=$rc $out"
 check "it arms the notes first" "^\[$S\] wrote $W/boss.settings.json: a SessionStart hook" echo "$out"
 refute "without the arm-boss hint to start claude by hand" 'start the boss session with:' echo "$out"
+refute "nor its hint to run launch-boss.sh (this is launch-boss.sh)" 'or hand the run to a new boss session' echo "$out"
 check "boss.settings.json has the hook for startup, compact, resume and clear" '^compact,startup,resume,clear .*/harness/boss-hook\.py .*/BOSS\.md$' python3 -c "
 import json; h = json.load(open('$W/boss.settings.json'))['hooks']['SessionStart']
 print(','.join(e['matcher'] for e in h), h[0]['hooks'][0]['command'])"

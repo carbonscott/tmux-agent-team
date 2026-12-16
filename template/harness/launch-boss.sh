@@ -51,7 +51,7 @@ fi
 
 # 1. arm the notes
 out=$(bash "$R/harness/boss.sh" arm-boss "$notes" 2>&1) || { echo "$out"; exit 1; }
-grep -v 'start the boss session with\|or carry on its last conversation' <<<"$out"
+grep -v 'start the boss session with\|or carry on its last conversation\|or hand the run to a new boss session' <<<"$out"
 settings=$(dirname "$notes")/boss.settings.json
 log=$(dirname "$notes")/boss-hook.jsonl
 before=$( [ -f "$log" ] && wc -l < "$log" || echo 0 )
