@@ -286,7 +286,7 @@ WGET_VAL = set("-a -A -B -D -e -i -I -l -o -O -P -Q -R -t -T -U -w -X -Y".split(
 SEP = set(";&|()<>")      # shell punctuation outside quotes: where one command ends
 AROUND = "it would step around the sandbox's proxy, or reach this machine's files or sockets"
 # Variables that point curl or wget at another configuration (a .curlrc or .wgetrc of the agent's own),
-# or at another proxy, set before them on the command line (or exported in the same command)
+# or at another proxy, set before them on the command line (VAR=value curl ..., env VAR=value curl ...)
 NET_ENV = re.compile(r"(?:CURL_HOME|XDG_CONFIG_HOME|HOME|WGETRC|SYSTEM_WGETRC|CURL_CA_BUNDLE|"
                      r"[A-Za-z_]*_?(?i:proxy))=")
 
@@ -348,7 +348,7 @@ def refused_long(name, hard):
 def check_net(d, cmd):
     """curl and wget, where the list lets them run: refuse (HARD) an option that steps around the
     sandbox's proxy or reaches this machine's files or sockets (or a unique prefix of one), a variable
-    that gives them another configuration or proxy, a scheme other than http and https, and any host
+    set before the command word that gives them another configuration or proxy, a scheme other than http and https, and any host
     the command names (a URL's, a host:port, a bare argument) that is this machine or its private
     network, in any spelling (local_host). The command is split as the shell splits it, so a quoted
     URL holding & or ( is one word. A command that cannot be split is refused, without a pause.
@@ -359,13 +359,12 @@ def check_net(d, cmd):
     cmds = net_words(cmd)
     if cmds is None:
         deny(d, "a curl or wget command the monitor cannot read (an unclosed quote?): write it plainly", False)
-    words = [w for c in cmds for w in c]
     for k, c in enumerate(cmds):
         at = command_word(c)      # curl or wget as the command, never as another program's argument
         if at is None or os.path.basename(c[at]) not in ("curl", "wget"):
             continue
         prog = os.path.basename(c[at])
-        envs = [w for w in c[:at] + [w for w in words if NET_ENV.match(w)] if NET_ENV.match(w)]
+        envs = [w for w in c[:at] if NET_ENV.match(w)]     # set for this command: before its command word
         if envs:
             deny(d, "%s with %s set (%s)" % (prog, envs[0].split("=")[0], AROUND), True)
         check_net_args(d, prog, c[at + 1:])

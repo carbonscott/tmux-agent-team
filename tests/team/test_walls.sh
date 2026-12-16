@@ -241,6 +241,11 @@ rg wget .
 grep curl *.md
 time curl -s https://pypi.org/ > out.html
 CMDS
+# fixes-3 5: only assignments before curl/wget's command word count
+for c in "curl -d noproxy=1 https://pypi.org/" "HOME=/tmp ls; curl -s https://pypi.org/" "curl -s 'https://pypi.org/?https_proxy=x'"; do
+  check "with a list: $c passes" '^$' hook h1 Bash "$(jc "$c")"
+done
+check "with a list: env HOME=. curl is still judged" "$BLOCK" hook h1 Bash "$(jc "env HOME=. curl https://pypi.org/")"
 for c in "nice -n 10 curl http://2130706433/" "timeout 5 curl http://0/" "xargs -I {} curl http://0x7f000001/" \
          "env -u X curl http://[::]/" "X=1 wget http://10.0.0.1/"; do
   check "with a list: $c (after a wrapper) is still judged" "$BLOCK" hook h1 Bash "$(jc "$c")"
@@ -261,7 +266,7 @@ XDG_CONFIG_HOME=. curl https://pypi.org/
 HOME=. curl https://pypi.org/
 WGETRC=f wget https://pypi.org/
 env https_proxy=http://x:1 curl https://pypi.org/
-export ALL_PROXY=socks5://x:1; curl https://pypi.org/
+ALL_PROXY=socks5://x:1 curl https://pypi.org/
 \curl http://localhost/
 "curl" http://localhost/
 cu''rl http://localhost/
