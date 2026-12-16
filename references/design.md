@@ -479,7 +479,7 @@ Three programs, all standard-library Python:
   stored file except to append, and tries `chattr +a` on a new file as a second wall (that needs
   the right to set the attribute, which a plain account usually lacks). Each answer carries the
   sink's `/etc/machine-id`, so the shipper and `boss.sh status` say when the sink is this machine.
-  `count` and `read` serve `boss.sh sink-count` and `sink-fetch`.
+  `count` and `read` serve `boss.sh sink-count` (which compares the lines themselves) and `sink-fetch`.
 - **`harness/sink_endpoint.py`, the socket form's endpoint**, runs on this machine, started by the
   boss before launch. It listens on a Unix socket and runs `sink_store.py request` on the other
   machine over ssh for each request, through one reused ssh connection; it copies `sink_store.py`
@@ -489,8 +489,10 @@ Three programs, all standard-library Python:
 
 What it guarantees: every line the shipper sent is on the sink, unchanged, for as long as the
 sink's folder is kept; after `teardown.sh`, which stops the shipper and sends what is left in
-every mode (`flush_s`, 60 s, at most), every line of `records/` is on the sink, or teardown says
-how many are not. What it does not: a line written and then changed before the shipper sent it
+every mode (`flush_s`, 60 s, at most) and then compares every file with the sink's copy line by
+line, either every line of `records/` is on the sink and identical, or teardown exits non-zero,
+says how many lines are not there, and names every file the sink refused, that changed after
+shipping, or that differs (`differs at line <i>`), a rewrite of the same size included. What it does not: a line written and then changed before the shipper sent it
 (within about a second) reaches the sink changed; lines added at the sink by someone who can reach
 it are kept like the harness's own (only the harness's shipper is meant to reach it: it is not one
 of `relays`, its socket is outside the agents' reach, and in a walled run their shells can open no

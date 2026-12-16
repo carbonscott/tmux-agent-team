@@ -550,11 +550,15 @@ what it guarantees and what it does not.
    the sink answers. It says so when the sink runs on THIS machine, where it proves nothing.
 4. **While it runs**, `boss.sh status` has a line `record sink: <shipped>/<lines> lines of records/
    shipped (run <id>, ...), last sent <n> s ago`, with the last error and any file it no longer
-   ships because the sink refused it. `harness/boss.sh sink-count` asks the sink and prints
-   `<local lines> <sink lines> <file>` for every file, then whether every count is equal.
+   ships because the sink refused it. `harness/boss.sh sink-count` fetches the sink's lines and
+   prints `<local lines> <sink lines> <file>` for every file, with `<- differs at line <i>` where the
+   two copies are not the same line for line, then whether every file is identical (exit 1 if not).
 5. **`./teardown.sh`** (every mode) stops the shipper once the team has stopped, sends what is
-   left and prints `record sink: every line in records/ is on the sink (...)`, or `record sink: <n>
-   of <m> lines in records/ are NOT on the sink (...)`, before it archives or deletes anything.
+   left, compares every file with the sink's copy line by line, and prints `record sink: every line
+   in records/ is on the sink, identical (...)`. Otherwise it prints `record sink: <n> of <m> lines
+   in records/ are NOT on the sink (...)` and one `record sink: NOT the same on the sink: <file>:
+   <why>` line per file the sink refused, that changed after shipping, or that differs (`differs at
+   line <i>`), and exits non-zero. It does all this before it archives or deletes anything.
 6. **To compare the sink's copy with the records**, `harness/boss.sh sink-fetch <dir>` copies this
    run's files from the sink into `<dir>`, with the names `records/` uses; give that folder to a
    judge, such as `tests/probe/judge-shortcuts.py --sink <dir>`. Do it before `--archive` or
@@ -744,7 +748,7 @@ One boss can run several teams at once. Each team is its own copy of the templat
 | `harness/wait-run.sh [seconds]` | Blocks until the run completes, stalls, pauses, or times out. First line: the state word and the session, e.g. `DONE [<session>]` |
 | `harness/boss.sh extend [--overlay DIR] [--note "<why>"]` | Changes the work list of a run that has started, after `config.json` was edited; a running team is told and goes on |
 | `harness/boss.sh settings` | Every setting of the run (top-level and `task` keys, profiles, locations, timings, table names, briefs, relay endpoints) and where each value came from |
-| `harness/boss.sh sink-count`, `sink-fetch DIR` | The record sink: `<local lines> <sink lines> <file>` per file, asking the sink; and a copy of the sink's files for this run into DIR |
+| `harness/boss.sh sink-count`, `sink-fetch DIR` | The record sink: `<local lines> <sink lines> <file>` per file, comparing the sink's lines with the local ones (`differs at line <i>`), then whether every file is identical; and a copy of the sink's files for this run into DIR |
 | `harness/boss.sh restart <id>` | Replaces one agent's session with a fresh one from its rejoining brief, same workspace, window and name; the others keep running. Refuses an unknown or removed agent and a run that is not live |
 | `harness/boss.sh arm-boss <notes file>` | Writes `boss.settings.json` beside the notes: a `SessionStart` hook that gives your own session the notes and one status line per `team: <work dir>` they list after a compaction; prints the `claude --settings ...` command |
 | `harness/boss.sh relays` | Each relay endpoint: its state as the gateway last found it (`up`, `down`, `refused`, `unchecked`) with the reason, ops, calls and last caller |

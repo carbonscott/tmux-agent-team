@@ -6,7 +6,8 @@
 #                                  run's files. Nothing is deleted unless the file was written and read back.
 #   ./teardown.sh --purge          stop, then delete the run's files for good, keeping nothing
 # With a record sink (config.json "record_sink"), every mode first sends what records/ holds beyond
-# what the sink has, and says whether every line is there.
+# what the sink has, then compares every file with the sink's copy and says whether every line is
+# there and identical; when not, it names each file and teardown.sh exits non-zero.
 # A board or a tools folder whose location was given (config.json "paths", TEAM_BOARD_DB,
 # TEAM_TOOLS_DIR) is never deleted: it is meant to outlive the run.
 R=$(cd "$(dirname "$0")" && pwd)
@@ -15,7 +16,7 @@ case "$mode" in
   ""|--purge) ;;
   --archive) DEST=${2:-$(dirname "$R")}
              "$R/harness/py" "$R/harness/archive.py" --check "$DEST" || exit 1;;
-  *)         sed -n 2,11p "$0"; exit 2;;
+  *)         sed -n 2,12p "$0"; exit 2;;
 esac
 eval "$("$R/harness/py" "$R/harness/conf.py" --sh-pinned)"
 tmux kill-session -t "=$SESSION" 2>/dev/null && echo "tmux session stopped"
@@ -34,7 +35,7 @@ else
 fi
 # config.json "record_sink": stop the shipper, then send what is left, before anything is archived or deleted
 pkill -f "$R/harness/sink.py run" 2>/dev/null
-"$R/harness/py" "$R/harness/sink.py" flush
+"$R/harness/py" "$R/harness/sink.py" flush; FLUSHED=$?
 purge() { "$R/harness/py" "$R/harness/purge.py"; }
 case "$mode" in
   --purge)   purge;;
@@ -43,3 +44,4 @@ case "$mode" in
              purge
              echo "archived: $f";;
 esac
+exit $FLUSHED

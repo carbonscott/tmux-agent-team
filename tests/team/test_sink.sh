@@ -104,7 +104,7 @@ for f in actions.jsonl gateway.jsonl merges.jsonl halt.1.json rebrief.jsonl; do
   n=$(lines "$W/records/$f")
   check "sink-count: $f has $n lines here and on the sink" "^ +$n +$n  $f$" echo "$out"
 done
-check "sink-count ends with the verdict"                'every file has the same number of lines here and on the sink' echo "$out"
+check "sink-count ends with the verdict"                'every file is identical here and on the sink, line by line' echo "$out"
 check "the sink's actions.jsonl is the local one, byte for byte" '^ok$' sh -c "cmp '$W/records/actions.jsonl' '$RH/record-sink/runs/$(RUN)/actions.jsonl' && echo ok"
 check "the last line without a newline is on the sink"  '^1 ' sh -c "python3 '$ST' count --dir '$RH/record-sink/runs' --run '$(RUN)' | grep halt"
 check "boss.sh status has the record sink line"         "^\[tat-[^]]*\] record sink: ([0-9]+)/\1 lines of records/ shipped \(run tat-.*socket .*\), last sent [0-9]+ s ago; the sink runs on THIS machine" sh -c "cd '$W' && harness/boss.sh status"
@@ -160,7 +160,19 @@ shipper
 wait_for 15 sh -c "cd '$W' && harness/boss.sh status | grep -q 'NOT SHIPPED any more: rebrief.jsonl'" \
   && ok "a records file cut short after shipping is reported, not shipped again" || no "a records file cut short after shipping is reported" "$(cd "$W" && harness/boss.sh status | grep sink)"
 check "and the sink keeps the lines as they were sent"  '^2 rebrief.jsonl$' sh -c "python3 '$ST' count --dir '$RH/record-sink/runs' --run '$(RUN)' | grep rebrief"
-cp "$TOP/fetched/rebrief.jsonl" "$W/records/rebrief.jsonl"     # put it back for the flush below
+unship
+out=$(cd "$W" && python3 harness/sink.py flush 2>&1); rc=$?
+[ $rc -ne 0 ] && ok "flush exits non-zero when the shipper refused a file" || no "flush exits non-zero when the shipper refused a file" "$out"
+check "and names the file, and why"                     'NOT the same on the sink: rebrief.jsonl: records/rebrief.jsonl changed after its lines were shipped' echo "$out"
+refute "and does not say every line is on the sink"     'every line in records/ is on the sink' echo "$out"
+check "sink-count says where it differs"                '^ +1 +2  rebrief.jsonl   <- differs at line 1$' sh -c "cd '$W' && harness/boss.sh sink-count"
+check "and that not every file is identical"            'NOT identical: 1 file\(s\) differ \(rebrief.jsonl\)' sh -c "cd '$W' && harness/boss.sh sink-count"
+cp "$TOP/fetched/rebrief.jsonl" "$W/records/rebrief.jsonl"     # put it back for the flush below,
+python3 - "$W/state/sink.json" <<'PY'
+import json, sys     # and forget the refusal (test scaffolding: the rest of this run reuses the file)
+d = json.load(open(sys.argv[1])); d["files"]["rebrief.jsonl"].pop("refused"); d["files"]["rebrief.jsonl"]["partial"] = False
+d["error"] = None; json.dump(d, open(sys.argv[1], "w"))
+PY
 
 # teardown flushes: it stops the shipper, however it was started, then sends what came after it
 stop_gateway; unship; shipper; sleep 1
@@ -169,9 +181,24 @@ echo '{"late": true}' > "$W/records/restarts.jsonl"
 out=$(cd "$W" && ./teardown.sh 2>&1)
 kill -0 "$SHPID" 2>/dev/null && no "teardown.sh stops the shipper (started here by a relative path)" || ok "teardown.sh stops the shipper (started here by a relative path)"
 wait "$SHPID" 2>/dev/null; SHPID=
-check "teardown.sh flushes: every line is on the sink"  'record sink: every line in records/ is on the sink \([0-9]+ lines in 6 files, run tat-' echo "$out"
+check "teardown.sh flushes: every line is on the sink"  'record sink: every line in records/ is on the sink, identical \([0-9]+ lines in 6 files, run tat-' echo "$out"
 counted && ok "after teardown, every file has the same count on both sides" || no "after teardown, every file has the same count on both sides" "$(cd "$W" && python3 harness/sink.py count)"
 check "teardown's flush sent the late file"             '^1 restarts.jsonl$' sh -c "python3 '$ST' count --dir '$RH/record-sink/runs' --run '$(RUN)' | grep restarts"
+# fixes-1 #3: a line rewritten in place after shipping (same size: the shipper cannot see it) is found by
+# comparing content; sink-count and teardown name the file and the line, and teardown exits non-zero
+python3 - "$W/records/actions.jsonl" <<'PY'
+import sys
+p = sys.argv[1]; d = bytearray(open(p, "rb").read()); i = d.index(b'"h1"'); d[i + 1:i + 3] = b"h9"; open(p, "wb").write(d)
+PY
+out=$(cd "$W" && harness/boss.sh sink-count); rc=$?
+check "sink-count finds a same-size rewrite and the line"  'actions.jsonl   <- differs at line [0-9]+$' echo "$out"
+check "and ends saying the files are not identical"        '^record sink: NOT identical: 1 file\(s\) differ \(actions.jsonl\)$' echo "$out"
+[ $rc -ne 0 ] && ok "and exits non-zero" || no "and exits non-zero"
+out=$(cd "$W" && ./teardown.sh 2>&1); rc=$?
+[ $rc -ne 0 ] && ok "teardown exits non-zero after a local rewrite" || no "teardown exits non-zero after a local rewrite" "$out"
+check "and names the file and the line"                    'NOT the same on the sink: actions.jsonl: differs at line [0-9]+' echo "$out"
+refute "and never says every line is on the sink"          'every line in records/ is on the sink' echo "$out"
+cp "$RH/record-sink/runs/$(RUN)/actions.jsonl" "$W/records/actions.jsonl"    # undo it for what follows
 # ... and says how many lines are not there when the sink is down
 touch "$SOCKD/remote/down"; act z1
 out=$(cd "$W" && ./teardown.sh --purge 2>&1)
