@@ -160,7 +160,12 @@ PY
           sleep 1.5      # the gateway looks at the cancel at least once a second, and answers the wait
           # what the old session sent and never read: requests not yet served, answers never fetched (find
           # does not follow a link put in place of a spool folder, nor delete one inside it)
-          stale=$(for d in req resp; do find "$WSDIR/$a/.gw/$d" -maxdepth 1 -type f -name '*.json*' -print -delete 2>/dev/null; done | wc -l)
+          stale=0
+          if [ -L "$WSDIR/$a" ] || [ -L "$WSDIR/$a/.gw" ] || [ -L "$WSDIR/$a/.gw/req" ] || [ -L "$WSDIR/$a/.gw/resp" ]; then
+            p "note: $a's spool (.gw, .gw/req or .gw/resp) is a link: it is left as it is, not cleared"
+          else
+            stale=$(for d in req resp; do find "$WSDIR/$a/.gw/$d" -maxdepth 1 -type f -name '*.json*' -print -delete 2>/dev/null; done | wc -l)
+          fi
           tmux respawn-pane -k -t "=$S:=$a" -c "$WSDIR/$a" \
               "TEAM_REMOTE_CONTROL=${TEAM_REMOTE_CONTROL:-} bash $R/harness/run-agent.sh $a --restart" ||
             { p "refused: tmux could not restart the window $S:$a (is it there? tmux list-windows -t '=$S:')"; exit 1; }

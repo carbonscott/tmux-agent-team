@@ -136,5 +136,16 @@ check "the restart record counts what was removed" '"stale": [1-9]' tail -1 "$W/
 ( cd "$W/ws/h1" && PATH="$W/bin:$PATH" exec team wait 3 ) >/dev/null 2>&1 & NEW=$!; t0=$(date +%s)
 wait $NEW; t=$(( $(date +%s) - t0 ))
 [ "$t" -ge 2 ] && ok "a wait the new session starts is not cancelled by the old flag (${t} s)" || no "a wait the new session starts is not cancelled" "${t} s"
+# fixes-3 4: a spool reached through a link is never cleared
 stop_gateway
+mkdir -p "$TOP/elsewhere"; echo keep > "$TOP/elsewhere/x.json"
+mv "$W/ws/h1/.gw/resp" "$TOP/resp.real"; ln -s "$TOP/elsewhere" "$W/ws/h1/.gw/resp"
+out=$(rs h1)
+check "restart says the linked spool is left as it is" "h1's spool .* is a link: it is left as it is, not cleared" echo "$out"
+check "and deletes nothing through the link" '^keep$' cat "$TOP/elsewhere/x.json"
+rm "$W/ws/h1/.gw/resp"; mv "$TOP/resp.real" "$W/ws/h1/.gw/resp"
+mv "$W/ws/h1/.gw" "$TOP/gw.real"; ln -s "$TOP/elsewhere" "$W/ws/h1/.gw"; mkdir -p "$TOP/elsewhere/req"; echo keep > "$TOP/elsewhere/req/y.json"
+rs h1 >/dev/null
+check "a linked .gw is not cleared either" '^keep$' cat "$TOP/elsewhere/req/y.json"
+rm "$W/ws/h1/.gw"; mv "$TOP/gw.real" "$W/ws/h1/.gw"
 finish
