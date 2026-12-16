@@ -6,7 +6,7 @@ S=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['session'])" 
 B="$W/harness/boss.sh"
 : > "$STUB_DIR/calls.log"
 check "say <id> reports the session, the agent and the text" "^\[$S\] typed into h1: hello there\$" bash "$B" say h1 "hello there"
-check "say still types [boss] <text> into that team's window" "send-keys -t =$S:h1 -l \[boss\] hello there" cat "$STUB_DIR/calls.log"
+check "say still types [boss] <text> into that team's window" "send-keys -t =$S:=h1 -l \[boss\] hello there" cat "$STUB_DIR/calls.log"
 check "say all reports one tagged line per agent" "^\[$S\] typed into lead: hi\|\[$S\] typed into h1: hi\|\[$S\] typed into h2: hi\$" sh -c "bash '$B' say all hi | paste -sd'|'"
 check "a slash refusal carries the session" "^\[$S\] refused: no agent nobody" bash "$B" slash nobody /goal
 check "unstall on a running run carries the session" "^\[$S\] the run has not stalled" bash "$B" unstall

@@ -48,9 +48,9 @@ printf 'Do you trust this folder?\n  1. No\n❯ 2. Yes\n' > "$STUB_DIR/panes/h1/
 out=$(rs h1); rc=$?
 check "it reports the restart, tagged" "${T}restarted h1: a fresh session from its rejoining brief, in $W/ws/h1 \(old session's processes stopped: 3\); the other agents keep running\$" echo "$out"
 [ $rc -eq 0 ] && ok "and exits 0" || no "and exits 0" "rc=$rc $out"
-check "the window h1 is respawned in its workspace with the rejoining brief" "respawn-pane -k -t =$S:h1 -c $W/ws/h1 TEAM_REMOTE_CONTROL= bash $W/harness/run-agent.sh h1 --restart\$" cat "$STUB_DIR/calls.log"
-refute "no other window is touched" "(respawn-pane|kill-window|kill-pane|kill-session|new-window|send-keys).* -t =$S:(lead|h2|gateway|board|reminders)" cat "$STUB_DIR/calls.log"
-check "the trust prompt is answered in h1's window only" "send-keys -t =$S:h1 Enter" cat "$STUB_DIR/calls.log"
+check "the window h1 is respawned in its workspace with the rejoining brief" "respawn-pane -k -t =$S:=h1 -c $W/ws/h1 TEAM_REMOTE_CONTROL= bash $W/harness/run-agent.sh h1 --restart\$" cat "$STUB_DIR/calls.log"
+refute "no other window is touched" "(respawn-pane|kill-window|kill-pane|kill-session|new-window|send-keys).* -t =$S:=?(lead|h2|gateway|board|reminders)" cat "$STUB_DIR/calls.log"
+check "the trust prompt is answered in h1's window only" "send-keys -t =$S:=h1 Enter" cat "$STUB_DIR/calls.log"
 check "and the session is seen running" "${T}h1: answered yes, started\$" echo "$out"
 refute "every line it prints is tagged" '^[^[]' echo "$out"
 sleep 0.5
@@ -80,6 +80,21 @@ check "with no pane process to find, nothing else is stopped" "processes stopped
 check "the lead can be restarted too" "${T}restarted lead: " rs lead
 check "boss.sh usage lists restart" 'boss.sh restart <id>' bash "$B" help
 check "SKILL.md's command table lists restart" '^\| `harness/boss.sh restart <id>` \|' cat "$REPO/SKILL.md"
+
+# fixes-1 #8: a window is named exactly (=<session>:=<name>), so h1 can never hit h10 (tmux would
+# take "=<session>:h1" as a prefix of h10 when h1 is gone; display-message even falls back to another
+# window, so the pane's process is found with list-panes)
+mk_workdir lead h1 h10; setup_wd; launch >/dev/null 2>&1; touch "$STUB_DIR/session"
+S=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['session'])" "$W/config.json"); B="$W/harness/boss.sh"
+: > "$STUB_DIR/calls.log"; echo "x team-h1 y" > "$STUB_DIR/pane"
+rs h1 >/dev/null; bash "$B" say h1 "hello" >/dev/null; bash "$B" slash h1 "/goal x" >/dev/null 2>&1; bash "$B" trust >/dev/null 2>&1
+check "restart h1 targets the window h1 exactly" "respawn-pane -k -t =$S:=h1 " cat "$STUB_DIR/calls.log"
+check "and finds its process with list-panes on =h1" "list-panes -t =$S:=h1 " cat "$STUB_DIR/calls.log"
+refute "nothing targets a window by a name tmux could take as a prefix" "-t =$S:[^=]" cat "$STUB_DIR/calls.log"
+refute "display-message is not used to find a pane" 'display-message' cat "$STUB_DIR/calls.log"
+check "say, slash and trust name it exactly too" "send-keys -t =$S:=h1 -l \[boss\] hello" cat "$STUB_DIR/calls.log"
+check "remind.sh types into =<session>:=lead" '"=\$S:=lead"' cat "$W/harness/remind.sh"
+refute "no script targets an agent window by prefix" '"=\$S:\$|"=\$S:[a-z]' sh -c "cat '$W'/harness/*.sh '$W'/*.sh"
 
 # fixes-1 #7: reopening the claims of helpers that posted nothing within the grace time is for a resumed
 # run only; after a restart or a compaction the helpers never left

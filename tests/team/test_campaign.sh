@@ -27,8 +27,8 @@ check "every line names the team"                     "^\[tat-"                 
 refute "the run is no longer complete"                .                             sh -c "ls '$W/state/DONE' 2>/dev/null"
 check "the time the team sat complete is given back"  '^ok$'                        near "$(num "$W/state/deadline")" "$D0" 120
 check "and the page will count it"                    '"kind": "idle"'              tail -1 "$W/records/resumes.jsonl"
-check "the agents are told, each in its window"       'send-keys -t =tat-.*:h2 -l \[boss\] The boss changed the work list' cat "$STUB_DIR/calls.log"
-check "the reminders, which stop at completion, are started again" 'send-keys -t =tat-.*:reminders -l bash .*harness/remind.sh' cat "$STUB_DIR/calls.log"
+check "the agents are told, each in its window"       'send-keys -t =tat-.*:=h2 -l \[boss\] The boss changed the work list' cat "$STUB_DIR/calls.log"
+check "the reminders, which stop at completion, are started again" 'send-keys -t =tat-.*:=reminders -l bash .*harness/remind.sh' cat "$STUB_DIR/calls.log"
 check "an agent sees the new statement open"          'still open: d'               as h1 team status
 check "team checks gives its check"                   'open +d +grep -qx yes out/d.txt' as h1 team checks
 check "and the others' checks"                        'done +a +grep -qx ok out/a.txt' as h1 team checks
