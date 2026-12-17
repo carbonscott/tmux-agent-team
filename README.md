@@ -65,7 +65,9 @@ settings in `config.json`, each with a default (`harness/boss.sh settings` lists
 `references/settings.md` lists every key and its default); the
 locations can also come from variables such as `TEAM_BOARD_DB`, and are pinned at setup. A run
 can go on past its first work list: `harness/boss.sh extend` gives a running team new
-statements, and `./launch.sh --relaunch` starts a new team on the same repository and board. A
+statements, and `./launch.sh --relaunch` starts a new team on the same repository and board. On a
+long run the gateway moves old rows (by the lead's rules, and messages already read) off the board
+into an archive only the lead reads, every few hours and when the board grows large. A
 task may fix one final check at setup that neither the agents nor the boss can change
 afterwards (`SKILL.md`, "Settings with defaults", "The final check", "A run that goes on").
 

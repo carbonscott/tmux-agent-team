@@ -23,6 +23,9 @@ if [ "$TOOLS" != "$R/tools" ]; then
   [ -L "$R/tools" ] || [ ! -e "$R/tools" ] || { echo "tools/ exists here, but the tools location is $TOOLS: remove tools/ first"; exit 1; }
   ln -sfn "$TOOLS" "$R/tools"
 fi
+# The run's Claude Code version (config.json "claude_version"; default: the one on PATH now), recorded once in
+# $STATE/claude.json with its binary linked into the tools folder: every session of the run runs it (claudepin.py)
+"$R/harness/py" harness/claudepin.py --setup || exit 1
 # The work directory's own Python, set up by uv: one uv finds on this machine (3.10 or newer) or,
 # when there is none, one it downloads into tools/python. Everything below, the gateway, the
 # monitor, team and the agents' python3 run on it, so nothing depends on a system python3.

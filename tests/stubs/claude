@@ -1,9 +1,22 @@
 #!/usr/bin/env python3
 """Stub claude for the tests: starts no session. It appends its arguments, as one JSON
 list per call, to $STUB_DIR/claude.calls.jsonl, and writes the last call to
-$STUB_DIR/claude.argv.json."""
+$STUB_DIR/claude.argv.json. Each call is also in $STUB_DIR/claude.runs.jsonl with the program
+that ran (its path), its version, DISABLE_AUTOUPDATER and the two variables that would set its
+compaction window (CLAUDE_CODE_AUTO_COMPACT_WINDOW, CLAUDE_AUTOCOMPACT_PCT_OVERRIDE). `--version` prints VERSION (as Claude
+Code does: "<version> (Claude Code)") and logs nothing. tests/stubs/versions/ holds copies of
+this file with other versions: a stand-in for the installer's versions folder."""
 import json, os, sys
+VERSION = "9.0.2"
+if sys.argv[1:] == ["--version"]:
+    print("%s (Claude Code)" % VERSION)
+    sys.exit(0)
 d = os.environ["STUB_DIR"]
 with open(d + "/claude.calls.jsonl", "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\n")
 json.dump(sys.argv[1:], open(d + "/claude.argv.json", "w"))
+with open(d + "/claude.runs.jsonl", "a") as f:
+    f.write(json.dumps({"bin": os.path.abspath(sys.argv[0]), "version": VERSION,
+                        "DISABLE_AUTOUPDATER": os.environ.get("DISABLE_AUTOUPDATER"), "args": sys.argv[1:],
+                        "CLAUDE_CODE_AUTO_COMPACT_WINDOW": os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"),
+                        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": os.environ.get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")}) + "\n")

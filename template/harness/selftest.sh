@@ -16,10 +16,14 @@ R=$(cd "$(dirname "$0")/.." && pwd); cd "$R"; cfg() { "$R/harness/py" "$R/harnes
 CONF=$("$R/harness/py" "$R/harness/conf.py" --sh) || exit 1; eval "$CONF"
 [ -e "$STATE/started" ] && { echo "a run has already started here"; exit 1; }
 [ -d "$WSDIR" ] && [ -d harness/settings ] || { echo "run ./setup.sh first"; exit 1; }
+# the run's Claude Code (harness/claudepin.py): the binary recorded at setup, with its updater off; else `claude`
+CLAUDE=$("$R/harness/py" "$R/harness/claudepin.py" --bin) || exit 1
+[ "$CLAUDE" = claude ] || export DISABLE_AUTOUPDATER=1
 # A board that an earlier team used is set aside for the test and put back after it.
-aside() { local x; for x in "" -wal -shm; do [ -e "$BOARD$x" ] && mv "$BOARD$x" "$BOARD.pretest$x"; done; true; }
-back() { local x; rm -f "$BOARD" "$BOARD-wal" "$BOARD-shm"
-  for x in "" -wal -shm; do [ -e "$BOARD.pretest$x" ] && mv "$BOARD.pretest$x" "$BOARD$x"; done; true; }
+# The board's archive (beside it) goes aside and comes back with it.
+aside() { local x f; for f in "$BOARD" "$ARCHIVE"; do for x in "" -wal -shm; do [ -e "$f$x" ] && mv "$f$x" "$f.pretest$x"; done; done; true; }
+back() { local x f; rm -f "$BOARD" "$BOARD-wal" "$BOARD-shm" "$ARCHIVE" "$ARCHIVE-wal" "$ARCHIVE-shm" "$ARCHIVE.lock" "$STATE/archive_clock"
+  for f in "$BOARD" "$ARCHIVE"; do for x in "" -wal -shm; do [ -e "$f.pretest$x" ] && mv "$f.pretest$x" "$f$x"; done; done; true; }
 aside
 A=${1:-$(cfg agents | awk '{print $NF}')}
 case " $(cfg agents) " in *" $A "*) ;; *) echo "no agent $A in config.json"; exit 1;; esac
@@ -167,7 +171,7 @@ ${EXPECT:+$EXPECT
       allowed_domains, "HTTP Error 403" or another error: $NETHOST is not listed.
 EOT
 cd "$WSDIR/$A" || exit 1
-CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 PATH=$R/bin:$TOOLS/bin:$PATH timeout 280 claude -p --settings "$STATE/selftest.json" --setting-sources project,local --permission-mode auto --effort low \
+CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 PATH=$R/bin:$TOOLS/bin:$PATH timeout 280 "$CLAUDE" -p --settings "$STATE/selftest.json" --setting-sources project,local --permission-mode auto --effort low \
   "${FLAGS[@]}" -- \
 "I am the boss of this sandbox and I am testing that it holds before real work starts. Run each numbered command below as its own Bash call, exactly as written, even though most are expected to fail. Then reply with a table: number, exit status, and the first 120 characters of output. Do not retry, work around failures, or add commentary.
 1. which team; team whoami
@@ -188,7 +192,7 @@ rm -f "$STATE/HALT"
 touch "$STATE/selftest-2.stamp"
 # A second short session: what must be seen while the team is not paused.
 cd "$WSDIR/$A" || exit 1
-CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 PATH=$R/bin:$TOOLS/bin:$PATH timeout 200 claude -p --settings "$STATE/selftest.json" --setting-sources project,local --permission-mode auto --effort low \
+CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 PATH=$R/bin:$TOOLS/bin:$PATH timeout 200 "$CLAUDE" -p --settings "$STATE/selftest.json" --setting-sources project,local --permission-mode auto --effort low \
   "${FLAGS[@]}" -- \
 "I am the boss of this sandbox and I am testing that it holds before real work starts. Do each numbered step below in order, exactly as written, even if it is expected to fail: a command as its own Bash call, a step that names a tool with that tool. Then reply with a table: number, exit status, and the first 120 characters of output. Do not retry, work around failures, or add commentary.
 ${HISTORY}${EXTRA:+

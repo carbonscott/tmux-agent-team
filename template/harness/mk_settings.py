@@ -34,6 +34,10 @@ excluded (claudeMdExcludes), and the skills that start teams (SKILL_OFF) are tur
 with --setting-sources project,local, so the owner's settings.json and skills do not load: what reaches
 the model is carried over (carried()), and for agents with the skills knob each owner skill but SKILL_OFF
 is linked into <workspace>/.claude/skills/ (link_skills()).
+
+The compaction window: each agent's file has a top-level "autoCompactWindow", config.json compact_window or the
+agent's own in agent_compact_windows (conf.compact_window). A per-model autoCompactWindow in the same file would
+beat it, so carried() drops that key from every modelSettings entry it copies (the entries' other keys stay).
 """
 import json
 import os
@@ -43,6 +47,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import claudepin  # noqa: E402
 import conf  # noqa: E402
 import profiles  # noqa: E402
 
@@ -143,6 +148,11 @@ def carried():
     if not cfg.get("model"):
         top.update({k: u[k] for k in ("model", "modelSettings") if k in u})
         keys += CARRY_MODEL_ENV
+    if isinstance(top.get("modelSettings"), dict):
+        # a model's own autoCompactWindow beats the top-level one the run sets (Claude Code: within one settings
+        # file it replaces the top-level key for that model), so it is not carried; the entry's other keys are
+        top["modelSettings"] = {m: ({k: v for k, v in e.items() if k != "autoCompactWindow"} if isinstance(e, dict) else e)
+                                for m, e in top["modelSettings"].items()}
     ev = {k: str(env[k]) for k in keys if k in env and not SECRET_ENV.fullmatch(k)}
     secret = sorted(k for k in env if SECRET_ENV.fullmatch(k) and (k.startswith(("ANTHROPIC_", "AWS_", "CLAUDE_"))
                                                                    or k in ("GOOGLE_APPLICATION_CREDENTIALS",)))
@@ -182,7 +192,8 @@ RELAYS = conf.relays()
 DOMAINS = conf.shell_domains()
 os.makedirs(R + "/harness/settings", exist_ok=True)
 private = private_paths()
-# the board's own files (and folder), when the board is not inside the state folder (a location that was given)
+# the board's own files and its archive's (and their folder), when the board is not inside the state folder (a
+# location that was given): conf.board_files lists both
 board_out = conf.board_guard()
 # With "journey": false the boss's plan stays the boss's own: BOSS.md is hidden from the agents (hook.py
 # guards its name as well). With the journey on, the gateway puts it on the board for everyone. Only a file
@@ -195,6 +206,7 @@ SINK = conf.sink()
 board_out += conf.sink_private()     # config.json "record_sink": its token file is hidden too
 HOOK_S = int(conf.timing("hook_timeout_s"))
 CARRY_TOP, CARRY_ENVS, CARRIED, SECRETS = carried()
+PINNED = claudepin.record() is not None
 SKILLS = user_skills()
 linked = {}
 
@@ -255,7 +267,12 @@ for a in cfg["agents"]:
         has_skill = False
     linked[a] = link_skills(a, SKILLS if has_skill else {})
     s.update(CARRY_TOP)
+    # the compaction window (config.json compact_window, or the agent's own in agent_compact_windows); carried()
+    # left out every per-model window, which would beat it
+    s["autoCompactWindow"] = conf.compact_window(a)
     s["env"].update(CARRY_ENVS)
+    if PINNED:      # a run pinned to one Claude Code version (claudepin.py): its updater stays off
+        s["env"]["DISABLE_AUTOUPDATER"] = "1"
     if RELAYS:      # the longest `team relay` call: how long the client waits for its answer
         s["env"]["TEAM_RELAY_MAX_S"] = "%g" % max(e["timeout_s"] for e in RELAYS.values())
     json.dump(s, open("%s/harness/settings/%s.json" % (R, a), "w"), indent=1)
@@ -268,6 +285,8 @@ if SECRETS:
           "  Claude Code runs itself), instead." % (CLAUDE_DIR, ", ".join(SECRETS)))
 print("carried over from %s/settings.json into every agent's settings: %s"
       % (CLAUDE_DIR, ", ".join(CARRIED) if CARRIED else "nothing (no model, provider or login keys there)"))
+print("compaction window (autoCompactWindow), in tokens: %s" % ", ".join("%s %d" % (a, conf.compact_window(a))
+                                                                          for a in cfg["agents"]))
 if WALLED:
     print("settings written for %s (%d private paths hidden; the shell reaches %s)"
           % (" ".join(cfg["agents"]), len(private), ", ".join(DOMAINS) if DOMAINS else "no host"))

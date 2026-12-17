@@ -5,6 +5,7 @@ import sqlite3
 import sys
 import time
 import unicodedata
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import conf  # noqa: E402
@@ -31,15 +32,34 @@ def show(db, title, sql):
         print("   (%s)" % e)
 
 
-if "--messages" in sys.argv:      # boss.sh messages: every message, oldest first
+def messages_in(path):
+    """[(id, ts, sender, recipient, body)] of the messages table in the SQLite file path, [] without one."""
+    if not os.path.exists(path):
+        return []
     try:
-        db = sqlite3.connect("file:%s?mode=ro" % BOARD, uri=True)
-        rows = db.execute("SELECT id, ts, sender, recipient, body FROM messages ORDER BY id").fetchall()
+        db = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(path), uri=True, timeout=5)
+        try:
+            return db.execute("SELECT id, ts, sender, recipient, body FROM messages ORDER BY id").fetchall()
+        finally:
+            db.close()
     except sqlite3.Error:
-        rows = []
-    for i, ts, snd, rcp, body in rows:
-        print("#%d %s UTC  %s -> %s: %s" % (i, ts, snd, rcp, visible(body).replace("\n", "\n    ")))
-    print("(%d message%s)" % (len(rows), "" if len(rows) == 1 else "s"))
+        return []
+
+
+if "--messages" in sys.argv:      # boss.sh messages: every message, the archived ones too, oldest first
+    # A pass moves a message that was read, and is older than archive_interval_s, into the board's archive
+    # (archive_board.py); the boss reads it there. Ids are never used twice; a pass that stopped part way may
+    # leave one in both files for a moment: it is shown once, as live.
+    every = {r[0]: (r, True) for r in messages_in(conf.archive_of(BOARD))}
+    every.update({r[0]: (r, False) for r in messages_in(BOARD)})
+    for i in sorted(every):
+        (_, ts, snd, rcp, body), old = every[i]
+        print("#%d %s UTC%s  %s -> %s: %s" % (i, ts, " (archived)" if old else "", snd, rcp,
+                                             visible(body).replace("\n", "\n    ")))
+    print("(%d message%s)" % (len(every), "" if len(every) == 1 else "s"))
+    n = sum(1 for _, old in every.values() if old)
+    if n:
+        print("(%d of them archived: moved off the board once read and older than archive_interval_s)" % n)
     sys.exit(0)
 
 

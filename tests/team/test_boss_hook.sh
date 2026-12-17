@@ -19,6 +19,10 @@ team: $WA
 - team: $WB
 Decisions: none yet. MARKER-notes-whole-2
 EOF
+# team A as a run set up before Claude Code versions were pinned (no state/claude.json): arm-boss prints plain
+# claude, as it always did. A pinned run's commands are checked at the end.
+mv "$WA/state/claude.json" "$TOP/claude.json.A"; cp "$WA/paths.pin.json" "$TOP/pin.json.A"   # no record, and no mark
+python3 -c "import json, sys; d = json.load(open(sys.argv[1])); d.pop('claude', None); json.dump(d, open(sys.argv[1], 'w'))" "$WA/paths.pin.json"
 out=$(cd / && bash "$WA/harness/boss.sh" arm-boss "$BD/BOSS.md" 2>&1); rc=$?
 check "arm-boss says where it wrote the settings" "^\[$SA\] wrote $BD/boss.settings.json: SessionStart hooks" echo "$out"
 check "and that the brief is lines 1 to 7, in 1 part, a hook each and one spare" "print your brief \(lines 1 to 7 of $BD/BOSS.md, [0-9]+ characters\) in 1 part\(s\), one hook each and one spare" echo "$out"
@@ -162,4 +166,15 @@ check "SKILL.md step 6 says how to arm the boss's session" 'harness/boss.sh arm-
 check "SKILL.md gives the team: line convention" 'team: <absolute path of its work directory>' cat "$REPO/SKILL.md"
 check "SKILL.md step 3 says the brief is fixed and the log goes under ## Log" 'line `## Log`' cat "$REPO/SKILL.md"
 check "SKILL.md says to point to long material, not paste it" 'a path or a URL' cat "$REPO/SKILL.md"
+
+# a run pinned to one Claude Code version (state/claude.json, harness/claudepin.py): arm-boss prints that binary,
+# with the updater off, and the boss's settings turn the updater off too
+mv "$TOP/claude.json.A" "$WA/state/claude.json"; cp "$TOP/pin.json.A" "$WA/paths.pin.json"; PA=$(python3 -c "import json; print(json.load(open('$WA/state/claude.json'))['path'])")
+refute "an unpinned run's boss settings leave the updater alone" 'DISABLE_AUTOUPDATER' cat "$BD/boss.settings.json"
+out=$(cd / && bash "$WA/harness/boss.sh" arm-boss "$BD/BOSS.md" 2>&1)
+check "pinned: it prints the run's binary to start the boss session" "^\[$SA\] start the boss session with: +DISABLE_AUTOUPDATER=1 $PA --settings $BD/boss.settings.json\$" echo "$out"
+check "pinned: and to carry on the last one" "^\[$SA\] or carry on its last conversation with: DISABLE_AUTOUPDATER=1 $PA --continue --settings $BD/boss.settings.json\$" echo "$out"
+check "pinned: the boss's settings turn the updater off" '^1$' python3 -c "import json; print(json.load(open('$BD/boss.settings.json'))['env']['DISABLE_AUTOUPDATER'])"
+check "pinned: the hooks are still there" '^compact,startup,resume,clear$' python3 -c "
+import json; print(','.join(e['matcher'] for e in json.load(open('$BD/boss.settings.json'))['hooks']['SessionStart']))"
 finish

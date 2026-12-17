@@ -28,6 +28,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import conf  # noqa: E402
@@ -171,7 +172,7 @@ def problems():
         bad.append("state/landed.json is missing or not a JSON list")
     if os.path.exists(BOARD):
         try:
-            db = sqlite3.connect("file:%s?mode=ro" % BOARD, uri=True, timeout=5)
+            db = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(BOARD), uri=True, timeout=5)
             res = db.execute("PRAGMA quick_check").fetchone()[0]
             db.close()
             if res != "ok":
@@ -180,6 +181,15 @@ def problems():
             bad.append("the board cannot be read: %s" % e)
     else:
         bad.append("state/board.db is missing" if conf.inside(BOARD, STATE) else "the board %s is missing" % BOARD)
+    if os.path.exists(conf.archive_of(BOARD)):     # a run set up before the archive has none: the gateway makes it
+        try:
+            db = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(conf.archive_of(BOARD)), uri=True, timeout=5)
+            res = db.execute("PRAGMA quick_check").fetchone()[0]
+            db.close()
+            if res != "ok":
+                bad.append("the board's archive fails its integrity check: " + res)
+        except sqlite3.Error as e:
+            bad.append("the board's archive cannot be read: %s" % e)
     lock, holders = lock_state()
     if lock == "held":
         bad.append("the lock on config.json is held%s: a gateway may still be serving this directory. "

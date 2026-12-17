@@ -25,6 +25,7 @@ import re
 import sqlite3
 import sys
 import time
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import conf  # noqa: E402
@@ -277,8 +278,9 @@ def gather():
 
 
 def messages(gw):
-    """Counts per (sender, recipient): from the board's messages table where there is one, else
-    from the gateway log (op msg)."""
+    """Counts per (sender, recipient): from the board's messages table where there is one, with the
+    messages archive passes moved into the board's archive (conf.archive_of) counted too, each id once;
+    else from the gateway log (op msg)."""
     pairs = collections.Counter()
     db = (conf.paths()["board"] if os.path.realpath(STATE) == os.path.realpath(conf.paths()["state"])
           else STATE + "/board.db") if STATE else ""
@@ -286,9 +288,24 @@ def messages(gw):
         try:
             c = sqlite3.connect("file:%s?mode=ro" % db, uri=True, timeout=2)
             if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").fetchone():
-                for s, r, n in c.execute("SELECT sender, recipient, count(*) FROM messages GROUP BY 1, 2"):
-                    pairs[(str(s), str(r))] += n
+                seen = set()
+                for i, s, r in c.execute("SELECT id, sender, recipient FROM messages"):
+                    seen.add(i)
+                    pairs[(str(s), str(r))] += 1
                 c.close()
+                arch = conf.archive_of(db)
+                if os.path.exists(arch):
+                    try:
+                        a = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(arch), uri=True, timeout=2)
+                        try:
+                            for i, s, r in a.execute("SELECT id, sender, recipient FROM messages"):
+                                if i not in seen:
+                                    seen.add(i)
+                                    pairs[(str(s), str(r))] += 1
+                        finally:
+                            a.close()
+                    except sqlite3.Error:
+                        pass
                 return pairs
             c.close()
         except sqlite3.Error:

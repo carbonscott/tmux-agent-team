@@ -48,7 +48,8 @@ def tail(p):
     return re.escape(os.path.join(os.path.basename(os.path.dirname(p)), os.path.basename(p)))
 
 
-# the board's files (and folder), when the board is not inside the state folder (a location that was given)
+# the board's files and its archive's (and their folder), when the board is not inside the state folder (a location
+# that was given): conf.board_files lists both
 BOARD_OUT = conf.board_guard()
 
 SENSITIVE = [R + "/harness", RECDIR, STATE, R + "/task", HOME + "/.claude", HOME + "/.ssh",
@@ -110,6 +111,9 @@ HARD_BASH = [
 if os.path.basename(BOARD) != "board.db":   # a board whose location was given: its own name is guarded as well
     HARD_BASH.append((r"(?<![\w.-])%s\b" % re.escape(os.path.basename(BOARD)),
                       "reaching the board directly (use `team sql`)"))
+# the board's archive, beside it (conf.archive_of): only the lead reads it, through `team sql`
+HARD_BASH.append((r"(?<![\w.-])%s\b" % re.escape(os.path.basename(conf.archive_of(BOARD))),
+                  "reaching the board's archive directly (the lead reads it with `team sql`)"))
 if not conf.journey_on():
     HARD_BASH.append((r"(?<![\w.-])BOSS\.md\b", "reading the boss's notes (the journey is off)"))
 HARD_BASH.append((r"(?<![\w-])plan\.page\b", "reading the planning pages (the user's interview answers)"))

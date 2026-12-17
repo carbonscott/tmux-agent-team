@@ -11,7 +11,9 @@
 # and --purge stop there, keeping every file (state/sink.json, state/sink_run included), unless
 # --force is given too.
 # A board or a tools folder whose location was given (config.json "paths", TEAM_BOARD_DB,
-# TEAM_TOOLS_DIR) is never deleted: it is meant to outlive the run.
+# TEAM_TOOLS_DIR) is never deleted: it is meant to outlive the run. The board's archive (the rows
+# archive passes moved off it, beside the board) goes or stays with the board, and never into the
+# sealed file, which leaves the board out.
 R=$(cd "$(dirname "$0")" && pwd)
 FORCE=; args=()
 for x in "$@"; do [ "$x" = --force ] && FORCE=1 || args+=("$x"); done
@@ -21,7 +23,7 @@ case "$mode" in
   ""|--purge) ;;
   --archive) DEST=${2:-$(dirname "$R")}
              "$R/harness/py" "$R/harness/archive.py" --check "$DEST" || exit 1;;
-  *)         sed -n 2,14p "$0"; exit 2;;
+  *)         sed -n 2,16p "$0"; exit 2;;
 esac
 eval "$("$R/harness/py" "$R/harness/conf.py" --sh-pinned)"
 tmux kill-session -t "=$SESSION" 2>/dev/null && echo "tmux session stopped"

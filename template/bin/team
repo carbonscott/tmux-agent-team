@@ -18,7 +18,8 @@ import uuid
 
 USAGE = """usage:
   team whoami                 your identity as the gateway sees it
-  team status                 time left, what has landed on main, pause state
+  team status                 time left, what has landed on main, pause state, and the
+                              commits you hold that are not on main yet ("your branch:")
   team sql "<SQL>"            run SQL on the team board; me() is your identity
   team sql -f FILE | team sql -     SQL from a file / stdin
   team push                   publish your committed HEAD to branch agent/<you>
@@ -26,14 +27,20 @@ USAGE = """usage:
                               (--quick: only whether it merges cleanly and touches allowed paths)
   team mr "<title>"           push, then ask the merge job to land it on main
   team wait <seconds>         wait (max 110), then print status; ends at once if the team is
-                              paused or the run is over
+                              paused or the run is over (its branch line only when you hold some)
   team checks                 every statement, whether it is done, and the command that checks it
 Exit status of team status and team wait: 0 the run goes on, 3 the team is paused, 4 the run
 is over for you (complete, stalled, out of time, or you were removed). On 3 or 4 the reason is
 printed on stderr too, so a filter on stdout cannot hide it.
   team msg <agent|all> "<text>"   send a message to one agent, or to all; text - reads stdin
-  team inbox [--all]          print your unread messages and mark them read (--all: every
-                              message to or from you). `team status` shows how many are unread.
+  team inbox [--all]          print your unread messages and mark them read (--all: the messages
+                              to or from you still on the board; once read and older than the
+                              archive interval, a message moves to the archive, which only the
+                              lead reads). `team status` shows how many are unread.
+  team archive-rule <table> "<SQL condition>"   (the lead) archive passes move the table's rows that
+                              match it off the board into the archive; --remove takes it away; no
+                              argument lists the rules. Only the lead reads the archive:
+                              team sql "SELECT * FROM archive.<table>". A helper asks the lead.
   team relay                  the other machines you may work on, if your profile has the relay knob
   team relay <name> bash|read|write|status|call ...   one request to that machine; each is logged
                               under your name (team relay help shows the flags)
@@ -234,6 +241,15 @@ def main(argv):
         return call("inbox", 20, all=bool(args))
     if cmd == "checks":
         return call("checks", 20)
+    if cmd == "archive-rule":      # the gateway answers within 33 s at most (gateway.py do_archive_rule)
+        if not args:
+            return call("archiverule", 40)
+        if len(args) == 2 and args[1] == "--remove":
+            return call("archiverule", 40, table=args[0], remove=True)
+        if len(args) < 2:
+            print('usage: team archive-rule [<table> "<SQL condition>" | <table> --remove]', file=sys.stderr)
+            return 2
+        return call("archiverule", 40, table=args[0], rule=" ".join(args[1:]))
     if cmd == "wait":
         # the longest and the usual wait are settings of the run (config.json "timing"); the
         # harness puts them in the session's environment, since this file cannot read it

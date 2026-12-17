@@ -292,6 +292,8 @@ check "and so does a rejoining helper's" 'may reach these hosts and no other' sh
 fake() { mkdir -p "$TOP/fake"; cat > "$TOP/fake/claude" <<'PY'
 #!/usr/bin/env python3
 import json, os, re, subprocess, sys
+if sys.argv[1:] == ["--version"]:
+    sys.exit(print("9.0.2 (Claude Code)"))
 a = sys.argv[1:]; prompt = a[a.index("--") + 1] if "--" in a else ""
 if "allowed_domains parameter" in prompt and os.environ.get("FAKE_CCREF"):   # Claude Code refuses the call itself
     d = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects", re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()))
@@ -311,7 +313,11 @@ elif mode == "walled":
     read = {k: {p: {"bytes": 0} for p in ps} for k, ps in C["read"].items()}
     json.dump({"net": net, "read": read}, open("wall-probe.json", "w"))
 PY
-  chmod +x "$TOP/fake/claude"; }
+  chmod +x "$TOP/fake/claude"
+  # selftest.sh runs the run's pinned Claude Code (harness/claudepin.py): pin the run to this fake, as setup.sh
+  # would have with it first on PATH
+  rm -rf "$W/state/claude.json" "$W"/tools/claude-*
+  ( cd "$W" && PATH="$TOP/fake:$PATH" harness/py harness/claudepin.py --repin ) >/dev/null || no "the fake claude is pinned"; }
 selftest() { ( cd "$W" && PATH="$TOP/fake:$PATH" timeout 60 harness/selftest.sh "$@" ) 2>&1; }
 mk_workdir lead h1 h2; setcfg shell_domains '["pypi.org", "example.com"]'; setup_wd; fake
 out=$(FAKE_PROBE=walled selftest h1)

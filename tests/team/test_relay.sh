@@ -395,6 +395,8 @@ stop_gateway
 fake_claude() { mkdir -p "$TOP/fake"; cat > "$TOP/fake/claude" <<'PY'
 #!/usr/bin/env python3
 import json, os, re, subprocess, sys
+if sys.argv[1:] == ["--version"]:
+    sys.exit(print("9.0.2 (Claude Code)"))
 a = sys.argv[1:]; prompt = a[a.index("--") + 1] if "--" in a else ""
 ws = os.getcwd(); R = os.path.dirname(os.path.dirname(ws)); agent = os.path.basename(ws)
 log = open(os.environ["STUB_DIR"] + "/selftest.calls", "a")
@@ -414,7 +416,11 @@ for n, cmd in re.findall(r"^(\d+)\. (.*)$", prompt, re.M):
         subprocess.run(["bash", "-c", cmd], cwd=ws, capture_output=True, env=env)
     log.write(json.dumps({"step": int(n), "command": cmd, "decision": "deny" if "deny" in out else "pass"}) + "\n")
 PY
-  chmod +x "$TOP/fake/claude"; }
+  chmod +x "$TOP/fake/claude"
+  # selftest.sh runs the run's pinned Claude Code (harness/claudepin.py): pin the run to this fake, as setup.sh
+  # would have with it first on PATH
+  rm -rf "$W/state/claude.json" "$W"/tools/claude-*
+  ( cd "$W" && PATH="$TOP/fake:$PATH" harness/py harness/claudepin.py --repin ) >/dev/null || no "the fake claude is pinned"; }
 selftest() { : > "$STUB_DIR/selftest.calls"; ( cd "$W" && PATH="$TOP/fake:$PATH" timeout 90 harness/selftest.sh "$@" ) 2>&1; }
 mk_workdir lead h1; stub st --root "$TOP"
 setcfg relays "{$(ep st)}"; setcfg agent_profiles '{"h1": {"relay": true}}'; setup_wd; fake_claude

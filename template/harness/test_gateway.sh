@@ -8,9 +8,10 @@ CONF=$("$R/harness/py" "$R/harness/conf.py" --sh) || exit 1; eval "$CONF"
 [ -d "$WSDIR" ] && [ -d "$CENTRAL" ] || { echo "run ./setup.sh first"; exit 1; }
 # A board that an earlier team used (a board location that was given) is set aside for the test
 # and put back after it: the test writes to a board and then deletes it.
-aside() { local x; for x in "" -wal -shm; do [ -e "$BOARD$x" ] && mv "$BOARD$x" "$BOARD.pretest$x"; done; true; }
-back() { local x; rm -f "$BOARD" "$BOARD-wal" "$BOARD-shm"
-  for x in "" -wal -shm; do [ -e "$BOARD.pretest$x" ] && mv "$BOARD.pretest$x" "$BOARD$x"; done; true; }
+# The board's archive (beside it) goes aside and comes back with it.
+aside() { local x f; for f in "$BOARD" "$ARCHIVE"; do for x in "" -wal -shm; do [ -e "$f$x" ] && mv "$f$x" "$f.pretest$x"; done; done; true; }
+back() { local x f; rm -f "$BOARD" "$BOARD-wal" "$BOARD-shm" "$ARCHIVE" "$ARCHIVE-wal" "$ARCHIVE-shm" "$ARCHIVE.lock" "$STATE/archive_clock"
+  for f in "$BOARD" "$ARCHIVE"; do for x in "" -wal -shm; do [ -e "$f.pretest$x" ] && mv "$f.pretest$x" "$f$x"; done; done; true; }
 aside
 AG=($(cfg agents)); H1=${AG[1]}; H2=${AG[2]:-}
 T=$R/bin/team; export GIT_CONFIG_GLOBAL=/dev/null
