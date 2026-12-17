@@ -3,6 +3,8 @@
   usage: archive.py --check DIR   say whether DIR can take the archive; changes nothing
          archive.py DIR           write the archive into DIR (teardown.sh --archive runs this
                                   after the run has been stopped)
+         archive.py --once        not this sealed archive: one pass of the board's archive (archive_board.py),
+                                  on the files TEAM_BOARD_DB and TEAM_ARCHIVE_DB name when they are set
 
 The file holds only what lasts: the bare repository (central.git, the work), the records (the
 audit) and STATUS.txt, whose first line says what the run came to. Two files are added to the
@@ -16,17 +18,22 @@ mistake for live state. Everything is under one folder named like the file. The 
 Progress goes to stderr; the full path of the file is the only thing printed on stdout. The
 archive is read back before this exits 0, and teardown.sh deletes nothing unless it does.
 """
-import glob
-import io
-import json
 import os
-import re
-import subprocess
 import sys
-import tarfile
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+if sys.argv[1:] == ["--once"]:      # the board's archive pass: before report and conf.paths(), which would
+    import archive_board            # name the pinned board whatever TEAM_BOARD_DB says
+    sys.exit(archive_board.once())
+
+import glob  # noqa: E402
+import io  # noqa: E402
+import json  # noqa: E402
+import re  # noqa: E402
+import subprocess  # noqa: E402
+import tarfile  # noqa: E402
+import time  # noqa: E402
+
 import conf  # noqa: E402
 import report  # noqa: E402
 
@@ -190,8 +197,11 @@ def write(dest):
                 tar.addfile(info, io.BytesIO(data))
             tar.add(CENTRAL, arcname=name + "/central.git")
             if os.path.isdir(RECDIR):
+                # the board and its archive stay out, wherever their location puts them
+                skip = set(conf.board_files(_P["board"]))
                 tar.add(RECDIR, arcname=name + "/records",
-                        filter=lambda ti: None if ti.name in added else ti)
+                        filter=lambda ti: None if ti.name in added or os.path.join(
+                            RECDIR, ti.name[len(name + "/records/"):]) in skip else ti)
         with tarfile.open(final) as tar:          # read it back before anything is deleted
             names = tar.getnames()
         if not all(n in names for n in [name + "/central.git/HEAD"] + list(added)):

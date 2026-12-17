@@ -1,6 +1,7 @@
 """Delete a stopped run's files (teardown.sh --purge and --archive). A board or a tools folder
 whose location was given in config.json or by a variable is kept: it is meant to outlive the
-run or to be shared. Everything else the run made goes, the pin of its locations included."""
+run or to be shared. A kept board keeps its archive (the rows moved off it), beside it. Everything
+else the run made goes, the pin of its locations included."""
 import os
 import shutil
 import sys
@@ -10,7 +11,8 @@ import conf  # noqa: E402
 
 R, P = conf.R, conf.paths()
 keep_board, keep_tools = conf.explicit("board"), conf.explicit("tools")
-board = conf.board_files(P["board"])
+board = conf.board_files(P["board"])      # the board's files and its archive's
+archive = conf.archive_of(P["board"])
 
 
 def rm(p):
@@ -31,8 +33,11 @@ else:
     rm(P["state"])
 if keep_board:
     rm(P["board"] + ".lock")
+    rm(archive + ".lock")
     if os.path.exists(P["board"]):
         print("kept: the board %s (its location was given, so it outlives the run)" % P["board"])
+    if os.path.exists(archive):
+        print("kept: the board's archive %s, with the board" % archive)
 else:
     for p in board:
         rm(p)

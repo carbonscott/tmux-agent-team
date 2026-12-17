@@ -8,6 +8,9 @@
 #   boss.sh slash <id> "/..."   type a slash command, as it is, into the window of an agent whose profile has
 #                               the skills knob (open, remote, or a knob set with it; e.g. boss.sh slash h3 "/<command> ...")
 #   boss.sh messages            every message the agents sent each other (team msg), oldest first
+#   boss.sh archive ["<SQL>"]   the board's archive (rows archive passes moved off the board), read-only: with no
+#                               argument the passes so far, the rows per archived table and the lead's rules; with
+#                               one, that query on the archive file
 #   boss.sh resume              clear a reviewed pause and give the lost time back (to the deadline and the stall clock)
 #   boss.sh unstall             reopen a stalled run: the stall clock starts again from now
 #   boss.sh remove <id>         remove a helper: the gateway and the monitor refuse it from now on
@@ -81,6 +84,7 @@ if json.load(open(sys.argv[1])).get("sandbox", True) is False:
           [ -e "$STATE/HALT" ] && { p "blocked action:"; "$R/harness/py" -m json.tool "$STATE/HALT"; }; true;;
   trust)  todo=""; for a in $(cfg agents); do [ -e "$STATE/removed/$a" ] || todo="$todo $a"; done; trust $todo;;
   messages) "$R/harness/py" "$R/harness/board.py" --messages;;
+  archive) shift; "$R/harness/py" "$R/harness/archive_board.py" show "$@";;
   slash)  # no "[boss]" prefix, so the session reads it as a command: only for a profile where
           # slash commands are on (the skills knob), and only one printable line that starts with /
           case " $(cfg agents) " in *" ${2:-?} "*) ;; *) p "refused: no agent ${2:-} (one agent, by name)"; exit 1;; esac
@@ -215,22 +219,36 @@ q = shlex.quote(notes)
 hooks = [{"type": "command", "command": "%s --live %s" % (run, q), "timeout": 120}]
 hooks += [{"type": "command", "command": "%s --part %d/%d %s" % (run, i, n, q), "timeout": 60} for i in range(1, n + 1)]
 path = os.path.join(os.path.dirname(notes), "boss.settings.json")
-json.dump({"hooks": {"SessionStart": [{"matcher": k, "hooks": hooks} for k in ("compact", "startup", "resume", "clear")]}},
-          open(path, "w"), indent=1)
+conf = __import__("conf")
+bad = [b for b in conf.window_problems(conf.cfg()) if "boss_compact_window" in b]
+if bad:
+    sys.exit("refused: " + bad[0])
+st = {"hooks": {"SessionStart": [{"matcher": k, "hooks": hooks} for k in ("compact", "startup", "resume", "clear")]},
+      # the boss's own compaction window (config.json boss_compact_window)
+      "autoCompactWindow": conf.boss_window()}
+pin = __import__("claudepin").record()     # a run pinned to one Claude Code version: the boss's updater stays off
+if pin:
+    st["env"] = {"DISABLE_AUTOUPDATER": "1"}
+json.dump(st, open(path, "w"), indent=1)
 print(path)
 print(" ".join(bh.teams(notes, text)))
 print(m, n, bh.fit.units(brief), brief.count("\n"), "added" if added else "-")
+print(shlex.quote(pin["path"]) if pin else "")
+print(st["autoCompactWindow"])
 PY
 ) || exit 1
           f=$(sed -n 1p <<<"$out"); teams=$(sed -n 2p <<<"$out"); read -r m n u l a <<<"$(sed -n 3p <<<"$out")"
+          cc=$(sed -n 4p <<<"$out"); cc=${cc:+DISABLE_AUTOUPDATER=1 $cc}   # the run's Claude Code, when it is pinned
+          win=$(sed -n 5p <<<"$out")
           nf=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
           p "wrote $f: SessionStart hooks (at the start of a session, and after a compaction, resume or /clear) that print your brief (lines 1 to $l of $nf, $u characters) in $m part(s), one hook each and one spare, then your log's newest lines and one status line per team"
+          p "the boss's compaction window: $win tokens (autoCompactWindow; config.json boss_compact_window)"
           [ "$a" = added ] && p "added a line \"## Log\" at the end of $nf: your brief is what is above it, written once; add your log lines under it"
           [ "$m" -gt 4 ] && p "WARNING: the brief takes $m hooks, and every compaction puts all of it back ($u characters). Move long material into files and give their paths or URLs in the brief instead"
           if grep -qE '^\s*([-*]\s+)?team:' "$2"; then p "teams listed in it: ${teams:-none}"
           else p "it lists no team (lines 'team: <work dir>'), so the hook shows this one: ${teams:-none}. Add one line per team you run: team: $R"; fi
-          p "start the boss session with:            claude --settings $f"
-          p "or carry on its last conversation with: claude --continue --settings $f"
+          p "start the boss session with:            ${cc:-claude} --settings $f"
+          p "or carry on its last conversation with: ${cc:-claude} --continue --settings $f"
           p "or hand the run to a new boss session in tmux: harness/launch-boss.sh (SKILL.md, step 3)";;
   settings) "$R/harness/py" "$R/harness/conf.py" --show;;
   relays) "$R/harness/py" "$R/harness/relays.py" table;;

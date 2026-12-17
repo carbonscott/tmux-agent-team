@@ -7,6 +7,9 @@ eval "$("$R/harness/py" "$R/harness/conf.py" --sh-pinned)"
 cd "$WSDIR/$A" || exit 1
 # auto memory off (also in the settings file): an agent does not load the owner's notes on this folder
 export PATH=$R/bin:$TOOLS/bin:$PATH CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=100000 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
+# the compaction window is the run's (autoCompactWindow in the agent's settings): a variable left in the shell that
+# started the run would beat it without a word, so none reaches the session
+unset CLAUDE_CODE_AUTO_COMPACT_WINDOW CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
 PROMPT="$("$R/harness/py" "$R/harness/render.py" "$A" ${2:+"$2"})"
 RC=(); [ -n "${TEAM_REMOTE_CONTROL:-}" ] && RC=(--remote-control "team-$A")
 # config.json: "model" (empty means Claude Code's default) and "effort" (default medium)
@@ -24,7 +27,11 @@ read -r PROFILE TOOLS_LIST SLASH <<<"$("$R/harness/py" "$R/harness/profiles.py" 
 # "--" keeps the brief from being read as another tool name.
 # --setting-sources project,local: the owner's ~/.claude/settings.json (permissions.allow, autoMode
 # rules, env, statusLine, plugins, hooks) is not loaded; the agent's own --settings file still is.
-claude --name "team-$A" "${RC[@]}" \
+# The run's Claude Code (harness/claudepin.py): the binary recorded at setup, with its updater off; `claude` from
+# PATH for a run with no record. A recorded binary that is missing is refused: never another version.
+CLAUDE=$("$R/harness/py" "$R/harness/claudepin.py" --bin) || { echo "[$A not started: see the line above]"; exec bash; }
+[ "$CLAUDE" = claude ] || export DISABLE_AUTOUPDATER=1
+"$CLAUDE" --name "team-$A" "${RC[@]}" \
   --settings "$R/harness/settings/$A.json" --setting-sources project,local \
   --permission-mode auto --effort "$EFFORT" \
   --tools "$TOOLS_LIST" --strict-mcp-config \

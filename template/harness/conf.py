@@ -21,6 +21,9 @@ Locations (config.json "paths", each overridden by an environment variable at se
   workspaces  TEAM_WS_DIR         ws                one clone per agent
   tools       TEAM_TOOLS_DIR      tools             the run's Python and the check's tools
 
+The board's archive (the rows archive passes moved off the board) follows the board: the same
+file name with .db replaced by .archive.db, beside it (archive_of). It is not a location of its own.
+
 A relative path is taken from the work directory. setup.sh pins what it resolved in
 paths.pin.json, and from then on the pin is the truth: a run finds its files again in a shell
 that has lost the variable. What may not happen silently is a different answer: a variable that
@@ -90,6 +93,12 @@ RUN = {   # the top-level keys of config.json: name -> (default, what it is)
     "stall_min": (0, "minutes without an accepted merge before the run stalls; 0 never stalls"),
     "model": ("", "the Claude model of every agent; empty means Claude Code's default"),
     "effort": ("medium", "the reasoning effort of every agent"),
+    "claude_version": ("", "the Claude Code version every session of the run runs, recorded at setup (state/claude.json); "
+                           "empty: the version `claude` on PATH is then (see harness/claudepin.py)"),
+    "compact_window": (400000, "the compaction window of the lead and every helper, in tokens (at least 100000): "
+                               "Claude Code compacts a session about 33k tokens below it"),
+    "agent_compact_windows": ({}, "another compaction window for single agents: {agent: tokens}"),
+    "boss_compact_window": (1000000, "the compaction window of the boss's own session (boss.sh arm-boss), in tokens"),
     **profiles.SETTINGS,   # profile, agent_profiles, profiles: profiles.py owns them
     "sandbox": (True, "run every agent's shell in Claude Code's sandbox; false turns it off for the run"),
     "goal": ("", "the run's goal in a few sentences: it is on the board for every agent to read (see journey)"),
@@ -102,6 +111,9 @@ RUN = {   # the top-level keys of config.json: name -> (default, what it is)
                         "{\"socket\": path} or {\"url\": ..., \"token_file\": path}; {} is off"),
     "sql_timeout_s": (5, "seconds one board query may run"),
     "db_cap_bytes": (268435456, "the largest the board file may grow, in bytes"),
+    "archive_interval_s": (21600, "seconds between two archive passes: rows the lead's rules match, and messages read "
+                                  "and older than this, move off the board into its archive file"),
+    "archive_size_bytes": (16777216, "an archive pass also runs when the board's live data passes this many bytes"),
     "extra_private_paths": ([], "more paths to hide from the agents"),
     "extra_readable_home_paths": ([], "paths under the home directory's dot-folders to leave readable"),
 }
@@ -143,7 +155,7 @@ LOCAL_SUFFIXES = ("localhost", ".localhost", ".local", ".internal", ".lan", ".ho
 SOCKET_MAX = 107    # bytes in a Unix socket's path (sun_path holds 108, with the closing NUL)
 GROUPS = ("paths", "timing", "board", "briefs", "task")   # top-level objects, each listed below
 TABLES = ("announce", "assign", "notes", "subtasks", "landed")     # the lead's five tables
-GATEWAY_TABLES = ("messages", "message_reads")                     # the gateway's own; not configurable
+GATEWAY_TABLES = ("messages", "message_reads", "archive_rules")    # the gateway's own; not configurable
 JOURNEY_TABLE = "journey"       # the gateway's own too, but only while config.json "journey" is on
 GOAL_MAX = 4000
 BRIEFS = {"lead": "docs/lead.md", "helper": "docs/helper.md",
@@ -249,6 +261,50 @@ def setting(name):
     return RUN[name][0] if v is None else v
 
 
+WINDOW_MIN = 100000     # Claude Code's smallest compaction window, in tokens
+
+
+def _tokens(v):
+    """v as a whole number of tokens of at least WINDOW_MIN, or None."""
+    if type(v) is float and v.is_integer():
+        v = int(v)
+    return v if type(v) is int and v >= WINDOW_MIN else None
+
+
+def window_problems(c):
+    """What is wrong with the compaction windows in config.json: one line each."""
+    bad = []
+    for k in ("compact_window", "boss_compact_window"):
+        if k in c and _tokens(c[k]) is None:
+            bad.append('"%s" must be a whole number of tokens of at least %d, not %s' % (k, WINDOW_MIN, json.dumps(c[k])))
+    w = c.get("agent_compact_windows", {})
+    if not isinstance(w, dict):
+        return bad + ['"agent_compact_windows" must be an object: {agent: tokens}']
+    agents = [str(a) for a in c.get("agents")] if isinstance(c.get("agents"), list) else []
+    for a, v in w.items():
+        if a not in agents:
+            bad.append('"agent_compact_windows" names %s, which is not an agent of this run (the agents: %s)'
+                       % (json.dumps(a), ", ".join(agents) or "none"))
+        elif _tokens(v) is None:
+            bad.append('"agent_compact_windows".%s must be a whole number of tokens of at least %d, not %s'
+                       % (a, WINDOW_MIN, json.dumps(v)))
+    return bad
+
+
+def compact_window(agent):
+    """One agent's compaction window, in tokens: its own in agent_compact_windows, else compact_window
+    (mk_settings.py writes it into the agent's settings as autoCompactWindow)."""
+    c = cfg()
+    w = c.get("agent_compact_windows")
+    return (_tokens(w.get(agent)) if isinstance(w, dict) else None) or _tokens(c.get("compact_window")) \
+        or RUN["compact_window"][0]
+
+
+def boss_window():
+    """The boss's own compaction window, in tokens (boss.sh arm-boss writes it into boss.settings.json)."""
+    return _tokens(cfg().get("boss_compact_window")) or RUN["boss_compact_window"][0]
+
+
 def journey_on(c=None):
     """The journey is kept unless config.json says exactly false (problems() refuses anything else)."""
     return (cfg() if c is None else c).get("journey", True) is not False
@@ -259,9 +315,17 @@ def problems():
     c, bad = cfg(), []
     if not isinstance(c.get("journey", True), bool):
         bad.append('"journey" must be true or false')
+    cv = c.get("claude_version", "")
+    if not isinstance(cv, str) or (cv and not re.fullmatch(r"[0-9][0-9A-Za-z.+_-]{0,63}", cv)):
+        bad.append('"claude_version" must be a version such as "2.1.350", or empty for the version `claude` on PATH is')
     g = c.get("goal", "")
     if not isinstance(g, str) or len(g) > GOAL_MAX:
         bad.append('"goal" must be text of at most %d characters: the run\'s goal in a few sentences' % GOAL_MAX)
+    for k in ("archive_interval_s", "archive_size_bytes"):
+        v = c.get(k, RUN[k][0])
+        if type(v) not in (int, float) or not 0 < v < float("inf"):
+            bad.append('"%s" must be a number above 0, not %s' % (k, json.dumps(v)))
+    bad += window_problems(c)
     known = list(RUN) + list(GROUPS)
     for k in c:
         if k not in known:
@@ -300,6 +364,9 @@ def problems():
             bad.append("the board (%s) may not be inside the %s folder, which agents can read" % (p["board"], n))
     if os.path.isdir(p["board"]):
         bad.append("the board location %s is a folder; it must name a file" % p["board"])
+    if os.path.isdir(archive_of(p["board"])):
+        bad.append("the board's archive %s (beside the board) is a folder; it must be free for a file"
+                   % archive_of(p["board"]))
     t = c.get("timing", {})
     if not isinstance(t, dict):
         bad.append('"timing" must be an object')
@@ -745,9 +812,19 @@ def pin():
     return []
 
 
-def board_files(board=None):
+def archive_of(board=None):
+    """The board's archive (the rows archive passes moved off it): a second SQLite file beside the board,
+    the board's name with .db replaced by .archive.db (or .archive.db added). Not a location of its own:
+    it follows the board, so an old paths.pin.json still pins everything."""
     b = board or paths()["board"]
-    return [b, b + "-wal", b + "-shm", b + ".lock"]
+    return (b[:-3] if b.endswith(".db") else b) + ".archive.db"
+
+
+def board_files(board=None):
+    """The board's files and its archive's: what is hidden, guarded, kept or deleted together."""
+    b = board or paths()["board"]
+    a = archive_of(b)
+    return [b, b + "-wal", b + "-shm", b + ".lock", a, a + "-wal", a + "-shm", a + ".lock"]
 
 
 def board_guard():
@@ -784,6 +861,7 @@ def sh():
     out = ["STATE=%s" % shlex.quote(p["state"]), "RECORDS=%s" % shlex.quote(p["records"]),
            "CENTRAL=%s" % shlex.quote(p["central"]), "WSDIR=%s" % shlex.quote(p["workspaces"]),
            "TOOLS=%s" % shlex.quote(p["tools"]), "BOARD=%s" % shlex.quote(p["board"]),
+           "ARCHIVE=%s" % shlex.quote(archive_of(p["board"])),
            "SESSION=%s" % shlex.quote(str(cfg().get("session", "team"))),
            "AGENTS=%s" % shlex.quote(" ".join(map(str, cfg().get("agents", []))))]
     out += ["KEEP_%s=%s" % (n.upper(), "1" if explicit(n) else "") for n in OUTLIVES]
@@ -808,9 +886,21 @@ def show():
         lines.append("profiles: " + " ".join("%s=%s" % (a, profiles.label_of(c, a)) for a in c.get("agents", [])))
     except Exception as e:   # a broken profile is reported by setup.sh; show the rest regardless
         lines.append("profiles: (cannot resolve: %s)" % e)
+    try:
+        lines.append("compaction windows (tokens): " + " ".join(
+            "%s=%d" % (a, compact_window(a)) for a in c.get("agents", [])) + " boss=%d" % boss_window())
+    except Exception as e:
+        lines.append("compaction windows: (cannot tell: %s)" % e)
     lines += ["locations%s:" % (" (pinned in paths.pin.json)" if pinned() else " (not pinned yet: setup.sh pins them)")]
     for name, var, _ in LOCATIONS:
         lines.append("  %-11s %s   [%s; %s]" % (name, live[name][0], live[name][1], var))
+        if name == "board":     # the archive follows the board: not a location of its own
+            lines.append("  %-11s %s   [beside the board]" % ("archive", archive_of(live[name][0])))
+    try:        # after the locations: the first line that starts with "state" stays the state folder's
+        import claudepin
+        lines.append(claudepin.line())
+    except Exception as e:
+        lines.append("claude code: (cannot tell: %s)" % e)
     lines.append("timing:")
     given = cfg().get("timing", {}) if isinstance(cfg().get("timing", {}), dict) else {}
     for k, (d, what) in TIMING.items():
@@ -849,6 +939,8 @@ def reference():
             "setup.sh pins the result in paths.pin.json.", "",
             "| Key | Variable | Default |", "|---|---|---|"]
     out += ["| `paths.%s` | `%s` | %s |" % (n, v, "`%s`" % d if d else "`board.db` in the state folder") for n, v, d in LOCATIONS]
+    out += ["", "The board's archive (`archive_interval_s`, `archive_size_bytes`) is not a location of its own: it is",
+            "the board's file name with `.db` replaced by `.archive.db`, beside the board."]
     out += ["", "## `timing`", "", "| Key | Default | What it is |", "|---|---|---|"]
     out += ["| `timing.%s` | `%g` | %s |" % (k, d, w) for k, (d, w) in TIMING.items()]
     out += ["", "## `board.tables`: the names of the lead's tables", "", "| Key | Default |", "|---|---|"]

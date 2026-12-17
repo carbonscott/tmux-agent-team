@@ -24,7 +24,7 @@
 #   BOSS_TMUX_SOCKET=<name> starts it on a private tmux server (tmux -L <name>); a team the boss
 #   launches from there is on that server too. BOSS_START_WAIT_S changes the 90 s wait.
 #
-# Exit codes: 0 started · 1 refused · 2 no tmux or claude · 3 the session exists
+# Exit codes: 0 started · 1 refused · 2 no tmux or claude (or the run's pinned Claude Code is missing) · 3 the session exists
 #             4 waiting at the folder-trust prompt · 5 not confirmed in time
 R=$(cd "$(dirname "$0")/.." && pwd)
 eval "$("$R/harness/py" "$R/harness/conf.py" --sh-pinned)" || exit 1
@@ -44,6 +44,9 @@ done
 [ -f "$notes" ] || { p "refused: no notes file at $notes. Write the brief into it first (SKILL.md, step 3): the approved plan and its decisions, with a line team: $R"; exit 1; }
 notes=$(cd "$(dirname "$notes")" && pwd)/$(basename "$notes")
 for bin in tmux claude; do command -v "$bin" >/dev/null || { p "$bin not found on PATH"; exit 2; }; done
+# the run's Claude Code (harness/claudepin.py): the binary recorded at setup, with its updater off; else `claude`
+CLAUDE=$("$R/harness/py" "$R/harness/claudepin.py" --bin) || exit 2
+pre=""; [ "$CLAUDE" = claude ] || pre="export DISABLE_AUTOUPDATER=1; "
 T=(tmux); [ -n "${BOSS_TMUX_SOCKET:-}" ] && T=(tmux -L "$BOSS_TMUX_SOCKET")
 if "${T[@]}" has-session -t "=$B" 2>/dev/null; then
   p "the tmux session $B already exists: a boss session is running for this team; not starting a second one"
@@ -59,12 +62,14 @@ before=$( [ -f "$log" ] && wc -l < "$log" || echo 0 )
 
 # 2. start the session
 [ -n "$prompt" ] || prompt="/tmux-agent-team You are the boss of the team in $R. A planning session made this run's plan with the user, and the user approved it. Your SessionStart hooks have just printed your brief (your notes, $notes, above their line \"## Log\", in one or more parts): why the run exists, the approved plan and its decisions; then the newest lines of your log and one status line for the team. Do not plan again. Go on from the first step not yet done (the status line and your log say where the run is): before the launch that is step 4, Test before launch; then launch, watch and finish as this skill says. Leave your brief as it is, and add new log lines at the end of $notes, under \"## Log\"."
-args=(claude --name "$B")
+args=("$CLAUDE" --name "$B")
 [ -n "$rc" ] && args+=(--remote-control "$B")
 args+=(--settings "$settings" "${extra[@]}" -- "$prompt")
-cmd="$(printf '%q ' "${args[@]}"); echo '[claude exited; shell kept open]'; exec bash"
+# the boss's compaction window is boss.settings.json's (boss_compact_window): a variable left in this shell, or in the
+# tmux server's, would beat it without a word, so none reaches the session
+cmd="unset CLAUDE_CODE_AUTO_COMPACT_WINDOW CLAUDE_AUTOCOMPACT_PCT_OVERRIDE; $pre$(printf '%q ' "${args[@]}"); echo '[claude exited; shell kept open]'; exec bash"
 TMUX= LANG=${LANG:-C.UTF-8} "${T[@]}" new-session -d -s "$B" -x 200 -y 50 -c "$R" "$cmd" || { p "tmux could not start $B"; exit 2; }
-p "started the tmux session $B in $R: claude --name $B${rc:+ --remote-control $B} --settings $settings${extra[*]:+ ${extra[*]}}"
+p "started the tmux session $B in $R: ${pre:+DISABLE_AUTOUPDATER=1 }$CLAUDE --name $B${rc:+ --remote-control $B} --settings $settings${extra[*]:+ ${extra[*]}}"
 
 # 3. wait for the hook's record of the start; answer the folder-trust prompt only with --trust
 started() { [ -f "$log" ] && tail -n +"$((before + 1))" "$log" | grep -q '"source": "startup"'; }

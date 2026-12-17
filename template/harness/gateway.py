@@ -11,6 +11,11 @@ Relays:  sql    -> the shared SQLite board; me() returns the caller's identity
          precheck -> the merge job's verdict on the caller's HEAD, without landing it
          msg    -> a message to one agent or to all, stored in the board's `messages` table
          inbox  -> the caller's messages; unread ones are marked read
+         archiverule -> (the lead only) set or take away the rule by which archive passes move a table's rows
+                   off the board into its archive (archive_board.py; the board's table archive_rules)
+         (the archive: a second SQLite file beside the board, attached read-only to the lead's connection
+          as `archive`; a pass runs on its own thread every archive_interval_s and when the board's live
+          data passes archive_size_bytes: see archiver)
          (journey: the board's table `journey`, the goal, the boss's plan, the work list and what has landed,
           kept by the gateway for every agent to read; see journey_refresh)
          relay  -> one JSON line to an endpoint of config.json "relays" (a process listening on a Unix
@@ -44,6 +49,7 @@ import unicodedata
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import archive_board  # noqa: E402
 import conf  # noqa: E402
 import profiles  # noqa: E402
 try:        # glibc: every block of 1 MiB or more is mapped on its own and given back when it is freed.
@@ -63,6 +69,7 @@ _P = conf.paths()
 CENTRAL, STATE, DBFILE, WSDIR, TOOLS, RECDIR = (_P["central"], _P["state"], _P["board"], _P["workspaces"],
                                                 _P["tools"], _P["records"])
 RECORDS = RECDIR + "/gateway.jsonl"
+ARCHIVE = conf.archive_of(DBFILE)        # the board's archive, beside it (archive_board.py)
 NAME_RX = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 
@@ -208,11 +215,12 @@ def in_ws(agent):
 HEX = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")      # a commit id (sha1 or sha256), always used with fullmatch
 
 
-def ws_git(agent, *args, timeout=120, cap=1 << 20):
+def ws_git(agent, *args, timeout=120, cap=1 << 20, script='exec git "$@"'):
     """git in an agent's workspace, walled: (exit status, stdout and stderr), as git() gives them.
     What the repository names may still make it talk without end (a hook writing to stderr): each
-    stream is read up to cap bytes, and then, or after timeout, the command is stopped."""
-    p = subprocess.Popen(in_ws(agent) + ["sh", "-c", 'exec git "$@"', "git", *args],
+    stream is read up to cap bytes, and then, or after timeout, the command is stopped. script is the
+    shell text run there, args its "$@" (branch_line runs two git commands in one call)."""
+    p = subprocess.Popen(in_ws(agent) + ["sh", "-c", script, "git", *args],
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     got, end, sel = {p.stdout: bytearray(), p.stderr: bytearray()}, time.monotonic() + timeout, selectors.DefaultSelector()
     for f in got:
@@ -298,9 +306,92 @@ def landed():
         return []
 
 
-def status_text(agent):
+# ------------------------------------------------------------ your branch
+# `team status`, `team wait` and the brief after a compaction tell an agent about the work it holds that
+# nobody else has: the commits reachable from its workspace's HEAD that are not on central.git's main.
+# The workspace is read only walled (ws_git); "on main" is decided in central.git, the gateway's own.
+# The workspace's origin/main is never used (it may be stale, or whatever the agent made it): the walk
+# there stops at main's own commits that it holds (hints, --ignore-missing), and what it returns is
+# checked against main's whole commit set. The age is the oldest such commit's committer time (the
+# agent sets it: the line informs, nothing depends on it). On any failure there is no line.
+BRANCH_CAP = 200      # commits walked in the workspace, at most; past it the line says "at least"
+BRANCH_HINTS = 300    # main's first-parent commits handed to the walk as stops
+BRANCH_S = 2          # seconds the walled walk may take
+_MAIN = {}            # main's commit id -> (the set of main's commits, the hints), the last one only
+_MAIN_LOCK = threading.Lock()
+
+
+def age_text(secs):
+    """An age in the units s, min, h and d: "45 s", "40 min", "3 h 12 min", "2 d 4 h"."""
+    s = max(0, int(secs))
+    if s < 60:
+        return "%d s" % s
+    m = s // 60
+    if m < 60:
+        return "%d min" % m
+    h, m = divmod(m, 60)
+    if h < 24:
+        return "%d h" % h + (" %d min" % m if m else "")
+    d, h = divmod(h, 24)
+    return "%d d" % d + (" %d h" % h if h else "")
+
+
+def main_commits():
+    """(main's id, the set of its commits, the hints), read in central.git and kept per main id; None
+    when main cannot be read."""
+    rc, mid = git("rev-parse", "--verify", "--quiet", "refs/heads/main^{commit}", cwd=CENTRAL, timeout=5)
+    if rc or not HEX.fullmatch(mid):
+        return None
+    with _MAIN_LOCK:
+        got = _MAIN.get(mid)
+    if got:
+        return (mid,) + got
+    rc, out = git("rev-list", mid, cwd=CENTRAL, timeout=10)
+    rc2, out2 = git("rev-list", "--first-parent", "--max-count=%d" % BRANCH_HINTS, mid, cwd=CENTRAL, timeout=5)
+    ids, hints = set(out.split()), out2.split()
+    if rc or rc2 or not all(HEX.fullmatch(x) for x in hints) or mid not in ids:
+        return None
+    with _MAIN_LOCK:
+        _MAIN.clear()
+        _MAIN[mid] = (ids, hints)
+    return mid, ids, hints
+
+
+def branch_line(agent, only_work=False):
+    """The line "your branch: N commits not on main, ..." for an agent, or None: when there is no
+    unsubmitted work and only_work is set, and on any failure (a broken or hostile workspace, a slow
+    walk, an unreadable main): the reply then goes without it."""
+    try:
+        m = main_commits()
+        if m is None:
+            return None
+        _, ids, hints = m
+        # HEAD is checked first: --ignore-missing (for the hints the clone lacks) would skip a broken HEAD too
+        rc, out = ws_git(agent, "rev-list", "--ignore-missing", "--max-count=%d" % (BRANCH_CAP + 1), "--format=%ct",
+                         "HEAD", "--not", *hints, "--", timeout=BRANCH_S, cap=64 << 10,
+                         script='git rev-parse --verify --quiet "HEAD^{commit}" && exec git "$@"')
+        if rc or not HEX.fullmatch(out.split("\n", 1)[0]):
+            return None
+        walk = re.findall(r"(?m)^commit ([0-9a-f]{40}|[0-9a-f]{64})\n(\d{1,12})$", out)
+        more = len(walk) > BRANCH_CAP
+        mine = [int(t) for c, t in walk[:BRANCH_CAP] if c not in ids]
+        n = len(mine)
+        if n == 0 and more:     # the walk stopped at its cap among main's commits: what is older, it did not see
+            return None if only_work else ("your branch: no commit of yours alone among the newest %d; older ones "
+                                           "were not counted" % BRANCH_CAP)
+        if n == 0:
+            return None if only_work else "your branch: 0 commits not on main"
+        age = age_text(time.time() - min(mine))
+        return "your branch: %s%d commit%s not on main, %s old: %s yours alone until `team mr` lands %s" % (
+            "at least " if more else "", n, "" if n == 1 else "s",
+            age if n == 1 else "the oldest " + age, "it is" if n == 1 else "they are", "it" if n == 1 else "them")
+    except Exception:
+        return None
+
+
+def status_text(agent, branch=None):
     left, got = time_left(), landed()
-    lines = ["you: %s" % agent,
+    lines = ["you: %s" % agent] + ([branch] if branch else []) + [
              "time left: %s" % ("not started" if left is None else "%d min" % max(0, left // 60)),
              "done on main (%d/%d): %s" % (len(got), len(STATEMENTS), " ".join(got) or "-"),
              "still open: %s" % (" ".join(s for s in STATEMENTS if s not in got) or "-")]
@@ -323,11 +414,12 @@ LEAD_ONLY = {A.SQLITE_DELETE, A.SQLITE_ALTER_TABLE, A.SQLITE_REINDEX, A.SQLITE_A
              A.SQLITE_DROP_TRIGGER, A.SQLITE_DROP_VIEW, A.SQLITE_DROP_TEMP_INDEX, A.SQLITE_DROP_TEMP_TABLE,
              A.SQLITE_DROP_TEMP_TRIGGER, A.SQLITE_DROP_TEMP_VIEW, A.SQLITE_DROP_VTABLE}
 NOBODY = {A.SQLITE_ATTACH, A.SQLITE_DETACH, A.SQLITE_TRANSACTION, A.SQLITE_SAVEPOINT}
+BARE_ANALYZE = re.compile(r"\s*analyze\s*;?\s*", re.I)    # the lead's: run as ANALYZE main (Board.run)
 READ_PRAGMAS = {"table_info", "table_xinfo", "table_list", "index_list", "index_info", "foreign_key_list"}
 # Tables only the gateway writes. Everyone may read them; nobody, the lead included, may write,
 # alter, drop, index or put a trigger on them through `team sql`.
 JOURNEY = conf.journey_on()      # config.json "journey" (default on), read when the gateway starts
-GATEWAY_TABLES = {"messages", "message_reads"} | ({conf.JOURNEY_TABLE} if JOURNEY else set())
+GATEWAY_TABLES = {"messages", "message_reads", "archive_rules"} | ({conf.JOURNEY_TABLE} if JOURNEY else set())
 GATEWAY_WRITES = {A.SQLITE_INSERT: 0, A.SQLITE_UPDATE: 0, A.SQLITE_DELETE: 0, A.SQLITE_DROP_TABLE: 0,
                   A.SQLITE_ALTER_TABLE: 1, A.SQLITE_CREATE_TRIGGER: 1, A.SQLITE_CREATE_TEMP_TRIGGER: 1,
                   A.SQLITE_DROP_TRIGGER: 1, A.SQLITE_DROP_TEMP_TRIGGER: 1, A.SQLITE_CREATE_INDEX: 1,
@@ -343,6 +435,11 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE TABLE IF NOT EXISTS message_reads (
   agent TEXT PRIMARY KEY,
   last_id INTEGER NOT NULL DEFAULT 0  -- the agent has read every message to it up to this id
+);
+CREATE TABLE IF NOT EXISTS archive_rules (
+  tbl TEXT PRIMARY KEY,             -- a table of the lead's
+  rule TEXT NOT NULL,               -- an SQL condition on it: the rows an archive pass moves (team archive-rule)
+  ts TEXT                           -- when it was set (UTC)
 );
 """
 JOURNEY_SCHEMA = """
@@ -374,7 +471,10 @@ class Board:
 
     def __init__(self, agent):
         self.agent, self.internal, self.deadline = agent, True, 0.0
-        c = self.conn = sqlite3.connect(DBFILE, timeout=10, isolation_level=None)
+        # The lead's connection is opened by URI, so that the archive can be attached read-only (a read-only
+        # file in it takes no write lock when a request begins, so it never holds up a pass)
+        c = self.conn = (sqlite3.connect(archive_board.uri(DBFILE), uri=True, timeout=10, isolation_level=None)
+                         if agent == "lead" else sqlite3.connect(DBFILE, timeout=10, isolation_level=None))
         c.execute("PRAGMA journal_mode = WAL")
         c.execute("PRAGMA busy_timeout = 8000")
         c.execute("PRAGMA trusted_schema = ON")          # lets DEFAULT (me()) work
@@ -383,7 +483,32 @@ class Board:
         c.create_function("me", 0, lambda: agent)
         c.set_authorizer(self.authorize)
         c.set_progress_handler(lambda: 1 if self.deadline and time.time() > self.deadline else 0, 20000)
+        self.archived, self.archive_error = False, None
+        self.attach_archive()
         self.internal = False
+
+    def attach_archive(self):
+        """The lead's connection: the archive attached read-only as `archive`, once it can be: the gateway
+        makes it at start, or once it can open it (archive_open). Tried again before each of the lead's
+        requests until it is attached. Nobody may ATTACH or DETACH through team sql."""
+        if self.agent != "lead" or self.archived or not ARCHIVE_READY.is_set() or not os.path.exists(ARCHIVE):
+            return self.archived
+        inside, self.internal = self.internal, True
+        try:
+            self.conn.execute("ATTACH DATABASE ? AS archive", (archive_board.uri(ARCHIVE, ro=True),))
+            try:        # a file that is not a database would fail every query of the lead's
+                self.conn.execute("SELECT count(*) FROM archive.sqlite_master").fetchone()
+            except sqlite3.Error:
+                self.conn.execute("DETACH DATABASE archive")
+                raise
+            self.archived, self.archive_error = True, None
+        except sqlite3.Error as e:
+            if str(e) != self.archive_error:
+                print("the archive %s was not attached for the lead: %s" % (ARCHIVE, e), flush=True)
+            self.archive_error = str(e)
+        finally:
+            self.internal = inside
+        return self.archived
 
     def authorize(self, action, arg1, arg2, dbname, source):
         if self.internal:
@@ -392,6 +517,10 @@ class Board:
             return A.SQLITE_DENY
         if action == A.SQLITE_PRAGMA:
             return A.SQLITE_OK if arg1 in READ_PRAGMAS else A.SQLITE_DENY
+        # the archive (the lead's only) is read and nothing else: no write, no schema change, by anyone
+        if (dbname == "archive" or (action == A.SQLITE_ALTER_TABLE and arg1 == "archive")) and \
+                action not in (A.SQLITE_READ, A.SQLITE_SELECT):
+            return A.SQLITE_DENY
         if action in GATEWAY_WRITES and str((arg1, arg2)[GATEWAY_WRITES[action]]).lower() in GATEWAY_TABLES:
             return A.SQLITE_DENY
         if action in LEAD_ONLY and self.agent != "lead":
@@ -474,6 +603,8 @@ class Board:
         try:
             self._own("BEGIN IMMEDIATE")
             for st in stmts:
+                if self.agent == "lead" and BARE_ANALYZE.fullmatch(st):
+                    st = "ANALYZE main"     # a bare ANALYZE would write into the archive too, which is read-only
                 cur = self.conn.execute(st)
                 if cur.description:
                     rows = cur.fetchmany(201)
@@ -493,14 +624,22 @@ class Board:
             elif "not authorized" in msg or "authorization denied" in msg:
                 msg = ("not allowed. Helpers may SELECT, INSERT and UPDATE; only the lead may create, alter, drop "
                        "or delete. Nobody may ATTACH, use PRAGMA to change settings, or write BEGIN/COMMIT: each "
-                       "request already runs as one transaction. The messages and message_reads tables are "
-                       "read-only for everyone: send with `team msg`, read with `team inbox`." +
+                       "request already runs as one transaction. The messages, message_reads and archive_rules "
+                       "tables are read-only for everyone: send with `team msg`, read with `team inbox`; the lead "
+                       "sets an archive rule with `team archive-rule`." +
                        (" The journey table (the run's goal, the boss's plan, the work list and what has "
                         "landed) is read-only for everyone too: only the gateway writes it. To raise a gap "
                         "or a doubt about the whole, post it in the lead's notes table or `team msg lead`."
                         if JOURNEY else ""))
             elif "full" in msg:
                 msg = "the board is at its size limit; writes are refused"
+            if self.agent == "lead" and re.search(r"archive", q, re.I) and "not allowed" in msg:
+                msg += (" The archive (archive.<table>) is read-only: copy rows back with INSERT INTO <table> "
+                        "(<columns>) SELECT <columns> FROM archive.<table> WHERE ...")
+            elif self.agent != "lead" and re.search(r"(?i)\b(?:no such (?:table|column)|unknown database):?\s*\"?archive\b",
+                                                    msg):
+                msg += ("\nThe archive (the rows moved off the board) is the lead's to read, not a helper's. Ask the "
+                        "lead for what you need: team msg lead \"<which rows, and why>\"")
             out = ["ERROR: " + msg]
             if len(stmts) > 1:
                 out.append("NOTE: nothing in this request was applied.")
@@ -853,14 +992,191 @@ def do_inbox(board, everything):
         rows = board.inbox(everything)
     except sqlite3.Error as e:
         return 1, "ERROR: %s" % e, "inbox"
+    # --all shows the messages still on the board: an archive pass moves one that was read, and is older
+    # than archive_interval_s, into the archive (archive_board.py), which only the lead reads
+    gone = "once read and %s old, a message moves to the archive%s" % (
+        age_text(float(conf.setting("archive_interval_s"))),
+        ": team sql \"SELECT * FROM archive.messages\"" if board.agent == "lead" else
+        ", which only the lead reads: ask the lead for one")
     if not rows:
-        return 0, ("no messages to or from you yet" if everything else "no unread messages"), "inbox"
+        return 0, ("no messages to or from you on the board (%s)" % gone if everything else "no unread messages"), "inbox"
     out = ["#%d %s UTC  %s -> %s:\n  %s" % (i, ts, snd, rcp, visible(body).replace("\n", "\n  "))
            for i, ts, snd, rcp, body in rows]
     if not everything:
-        out.append("(%d message%s, now marked read; team inbox --all shows every message to or from you)"
-                   % (len(rows), "" if len(rows) == 1 else "s"))
+        out.append("(%d message%s, now marked read; team inbox --all shows the messages to or from you still on the "
+                   "board: %s)" % (len(rows), "" if len(rows) == 1 else "s", gone))
     return 0, "\n".join(out)[-20000:], "inbox --all" if everything else "inbox"
+
+
+# ------------------------------------------------------------------ archive
+# The board's archive (archive_board.py says what a pass moves, and how it loses nothing on a crash). The
+# lead declares, per table, which rows may leave the board (`team archive-rule`); messages leave once read.
+ARCHIVE_CLOCK = STATE + "/archive_clock"     # the slot of the last interval pass: a restart keeps the cadence
+ARCHIVE_READY = threading.Event()            # the archive file and its tables exist (archive_open)
+RULE_FORM_S = 10.0                           # team archive-rule: each form of a rule is checked within this
+ARCHIVE_RETRY_S = (5, 300)                   # an archive that cannot be opened: tried again after 5 s, then
+                                             # twice as long each time, at most 300 s
+
+
+def archive_setup():
+    """At start, before any agent is served: the rules' table is the gateway's (a board whose own table of
+    that name is not is refused, as with journey), the archive file and its tables exist (the lead's
+    connection attaches it), and a pass that a crash left half done is finished."""
+    c = sqlite3.connect(DBFILE, timeout=10)
+    try:
+        cols = [r[1] for r in c.execute("PRAGMA table_info(archive_rules)")]
+    finally:
+        c.close()
+    if cols != archive_board.RULES_COLS:
+        sys.exit("the board already has a table `archive_rules` that is not the gateway's (columns %s). Rename it."
+                 % ", ".join(cols))
+    archive_open(ARCHIVE_RETRY_S[0])
+
+
+def archive_open(retry_s):
+    """The archive file and its tables (archive_board.prepare: waiting 5 s at most for another pass's lock),
+    then a pass that stopped part way put right. True when the archive is open. Never raises: when it cannot
+    be opened (a long --once holds its lock, the file is not a database) the team is served anyway, the
+    window and records/archive.jsonl ("why": "prepare", with "error") say so, and the archiver tries again
+    after retry_s; no pass runs meanwhile, and the lead's connection has no `archive` until it opens."""
+    try:
+        archive_board.prepare(DBFILE, ARCHIVE, lock_wait=5)
+    except Exception as e:
+        line = dict(ts=round(time.time(), 3), why="prepare", used_bytes=None, limit=int(conf.setting("archive_size_bytes")),
+                    moved={}, error=("%s: %s" % (type(e).__name__, e))[:300])
+        print("%s ARCHIVE NOT OPEN (%s: %s): the team is served, but no archive pass runs until it opens, and the "
+              "lead's connection has no `archive` meanwhile; tried again in %d s. A file that is not a database: move "
+              "%s aside (keep it: it holds the archived rows), and the gateway makes a new one."
+              % (time.strftime("%H:%M:%S"), type(e).__name__, e, retry_s, ARCHIVE), flush=True)
+        try:
+            archive_board.append(RECDIR + "/archive.jsonl", line)
+        except OSError as e2:
+            print("archive trouble not recorded: %s" % e2, flush=True)
+        return False
+    if not ARCHIVE_READY.is_set():
+        print("%s archive open: %s" % (time.strftime("%H:%M:%S"), ARCHIVE), flush=True)
+    ARCHIVE_READY.set()
+    archive_pass("recover", recover_only=True, lock_wait=5)
+    return True
+
+
+def archive_pass(why, recover_only=False, lock_wait=300):
+    """One pass, appended to records/archive.jsonl (a recovery only when it had something to do) and shown in
+    the window. Never raises: a failed pass is logged with its error, and the clock goes on."""
+    limit = int(conf.setting("archive_size_bytes"))
+    try:
+        line = archive_board.run_pass(DBFILE, ARCHIVE, why, AGENTS, float(conf.setting("archive_interval_s")),
+                                      limit, float(conf.setting("sql_timeout_s")), lock_wait=lock_wait,
+                                      recover_only=recover_only)
+    except Exception as e:
+        line = dict(ts=round(time.time(), 3), why=why, used_bytes=None, limit=limit, moved={}, error=repr(e)[:300])
+    if recover_only and not (line.get("recovered") or line.get("error")):
+        return line
+    try:
+        archive_board.append(RECDIR + "/archive.jsonl", line)
+    except OSError as e:
+        print("archive pass not recorded: %s" % e, flush=True)
+    print("%s archive pass (%s): moved %s; live data %s -> %s bytes%s%s" % (
+        time.strftime("%H:%M:%S"), why, json.dumps({k: v for k, v in line["moved"].items() if v}) or "{}",
+        line.get("used_bytes"), line.get("after_bytes"), "; errors: %s" % json.dumps(line["errors"])[:200]
+        if line.get("errors") else "", "; FAILED: " + line["error"] if line.get("error") else ""), flush=True)
+    return line
+
+
+def archiver():
+    """The archive passes, on a thread of their own, so that nothing else the gateway does holds them up:
+    every archive_interval_s on a fixed cadence (archive_board.Clock), whatever the run's state (paused or
+    over, too), and a size pass when the board's live data passes archive_size_bytes (backing off while it
+    stays over: archive_board.Clock.size_due). A size pass does not move the interval's cadence. It never
+    ends: an archive that cannot be opened is tried again (archive_open), and anything that fails here is
+    shown in the window, waited out (1 s, then twice as long each time up to 60 s) and gone on from."""
+    clock = probe = said = None
+    retry, back = ARCHIVE_RETRY_S[0], 1.0
+    while True:
+        try:
+            if not ARCHIVE_READY.is_set():      # archive_setup (or the last try) said when it is tried again
+                time.sleep(retry)
+                retry = min(retry * 2, ARCHIVE_RETRY_S[1])
+                if not archive_open(retry):
+                    continue
+                retry = ARCHIVE_RETRY_S[0]
+            if clock is None:
+                clock = archive_board.Clock(ARCHIVE_CLOCK, conf.setting("archive_interval_s"),
+                                            int(conf.setting("archive_size_bytes")))
+            if clock.error != said:
+                said = clock.error
+                print("%s ARCHIVE CLOCK: %s" % (time.strftime("%H:%M:%S"), said) if said else
+                      "%s archive clock: %s is written again" % (time.strftime("%H:%M:%S"), ARCHIVE_CLOCK), flush=True)
+            slot = clock.due(time.time())
+            if slot is not None:
+                archive_pass("interval")
+                clock.done(slot)
+                continue
+            if probe is None:
+                probe = sqlite3.connect(archive_board.uri(DBFILE, ro=True), uri=True, timeout=10, isolation_level=None)
+            used = archive_board.live_bytes(probe)
+            if clock.size_due(used, time.time()):
+                line = archive_pass("size")
+                clock.size_done(line.get("after_bytes") or used, time.time())
+            back = 1.0
+        except Exception as e:      # the passes must go on: nothing ends this thread
+            print("%s archive: %s: %s (the archiver goes on in %g s)" % (time.strftime("%H:%M:%S"), type(e).__name__,
+                                                                         e, back), flush=True)
+            if probe is not None:
+                try:
+                    probe.close()
+                except Exception:
+                    pass
+            probe = None
+            time.sleep(back)
+            back = min(back * 2, 60.0)
+            continue
+        time.sleep(max(0.05, min(float(conf.timing("watch_s")), clock.next_slot() - time.time())))
+
+
+def do_archive_rule(agent, board, req):
+    """team archive-rule: the lead sets, takes away or lists the rule by which archive passes move a table's
+    rows off the board. A rule is checked before it is stored (archive_board.check_rule)."""
+    tbl = req.get("table") if isinstance(req.get("table"), str) else ""
+    rule = req.get("rule") if isinstance(req.get("rule"), str) else ""
+    drop = bool(req.get("remove"))
+    detail = ("%s %s" % (tbl, "--remove" if drop else rule)) if tbl else "(list)"
+    if agent != "lead":
+        return 2, ("archive rules are the lead's: only the lead sets them. Rows the lead's rules match move to the "
+                   "archive, which only the lead reads; to get one back, ask: team msg lead \"<which rows>\""), detail
+    every = "every %g s" % float(conf.setting("archive_interval_s"))
+    if not tbl:
+        rows = board.conn.execute("SELECT tbl, rule, ts FROM main.archive_rules ORDER BY tbl").fetchall()
+        return 0, ("\n".join("%s: %s   (since %s UTC)" % (t, visible(r), ts) for t, r, ts in rows) or
+                   "no archive rules yet") + "\n(archive passes run %s, and when the board passes %d bytes)" % (
+                       every, int(conf.setting("archive_size_bytes"))), detail
+    if drop:
+        n = board.own_tx(lambda: board.conn.execute("DELETE FROM main.archive_rules WHERE lower(tbl) = lower(?)",
+                                                    (tbl,)).rowcount)
+        if not n:
+            return 1, "there is no archive rule for %s" % tbl, detail
+        return 0, ("archive rule for %s taken away: no more of its rows move. What was archived stays in the archive."
+                   % tbl), detail
+    # the gateway answers within the client's wait (bin/team: 40 s): the rule's two forms within
+    # min(sql_timeout_s, RULE_FORM_S) each, the board's lock for storing it (busy_timeout 8 s), the archive's
+    # lock for its table (5 s: else the next pass makes it); 2 x 10 + 8 + 5 = 33 s at most, and a little work
+    code, name, n = archive_board.check_rule(DBFILE, tbl, rule, limit_s=min(float(conf.setting("sql_timeout_s")),
+                                                                            RULE_FORM_S))
+    if code:
+        return code, "REFUSED: %s. Nothing was changed." % n, detail
+
+    def put():
+        board.conn.execute("DELETE FROM main.archive_rules WHERE lower(tbl) = lower(?)", (name,))
+        board.conn.execute("INSERT INTO main.archive_rules(tbl, rule, ts) VALUES (?, ?, datetime('now'))",
+                           (name, rule.strip()))
+    board.own_tx(put)
+    try:        # its table in the archive now, so that archive.<table> can be read at once
+        archive_board.prepare(DBFILE, ARCHIVE, lock_wait=5)
+    except Exception as e:
+        print("archive table for %s not made yet: %r" % (name, e), flush=True)
+    return 0, ("archive rule for %s: %s\nIt matches %d live row%s now. Archive passes run %s (and when the board "
+               "passes its size limit) and move every row it matches then. Read moved rows with team sql \"SELECT * "
+               "FROM archive.%s\"." % (name, rule.strip(), n, "" if n == 1 else "s", every, name)), detail
 
 
 # -------------------------------------------------------------------- watch
@@ -1723,10 +2039,14 @@ def relay_door(agent):
     return None
 
 
-def status_answer(agent, board):
-    """`team status` for an agent that is neither paused nor removed: (exit status, text)."""
+def status_answer(agent, board, branch="always"):
+    """`team status` for an agent that is neither paused nor removed: (exit status, text). The text holds
+    the branch line (branch_line) right after "you:", only when the exit status is 0: always, or with
+    branch="work" (`team wait`) only when the agent holds commits not on main."""
     n = board.unread()
-    return (OVER if run_over() else 0), status_text(agent) + (
+    code = OVER if run_over() else 0
+    line = branch_line(agent, only_work=branch == "work") if code == 0 and branch else None
+    return code, status_text(agent, line) + (
         "\nunread messages: %d (read them: team inbox)" % n if n else "")
 
 
@@ -1780,7 +2100,7 @@ def run_over():
     return os.path.exists(STATE + "/DONE") or stalled() is not None or (left is not None and left <= 0)
 
 
-def handle(agent, board, req):
+def handle(agent, board, req, branch="always"):
     op = str(req.get("op"))
     h = halted()
     if h:
@@ -1802,12 +2122,12 @@ def handle(agent, board, req):
         while (time.time() < end and not halted() and not is_removed(agent) and not run_over()
                and not cancelled(agent, start)):
             time.sleep(max(0.0, min(1.0, end - time.time())))
-        code, out, _ = handle(agent, board, {"op": "status"})
+        code, out, _ = handle(agent, board, {"op": "status"}, branch="work")    # the branch line only with work
         return code, out, "wait %d" % secs
     if stalled() is not None and op != "status":
         return OVER, stall_msg(), op
     if op == "status":
-        return status_answer(agent, board) + (op,)
+        return status_answer(agent, board, branch) + (op,)
     if op == "inbox":
         return do_inbox(board, bool(req.get("all")))
     if op == "checks":
@@ -1815,7 +2135,7 @@ def handle(agent, board, req):
     if op in ("mr", "precheck") and os.path.exists(STATE + "/DONE"):
         return OVER, CLOSED, op
     left = time_left()
-    if left is not None and left <= 0 and op in ("sql", "push", "mr", "msg", "precheck"):
+    if left is not None and left <= 0 and op in ("sql", "push", "mr", "msg", "precheck", "archiverule"):
         return OVER, "TIME IS UP: the run has ended. Stop working.", op
     if op == "relay":       # its time-up rule is relay_door's: a complete run still answers
         return do_relay(agent, req)
@@ -1823,8 +2143,11 @@ def handle(agent, board, req):
         return do_msg(agent, board, str(req.get("to", "")), str(req.get("body", "")))
     if op == "sql":
         q = str(req.get("sql", ""))
+        board.attach_archive()      # the lead's, once the archive can be opened
         code, out = board.run(q)
         return code, out, q
+    if op == "archiverule":
+        return do_archive_rule(agent, board, req)
     if op == "push":
         code, out, _ = do_push(agent)
         return code, out, op
@@ -2125,6 +2448,7 @@ if __name__ == "__main__":
     _init.executescript(MESSAGES_SCHEMA)      # the gateway's own tables; kept across restarts
     _init.close()
     journey_setup()
+    archive_setup()
     if not os.path.exists(STATE + "/task.sha") or not os.path.exists(STATE + "/started"):
         write_state("task.sha", task_hash() + "\n")
         write_state("statements.json", json.dumps(STATEMENTS))
@@ -2135,6 +2459,7 @@ if __name__ == "__main__":
     print("gateway up for agents:", " ".join(AGENTS), flush=True)
     for a in AGENTS:
         threading.Thread(target=serve, args=(a,), daemon=True).start()
+    threading.Thread(target=archiver, daemon=True).start()
     if RELAYS:      # each endpoint's machine check now; one that is down is checked before its first call
         save_relays()
         for _e in RELAYS.values():
