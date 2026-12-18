@@ -53,14 +53,18 @@ written. Settle them in this order, and build every round from the answers befor
 | The statements | Each piece that can be checked on its own: its name and what it requires | `task.statements`, `task/seed/STATEMENTS.md` |
 | Each statement's check | One card per statement, or one for all when `task.check` fits: the command, and what a right and a wrong answer look like. Offer a judge program (a script that prints PASS or FAIL with its reasons) wherever code can check it | `task.check`, `task.checks`, `task/probe/` |
 | The final check | Whether one command should judge the whole result, which command, and which files it relies on. It is fixed at setup and out of the agents' hands | `task.final_check`, `task.final_paths` |
-| The team: agents | How many helpers, and their names; one is `lead` | `agents` |
-| The team: profiles | What each agent may use (web, subagents, skills, relay), the smallest that does the task. The sandbox stays on | `profile`, `agent_profiles`, `profiles` |
+| The team: agents | How many helpers, named `h1` to `hN`; one is `lead`. A name says nothing about the work | `agents` |
+| The team: profiles | One profile for every agent, the lead included: what they may use (web, subagents, skills, relay), the smallest that covers the whole task. The sandbox stays on. A different profile for one agent only when you feel strongly: offer it as its own choice with the reason, never as your lean | `profile` (a preset or a key of `profiles`); an exception in `agent_profiles` |
 | The team: model and effort | The model and effort level for every agent | `model`, `effort` |
 | The time budget | The most the run may take, and how long without an accepted merge before it counts as stuck. Offer the rule of thumb in SKILL.md ("Time") with the numbers worked out | `budget_min`, `stall_min` |
 | The journey | Whether every agent may read the run's goal and plan on the board (on by default), and, when on, the goal in a few sentences | `journey`, `goal` |
 | The record sink | Whether the records are also shipped to another machine, and where its endpoint is. Ask only when the user has one | `record_sink` |
 | The proof report | Whether the user wants a /proof-report page of the run at the finish (see SKILL.md, Finish). Yes or no, default no | `BOSS.md` (the boss's plan for the finish) |
 | The boss's judgement | Whether the boss knows enough to draft. The choices are "draft now" and "another round"; the user can always ask for another | none |
+
+The plan gives helpers no roles and no statements: the lead splits the work at run time, and any
+helper claims any task. If you feel strongly that a role or a starting assignment is needed, offer
+it as one choice with its reason; it is never the default.
 
 A card for a setting names the setting's key, so that the draft page can show where it lands.
 If `journey`, `goal` or `record_sink` is not a setting of this version of the template
@@ -85,7 +89,7 @@ round's page folds the earlier rounds' answers at its top, so the user can see w
 The draft is the last round. It shows, most needed first:
 
 1. The statements, each with its check (and the final check), written for a person to read.
-2. The team: agents, each one's profile, model and effort.
+2. The team: agents, the one profile they share (and any exception, with its reason), model and effort.
 3. The budget: `budget_min` and `stall_min`, with the arithmetic.
 4. The whole `task` block of `config.json` and the other keys that change, as the JSON that would
    be written.
